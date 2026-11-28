@@ -3,7 +3,9 @@
 #include "kachakacha/modeling/WorkPlane.h"
 
 struct V2DrawingProjectionStats {
-    double maximumErrorMm=0,rmsErrorMm=0;
+    double curveConversionBoundMm = 0;
+    double maximumSampleErrorMm = 0;
+    double rmsErrorMm = 0;
     std::size_t samples=0;
 };
 // Reuse the native projection boundary for circles that become ellipses.

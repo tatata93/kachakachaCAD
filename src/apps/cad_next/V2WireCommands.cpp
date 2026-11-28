@@ -138,10 +138,9 @@ void KeepUneditedSegments(std::vector<kachakacha::v2::geometry::CurveSegment>& r
 auto EvaluateWireInputs(V2MainWindow& window,const kachakacha::v2::domain::TransformWireDefinition& definition,
     const std::vector<kachakacha::v2::geometry::CurveSegment>& curves,const kachakacha::v2::geometry::GeometryTolerance& tolerance)
 {
-    using Out=kachakacha::v2::base::Result<std::vector<kachakacha::v2::geometry::CurveSegment>>;
-    const auto prepared=definition.method==WireTransformMethod::Offset
-        ?V2OffsetTool::PrepareCurves(window,curves):Out::Success(curves);
-    return prepared.HasValue()?v2ui::EvaluateWireEdit(definition,prepared.Value(),tolerance):Out::Failure(prepared.Diagnostics());
+    return definition.method == WireTransformMethod::Offset
+        ? V2OffsetTool::Evaluate(window, definition, curves, tolerance)
+        : v2ui::EvaluateWireEdit(definition, curves, tolerance);
 }
 } // namespace
 

@@ -1450,6 +1450,7 @@ std::vector<SelfTestCase> FaceDrawingCases()
     cases.push_back({"CURVE-OFFSET one closed spline stays one curve",[](auto& w){return CurvedOffsetFixture(w,3);}});
     cases.push_back({"CURVE-OFFSET nonplanar refusal never partially commits",[](auto& w){return CurvedOffsetFixture(w,4);}});
     cases.push_back({"CURVE-OFFSET multiple viewport inputs preserve two diagnostics",OffsetMultipleFree});
+    cases.push_back({"CURVE-OFFSET confirmation uses updated source plane and typed distance", facefixture::OffsetUsesCurrentInputs});
     cases.push_back({"DIRECT-EDIT planar face camera keeps pending input",[](auto& w){return DrawingFaceCamera(w,false);}});
     cases.push_back({"DIRECT-EDIT tangent plane camera keeps pending input",[](auto& w){return DrawingFaceCamera(w,true);}});
     cases.push_back({"DIRECT-EDIT original face wire viewport offset on drawing plane",[](auto& w){return DirectOriginalOffset(w,false,false);}});

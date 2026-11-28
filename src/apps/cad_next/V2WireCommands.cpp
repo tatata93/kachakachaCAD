@@ -725,7 +725,9 @@ void V2MainWindow::RunWireTransform(
         AdoptCurrentDocument();
         return;
     }
-    AdoptCurrentDocument();
+    if (!consumesInputs && definition.method == WireTransformMethod::Offset) {
+        V2OffsetTool::AdoptAddedWires(*this, std::span{&entity.id, 1}, [this]{AdoptCurrentDocument();});
+    } else AdoptCurrentDocument();
     if (!consumesInputs) {
         SetStatus(QStringLiteral("%1: %2本の線を写しました。元の線は残っています。")
                 .arg(labelJa)
@@ -754,7 +756,7 @@ void V2MainWindow::RunWireTransformEach(
     using kachakacha::v2::domain::EntityKind;
     const std::vector<kachakacha::v2::base::EntityId> selected = viewport_->Selection().entityIds;
     auto& document = session_->GetDocument();
-    int made = 0;
+    std::vector<kachakacha::v2::base::EntityId> addedWires;
     bool failed = false;
     bool committed = false;
     {
@@ -809,18 +811,21 @@ void V2MainWindow::RunWireTransformEach(
             if (consumesInputs) {
                 RemoveConsumedWires({id});
             }
-            ++made;
+            addedWires.push_back(entity.id);
         }
-        committed = !failed && made > 0 && transaction.Commit();
+        committed = !failed && !addedWires.empty() && transaction.Commit();
     }
     // まとめが捨てられても通っても、いまの文書から画面を作り直す(途中で映した分を残さない)。
-    AdoptCurrentDocument();
+    if (committed && !consumesInputs && definition.method == WireTransformMethod::Offset) {
+        V2OffsetTool::AdoptAddedWires(*this, addedWires, [this]{AdoptCurrentDocument();});
+    } else AdoptCurrentDocument();
     if (!committed) {
         if (!failed) {
             SetStatus(labelJa + QStringLiteral(": 直せる線がありませんでした。何も変えていません。"));
         }
         return;
     }
+    const auto made = addedWires.size();
     SetStatus(consumesInputs
             ? QStringLiteral("%1: %2 本の線をそれぞれ直しました(1 回の取り消しで戻ります)。")
                   .arg(labelJa).arg(made)

@@ -3,6 +3,7 @@
 #include <QWidget>
 #include "V2OffsetTool.h"
 #include "V2WireEditEvaluation.h"
+#include "V2DrawingCommit.h"
 #include "V2DrawingPlaneProjection.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
@@ -18,6 +19,7 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QVBoxLayout>
 #include <QCloseEvent>
 using namespace kachakacha::v2;
@@ -205,6 +207,18 @@ base::Result<modeling::WorkPlaneFrame> V2OffsetTool::PlaneFor(V2MainWindow& w,co
     return app::EditingPlane(prepared.Value(), target.Value(), false);
 }
 void V2OffsetTool::Refresh(V2MainWindow& w){if(auto* tool=Active(w))tool->Preview();}
+void V2OffsetTool::AdoptAddedWires(V2MainWindow& w, std::span<const base::EntityId> created,
+    const std::function<void()>& adopt)
+{
+    // The shelf clears the selection after confirmation, so there is no need
+    // to notify the unchanged input selection before publishing the new rows.
+    if (auto* tool=Active(w); tool && tool->confirming_) {
+        v2ui::NotifyDrawingAppend(w.Viewport(), w.Session(), created, adopt);
+    } else {
+        adopt();
+    }
+}
+
 void V2OffsetTool::Preview() {
     auto& view=window_.Viewport();view.HideToolPreview();
     status_->setToolTip({});
@@ -253,7 +267,11 @@ void V2OffsetTool::Confirm() {
     domain::TransformWireDefinition d;d.method=domain::WireTransformMethod::Offset;d.vectorArgument=plane.Value().normal;d.scalarArgument.value=distance_->value();
     if(!PreviewOffsets(window_,d).HasValue()){Preview();return;}
     if(!window_.ParameterDock().Apply(app::ParameterId::OffsetDistanceMm,QString::number(distance_->value()))){status_->setText(QStringLiteral("距離を適用できません。値を見直してください。"));return;}
-    const auto revision=window_.Session().GetDocument().Revision();window_.RunCommand("wire.offset");
+    const auto revision=window_.Session().GetDocument().Revision();
+    {
+        QScopedValueRollback confirming(confirming_, true);
+        window_.RunCommand("wire.offset");
+    }
     if(window_.Session().GetDocument().Revision()!=revision)window_.Viewport().SetSelection({});
     Preview();
 }

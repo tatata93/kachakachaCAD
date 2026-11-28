@@ -1,6 +1,8 @@
 #pragma once
 #include <QWidget>
+#include <functional>
 #include <memory>
+#include <span>
 #include "kachakacha/app/PlaneFocus.h"
 namespace kachakacha::v2::domain { struct TransformWireDefinition; }
 class V2MainWindow;
@@ -14,6 +16,8 @@ public:
     static void Open(V2MainWindow&);
     static void Refresh(V2MainWindow&);
     static bool Key(V2MainWindow&,int);
+    static void AdoptAddedWires(V2MainWindow&, std::span<const kachakacha::v2::base::EntityId>,
+        const std::function<void()>& adopt);
     ~V2OffsetTool() override;
     static kachakacha::v2::base::Result<std::vector<kachakacha::v2::geometry::CurveSegment>> Evaluate(
         V2MainWindow&, const kachakacha::v2::domain::TransformWireDefinition&,
@@ -37,4 +41,5 @@ private:
     QDoubleSpinBox* distance_=nullptr;
     QLabel* status_=nullptr;
     std::unique_ptr<GeometryMemo> memo_;
+    bool confirming_ = false;
 };

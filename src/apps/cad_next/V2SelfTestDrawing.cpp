@@ -360,14 +360,20 @@ void ClickOnPlane(V2Viewport& viewport, double x, double y)
     if(!distance||!distance->isVisible()||!confirm||!confirm->isVisible())return false;
     distance->setValue(2);QApplication::processEvents();const auto preview=view.ToolPreview();
     if(!Explain("two selected contours have eight preview edges",preview.size()==8))return false;
+    const auto originalRow=window.ItemOfEntity(originalIds.front());
+    const auto builds=window.property("explorerBuilds").toInt();
     confirm->click();QApplication::processEvents();
     if(!Explain("offset retains both originals and creates two wires",CountOfKind(window,EntityKind::Wire)==4))return false;
+    if(!Explain("offset appends rows and clears the shelf selection",
+        originalRow && window.ItemOfEntity(originalIds.front()) == originalRow
+        && window.property("explorerBuilds").toInt() == builds && view.Selection().entityIds.empty()))return false;
     app::SelectionSet made;
     for(const auto& entity:window.Session().GetDocument().Snapshot().entities)
         if(entity.kind==EntityKind::Wire&&std::find(originalIds.begin(),originalIds.end(),entity.id)==originalIds.end())
             made.entityIds.push_back(entity.id);
     std::vector<geometry::CurveSegment> outputs;
     for(const auto id:made.entityIds){
+        if(!Explain("new offset wire is in the explorer",window.ItemOfEntity(id)!=nullptr))return false;
         app::SelectionSet one;one.entityIds={id};const auto curves=app::SelectedCurves(one,window.Session().Scene());
         if(!Explain("each offset is a closed contour",geometry::SegmentsFormClosedLoop(curves,{})))return false;
         outputs.insert(outputs.end(),curves.begin(),curves.end());

@@ -8,6 +8,12 @@
 #include <optional>
 #include <vector>
 class V2MainWindow;
+namespace v2ui {
+[[nodiscard]] kachakacha::v2::modeling::ExtrudeRequest SavedExtrudeRequest(
+    const kachakacha::v2::domain::ExtrudeDefinition& definition,
+    std::vector<kachakacha::v2::modeling::ExtrudeProfile> profiles);
+}
+
 // Private reader only: inputs are copied on its GUI thread, native work never
 // accesses the window/document. Results are adopted in the original DAG order.
 class V2ExtrudeBuildJobs final:public QObject {

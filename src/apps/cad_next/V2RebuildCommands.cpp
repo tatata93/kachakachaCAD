@@ -43,12 +43,10 @@
 #include <string>
 #include <vector>
 
-namespace {
-
 using kachakacha::v2::base::EntityId;
 using kachakacha::v2::geometry::CurveSegment;
 
-kachakacha::v2::modeling::ExtrudeRequest SavedExtrudeRequest(
+kachakacha::v2::modeling::ExtrudeRequest v2ui::SavedExtrudeRequest(
     const kachakacha::v2::domain::ExtrudeDefinition& definition,
     std::vector<kachakacha::v2::modeling::ExtrudeProfile> profiles) {
     using namespace kachakacha::v2;
@@ -60,8 +58,6 @@ kachakacha::v2::modeling::ExtrudeRequest SavedExtrudeRequest(
     request.booleanMode=static_cast<modeling::ExtrudeBooleanMode>(definition.booleanMode);
     return request;
 }
-
-} // namespace
 
 bool V2MainWindow::RebuildExtrudeShape(const kachakacha::v2::domain::Feature& feature,
     const EntityId& output, std::size_t ordinal)
@@ -84,7 +80,7 @@ bool V2MainWindow::RebuildExtrudeShape(const kachakacha::v2::domain::Feature& fe
     auto result = takeBeforeProfiles ? V2ExtrudeBuildJobs::Take(*this,feature.id) : std::nullopt;
     if (!result) {
         const auto& tolerance = session_->GetDocument().Snapshot().settings.tolerance;
-        ExtrudeRequest request=SavedExtrudeRequest(*definition,ExtrudeProfilesFor(definition->profiles,definition->profileSeeds));
+        ExtrudeRequest request=v2ui::SavedExtrudeRequest(*definition,ExtrudeProfilesFor(definition->profiles,definition->profileSeeds));
         if (request.profiles.empty()) {
             return false;
         }
@@ -439,7 +435,7 @@ void V2MainWindow::RebuildKernelShapes()
     std::vector<kachakacha::v2::app::ShapeRebuildStep> missing;
     for(const auto& step:steps)if(!evaluated.Available(step))missing.push_back(step);
     V2ExtrudeBuildJobs independentParts(*this,missing,[&](const auto& definition) {
-        return SavedExtrudeRequest(definition,ExtrudeProfilesFor(definition.profiles,definition.profileSeeds));
+        return v2ui::SavedExtrudeRequest(definition,ExtrudeProfilesFor(definition.profiles,definition.profileSeeds));
     });
     V2GuideBuildJobs independentGuides(*this,missing);
     V2ShellSplitTool::RebuildBatch splitBatch(*shellSplitTool_);

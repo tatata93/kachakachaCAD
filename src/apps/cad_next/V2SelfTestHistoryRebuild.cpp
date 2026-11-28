@@ -147,6 +147,8 @@ bool HistoryRebuildsModifiedSource(V2MainWindow& w)
     const auto revision=w.Session().GetDocument().Revision();
     dock.PressApply();
     if (!Explain("source edit commits through the numeric panel",w.Session().GetDocument().Revision()!=revision)) return false;
+    if (!Explain("numeric Apply immediately displays the rebuilt solid",
+        std::abs(VisibleVolume(w)-editedVolume)<1e-6 && w.RebuildProblems().isEmpty())) return false;
     w.RunCommand("selection.activate");
     for (bool undo:{true,false,true,false}) {
         const auto before=AllocationMark();

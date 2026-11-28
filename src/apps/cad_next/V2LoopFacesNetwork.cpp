@@ -619,37 +619,38 @@ app::SurfaceNetworkPlan PlanarHoleWithAlignedEnds(const std::vector<app::RoleWir
     std::vector<const geometry::CurveSegment*> curves;
     for (const auto& wire : wires)
         for (const auto& curve : wire.segments) curves.push_back(&curve);
-    auto alignment = app::detail::ProjectPlanarBoundaryEnds(curves, tolerance);
-    if (!alignment) return {};
-
-    auto prepared = wires;
-    std::vector<const geometry::CurveSegment*> anchoredArcs;
-    std::size_t index = 0;
-    for (auto& wire : prepared) for (auto& curve : wire.segments) {
-        curve = std::move(alignment->curves[index]);
-        if (alignment->anchoredArcs[index]) anchoredArcs.push_back(&curve);
-        ++index;
-    }
-    if (!alignment->closesAllEnds) {
-        openInner = alignment->maximumMovementMm > tolerance.modelLinearMm
-            && HasOpenInnerBoundary(prepared, alignment->anchoredArcs, tolerance);
-        return {};
-    }
-    auto plan = IndependentPlanarHoles(prepared, tolerance);
-    if (plan.tables.size() != 1 || plan.tables.front().rows.size() < 2) return {};
-    // Parallel contours on separate planes can overlap in projection. Each
-    // boundary must have a circular span already on the proposed common plane.
-    const auto anchored = [&](const auto& row) {
-        return std::any_of(row.segments.begin(), row.segments.end(), [&](const auto& curve) {
-            return std::any_of(anchoredArcs.begin(), anchoredArcs.end(), [&](const auto* arc) {
-                return SameInterval(curve, *arc, tolerance.modelLinearMm, tolerance.modelLinearMm);
+    for (const auto* reference : app::detail::PlanarBoundaryReferenceArcs(curves)) {
+        auto alignment = app::detail::ProjectPlanarBoundaryEnds(curves, *reference, tolerance);
+        if (!alignment) continue;
+        auto prepared = wires;
+        std::vector<const geometry::CurveSegment*> anchoredArcs;
+        std::size_t index = 0;
+        for (auto& wire : prepared) for (auto& curve : wire.segments) {
+            curve = std::move(alignment->curves[index]);
+            if (alignment->anchoredArcs[index]) anchoredArcs.push_back(&curve);
+            ++index;
+        }
+        if (!alignment->closesAllEnds) {
+            if (!openInner && alignment->maximumMovementMm > tolerance.modelLinearMm)
+                openInner = HasOpenInnerBoundary(prepared, alignment->anchoredArcs, tolerance);
+            continue;
+        }
+        auto plan = IndependentPlanarHoles(prepared, tolerance);
+        if (plan.tables.size() != 1 || plan.tables.front().rows.size() < 2) continue;
+        // Each boundary needs a circular span already on this reference plane.
+        const auto anchored = [&](const auto& row) {
+            return std::any_of(row.segments.begin(), row.segments.end(), [&](const auto& curve) {
+                return std::any_of(anchoredArcs.begin(), anchoredArcs.end(), [&](const auto* arc) {
+                    return SameInterval(curve, *arc, tolerance.modelLinearMm, tolerance.modelLinearMm);
+                });
             });
-        });
-    };
-    const auto& rows = plan.tables.front().rows;
-    if (!std::all_of(rows.begin(), rows.end(), anchored)) return {};
-    maximumMovement = alignment->maximumMovementMm;
-    return plan;
+        };
+        const auto& rows = plan.tables.front().rows;
+        if (!std::all_of(rows.begin(), rows.end(), anchored)) continue;
+        maximumMovement = alignment->maximumMovementMm;
+        return plan;
+    }
+    return {};
 }
 
 app::SurfaceNetworkPlan ContactComponentPlan(const std::vector<app::RoleWire>& wires,

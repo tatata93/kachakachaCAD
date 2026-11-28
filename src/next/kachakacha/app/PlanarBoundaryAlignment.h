@@ -45,24 +45,31 @@ inline double CurveMovementBound(const geometry::CurveSegment& source, const geo
     return Distance(source.Center(), prepared.Center()) + source.Radius() * std::hypot(Distance(oldX, newX), Distance(oldY, newY));
 }
 
-inline std::optional<PlanarBoundaryAlignment> ProjectPlanarBoundaryEnds(
-    const std::vector<const geometry::CurveSegment*>& curves, const geometry::GeometryTolerance& tolerance)
+inline std::vector<const geometry::CurveSegment*> PlanarBoundaryReferenceArcs(
+    const std::vector<const geometry::CurveSegment*>& curves)
 {
     using K = geometry::CurveKind;
-    const geometry::CurveSegment* reference = nullptr;
-    const auto rank = [](const geometry::CurveSegment& curve) {
-        const auto center = curve.Center();
-        const auto normal = curve.Normal();
-        return std::tuple{curve.Radius(), center.x, center.y, center.z, normal.x, normal.y, normal.z};
-    };
+    std::vector<const geometry::CurveSegment*> references;
     for (const auto* curve : curves) {
         if (curve->Kind() == K::Line) continue;
-        if (curve->Kind() != K::CircularArc && curve->Kind() != K::Circle) return std::nullopt;
-        if (!reference || rank(*curve) > rank(*reference)) reference = curve;
+        if (curve->Kind() != K::CircularArc && curve->Kind() != K::Circle) return {};
+        references.push_back(curve);
     }
-    if (!reference) return std::nullopt;
+    const auto rank = [](const auto* curve) {
+        const auto center = curve->Center();
+        const auto normal = curve->Normal();
+        return std::tuple{curve->Radius(), center.x, center.y, center.z, normal.x, normal.y, normal.z};
+    };
+    std::sort(references.begin(), references.end(), [&](const auto* a, const auto* b) { return rank(a) > rank(b); });
+    return references;
+}
 
-    const geometry::ProjectionPlane plane{reference->Center(), reference->Normal()};
+inline std::optional<PlanarBoundaryAlignment> ProjectPlanarBoundaryEnds(
+    const std::vector<const geometry::CurveSegment*>& curves, const geometry::CurveSegment& reference,
+    const geometry::GeometryTolerance& tolerance)
+{
+    using K = geometry::CurveKind;
+    const geometry::ProjectionPlane plane{reference.Center(), reference.Normal()};
     struct Junction { geometry::Vector3 source; unsigned uses = 1; };
     LoopGraph endpoints(tolerance.modelLinearMm);
     std::vector<Junction> junctions;
@@ -97,14 +104,6 @@ inline std::optional<PlanarBoundaryAlignment> ProjectPlanarBoundaryEnds(
     }
     alignment.closesAllEnds = validLinks && closesGap
         && std::all_of(junctions.begin(), junctions.end(), [](const auto& join) { return join.uses == 2; });
-    return alignment;
-}
-
-inline std::optional<PlanarBoundaryAlignment> AlignPlanarBoundaryEnds(
-    const std::vector<const geometry::CurveSegment*>& curves, const geometry::GeometryTolerance& tolerance)
-{
-    auto alignment = ProjectPlanarBoundaryEnds(curves, tolerance);
-    if (!alignment || !alignment->closesAllEnds) return std::nullopt;
     return alignment;
 }
 

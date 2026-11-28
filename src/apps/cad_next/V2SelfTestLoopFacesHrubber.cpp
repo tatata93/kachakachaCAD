@@ -314,21 +314,27 @@ bool CaseLoopFacesOpenInner(V2MainWindow& window)
 
 bool CaseLoopFacesAlignsNearPlanarEnds(V2MainWindow& window)
 {
-    const auto prepare = [&](double innerHeight, bool includeInnerChord) {
+    const auto prepare = [&](double innerHeight, bool includeInnerChord, bool outerArcOffPlane = false) {
         window.RunCommand("file.new");
-        const auto profile = [&](double radius, double y, double z, bool includeChord) {
+        const auto profile = [&](double radius, double y, double z, bool includeChord, bool arcChord) {
             constexpr double gap = 0.000017;
             const double bottom = y - radius * 0.3;
             std::vector<CurveSegment> curves{CurveSegment::MakeCircularArc({0,y,z}, {0,0,1},
                 {1,0,0}, radius, 0, std::acos(-1.0)).Value()};
             curves.push_back(CurveSegment::MakeLine({-radius,y,z+gap}, {-radius,bottom,z+gap}).Value());
-            if (includeChord)
+            if (arcChord) {
+                const double arcRadius = radius * 1.4;
+                const double centerOffset = std::sqrt(arcRadius * arcRadius - radius * radius);
+                const double sweep = 2 * std::atan2(radius, centerOffset);
+                curves.push_back(CurveSegment::MakeCircularArc({0,bottom+centerOffset,z+gap}, {0,0,1},
+                    {1,0,0}, arcRadius, -std::acos(-1.0)/2 - sweep/2, sweep).Value());
+            } else if (includeChord)
                 curves.push_back(CurveSegment::MakeLine({-radius,bottom,z+gap}, {radius,bottom,z+gap}).Value());
             curves.push_back(CurveSegment::MakeLine({radius,bottom,z+gap}, {radius,y,z+gap}).Value());
             return window.Session().AddWire(std::move(curves), false, "面の試験輪郭");
         };
-        const auto outer = profile(10, 0, 0, true);
-        const auto inner = profile(2, 3, innerHeight, includeInnerChord);
+        const auto outer = profile(10, 0, 0, true, outerArcOffPlane);
+        const auto inner = profile(2, 3, innerHeight, includeInnerChord, false);
         if (!outer.committed || !inner.committed || !window.SaveAndReopen("nearly-planar-hole.kcd2")) return false;
         app::SelectionSet selection;
         selection.entityIds = {outer.createdEntityIds.front(), inner.createdEntityIds.front()};
@@ -342,7 +348,7 @@ bool CaseLoopFacesAlignsNearPlanarEnds(V2MainWindow& window)
         return plan && plan->faces.size() == 1 && plan->summaryJa.find("穴 1個") != std::string::npos
             && plan->summaryJa.find("共通平面へ補正") != std::string::npos;
     };
-    if (!prepare(0, true)) return false;
+    if (!prepare(0, true, true)) return false;
     if (!corrected()) {
         const auto& plan = window.LoopFacesTool().Plan();
         if (plan) Note(plan->summaryJa.c_str());

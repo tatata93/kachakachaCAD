@@ -93,6 +93,26 @@ GuideTableDraft AutoSectionTable(const document::Document& document,
 
 namespace {
 
+bool MatchesPlanarHoleRows(const GuideTable& table, const detail::PlanarBoundaryAlignment& alignment,
+    const geometry::GeometryTolerance& tolerance)
+{
+    std::size_t start = 0;
+    for (const auto& row : table.rows) {
+        const auto end = start + row.segments.size();
+        bool anchored = false;
+        auto previous = alignment.curves[end - 1].EndPoint();
+        for (auto index = start; index < end; ++index) {
+            const auto& curve = alignment.curves[index];
+            if (geometry::Distance(previous, curve.StartPoint()) > tolerance.modelLinearMm) return false;
+            previous = curve.EndPoint();
+            anchored = anchored || alignment.anchoredArcs[index];
+        }
+        if (!anchored) return false;
+        start = end;
+    }
+    return true;
+}
+
 void RestorePlanarHoleAlignment(GuideTable& table, const geometry::GeometryTolerance& tolerance)
 {
     if (table.method != GuideSurfaceMethod::PlanarBoundary || table.rows.size() < 2) return;
@@ -111,25 +131,14 @@ void RestorePlanarHoleAlignment(GuideTable& table, const geometry::GeometryToler
             return row.role == ChainRole::OuterBoundary;
         }) != 1) return;
 
-    auto alignment = detail::AlignPlanarBoundaryEnds(curves, tolerance);
-    if (!alignment) return;
-    std::size_t start = 0;
-    for (const auto& row : table.rows) {
-        const auto end = start + row.segments.size();
-        bool anchored = false;
-        auto previous = alignment->curves[end - 1].EndPoint();
-        for (auto index = start; index < end; ++index) {
-            const auto& curve = alignment->curves[index];
-            if (geometry::Distance(previous, curve.StartPoint()) > tolerance.modelLinearMm) return;
-            previous = curve.EndPoint();
-            anchored = anchored || alignment->anchoredArcs[index];
-        }
-        if (!anchored) return;
-        start = end;
+    for (const auto* reference : detail::PlanarBoundaryReferenceArcs(curves)) {
+        auto alignment = detail::ProjectPlanarBoundaryEnds(curves, *reference, tolerance);
+        if (!alignment || !alignment->closesAllEnds || !MatchesPlanarHoleRows(table, *alignment, tolerance)) continue;
+        std::size_t index = 0;
+        for (auto& row : table.rows) for (auto& curve : row.segments)
+            curve = std::move(alignment->curves[index++]);
+        return;
     }
-    std::size_t index = 0;
-    for (auto& row : table.rows) for (auto& curve : row.segments)
-        curve = std::move(alignment->curves[index++]);
 }
 
 [[nodiscard]] Result<GuideTable> AddDefinitionRow(const document::Document& document,

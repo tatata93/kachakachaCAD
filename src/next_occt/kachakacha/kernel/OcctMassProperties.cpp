@@ -44,6 +44,19 @@ TopoDS_Shape DividedCopy(const TopoDS_Shape& shape) {
     split.SetPCurveCriterion(GeomAbs_C3);split.SetTolerance(1e-7);split.Perform();
     return split.Result();
 }
+struct VolumeMeasurement {
+    GProp_GProps properties;
+    double error=0;
+};
+
+std::optional<VolumeMeasurement> MeasureDividedCopy(const TopoDS_Shape& shape,bool centroid) {
+    const auto divided=DividedCopy(shape);
+    if(divided.IsNull()||!BRepCheck_Analyzer(divided).IsValid())return std::nullopt;
+    VolumeMeasurement measurement;
+    measurement.error=BRepGProp::VolumePropertiesGK(divided,measurement.properties,1e-10,false,true,centroid,false);
+    return measurement;
+}
+
 struct Quadrature {
     std::vector<double> nodes,weights;
     explicit Quadrature(int n) :nodes(n),weights(n) {
@@ -335,14 +348,13 @@ void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool ce
         BRepAdaptor_Surface surface(TopoDS::Face(e.Current()));
         composite=surface.NbUIntervals(GeomAbs_C3)>1||surface.NbVIntervals(GeomAbs_C3)>1;
     }
+    std::optional<VolumeMeasurement> dividedMeasurement;
     if(composite) {
         // Avoid first integrating blindly across known spline continuity breaks.
-        // This is the same exact analysis subdivision as the fallback below.
-        const auto divided=DividedCopy(shape);
-        if(!divided.IsNull()&&BRepCheck_Analyzer(divided).IsValid()) {
-            const double error=BRepGProp::VolumePropertiesGK(divided,measured,1e-10,false,true,centroid,false);
-            if(Accurate(error,measured)){properties=measured;return;}
-            measured=GProp_GProps();
+        dividedMeasurement=MeasureDividedCopy(shape,centroid);
+        if(dividedMeasurement&&Accurate(dividedMeasurement->error,dividedMeasurement->properties)) {
+            properties=dividedMeasurement->properties;
+            return;
         }
     }
     double error=BRepGProp::VolumePropertiesGK(shape,measured,1e-10,false,true,centroid,false);
@@ -355,17 +367,18 @@ void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool ce
         }
         // IsUseSpan only handles BSpline surfaces, not a revolution whose
         // meridian is a spline. Split an analysis copy at C3 breaks so those
-        // integration intervals are respected too. Stored geometry is untouched.
-        const auto divided=DividedCopy(shape);
-        if(divided.IsNull()||!BRepCheck_Analyzer(divided).IsValid()) {
+        // integration intervals are respected too. Reuse the composite check
+        // if it already measured or rejected the same analysis copy.
+        if(!composite)dividedMeasurement=MeasureDividedCopy(shape,centroid);
+        if(!dividedMeasurement) {
             std::ostringstream message;message<<std::setprecision(17)
                 <<"Volume integration subdivision is invalid; source_valid="<<BRepCheck_Analyzer(shape).IsValid()
                 <<" GK="<<measured.Mass()<<" error="<<error
                 <<" adaptive="<<adaptive.Mass()<<" error="<<adaptiveError;
             throw Standard_Failure(message.str().c_str());
         }
-        measured=GProp_GProps();
-        error=BRepGProp::VolumePropertiesGK(divided,measured,1e-10,false,true,centroid,false);
+        measured=dividedMeasurement->properties;
+        error=dividedMeasurement->error;
     }
     if(!Accurate(error,measured))
         throw Standard_Failure("Volume integration did not reach relative accuracy 1e-8");

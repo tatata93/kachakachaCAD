@@ -18,6 +18,7 @@ public:
     static void CacheSaved(V2MainWindow& window, const std::string& archive);
     static bool IsWorker();
     static void Progress(int completed,int total,const std::string& name);
+    static void SetForegroundRestoreObserverForTest(std::function<void()> observer);
 private:
     explicit V2DocumentOpen(V2MainWindow& window);
     static V2DocumentOpen* State(V2MainWindow& window,bool create);

@@ -40,6 +40,7 @@ using ShapeResult = base::Result<modeling::KernelShapeHandle>;
 using RestoreResult = base::Result<bool>;
 
 constexpr char kDocumentGridKey[] = "kachakacha.grid";
+thread_local std::function<void()> foregroundRestoreObserver;
 
 const io::JsonValue* DocumentGrid(const io::JsonValue* state)
 {
@@ -183,6 +184,9 @@ std::optional<RestoreResult> RestoreParallel(const std::vector<const NativeTrans
 
     V2DocumentTiming timing("foreground-native-restore");
     timing.Mark("workers-started");
+    // The self-test cancels through the dialog while these handles still
+    // belong to this restore, even when all three workers finish immediately.
+    if (foregroundRestoreObserver) foregroundRestoreObserver();
     // The callback pumps Qt events. Only the UI thread may call it.
     bool cancelled = false;
     for (auto& worker : workers) {
@@ -252,6 +256,10 @@ RestoreResult Restore(const NativeTransfers& source,Shapes& shapes,
 }
 }
 V2DocumentOpen::V2DocumentOpen(V2MainWindow& window):QObject(&window){}
+void V2DocumentOpen::SetForegroundRestoreObserverForTest(std::function<void()> observer)
+{
+    foregroundRestoreObserver = std::move(observer);
+}
 V2DocumentOpen* V2DocumentOpen::State(V2MainWindow& window,bool create) {
     for(auto* child:window.children())if(auto* state=dynamic_cast<V2DocumentOpen*>(child))return state;
     return create?new V2DocumentOpen(window):nullptr;

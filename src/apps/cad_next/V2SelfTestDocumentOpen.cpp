@@ -27,6 +27,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QString>
 #include <QTemporaryDir>
 #include <QThread>
@@ -493,39 +494,21 @@ bool ForegroundRestore(V2MainWindow& w)
 
     if (QThread::idealThreadCount() >= 4 && !qEnvironmentVariableIsSet("KACHACAD_OPEN_SERIAL")
         && !qEnvironmentVariableIsSet("KACHACAD_OPEN_FOREGROUND_SERIAL")) {
-        struct TraceDirectory {
-            QByteArray previous = qgetenv("KACHACAD_OPEN_TRACE_DIR");
-            ~TraceDirectory()
-            {
-                if (previous.isNull()) qunsetenv("KACHACAD_OPEN_TRACE_DIR");
-                else qputenv("KACHACAD_OPEN_TRACE_DIR", previous);
-            }
-        } traceScope;
-        qputenv("KACHACAD_OPEN_TRACE_DIR", scope.folder.path().toUtf8());
         w.RunCommand("file.new");
         if (!DrawRectangleByHand(w)) return false;
         const auto before = Snapshot(w);
         const auto handles = kernel::CachedShapeCount();
-        const auto tracePath = scope.folder.filePath(QStringLiteral("load-%1.jsonl").arg(QCoreApplication::applicationPid()));
         bool responded = false;
-        QTimer timer;
-        timer.setTimerType(Qt::PreciseTimer);
-        timer.setInterval(1);
-        QObject::connect(&timer, &QTimer::timeout, &w, [&] {
+        const auto reset = qScopeGuard([] { V2DocumentOpen::SetForegroundRestoreObserverForTest({}); });
+        V2DocumentOpen::SetForegroundRestoreObserverForTest([&] {
             auto* job = QApplication::activeModalWidget();
             if (!job || responded || job->objectName() != "geometryJobDialog") return;
-            QFile trace(tracePath);
-            if (trace.open(QIODevice::ReadOnly) && trace.readAll().contains("\"stage\":\"workers-started\"")) {
-                auto* cancel = job->findChild<QPushButton*>("geometryJobCancel");
-                if (cancel) {
-                    responded = true;
-                    cancel->click();
-                }
-            }
+            auto* cancel = job->findChild<QPushButton*>("geometryJobCancel");
+            if (!cancel || !cancel->isEnabled()) return;
+            responded = true;
+            cancel->click();
         });
-        timer.start();
         const bool opened = w.OpenDocumentFile(path);
-        timer.stop();
         if (!Explain("cancelling foreground native restoration releases pending handles and preserves the document",
                 responded && !opened && kernel::CachedShapeCount() == handles && Snapshot(w) == before
                     && !V2GeometryJob::Active())) return false;

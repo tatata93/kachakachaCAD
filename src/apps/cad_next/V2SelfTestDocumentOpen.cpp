@@ -29,6 +29,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -160,6 +161,33 @@ bool SameMesh(const modeling::ShapeMesh& a,const modeling::ShapeMesh& b) {
     }
     return true;
 }
+bool OpenWithWorkerCacheStage(V2MainWindow& w, const QString& path, const QString& tracePath,
+                              const QString& expectedStage)
+{
+    const auto previous = qgetenv("KACHACAD_OPEN_TRACE_DIR");
+    if (!qputenv("KACHACAD_OPEN_TRACE_DIR", tracePath.toUtf8())) return false;
+    const auto restoreTrace = qScopeGuard([&] {
+        if (previous.isNull()) qunsetenv("KACHACAD_OPEN_TRACE_DIR");
+        else qputenv("KACHACAD_OPEN_TRACE_DIR", previous);
+    });
+    if (!w.OpenDocumentFile(path)) return false;
+
+    // Observe the worker's actual cache decision after it exits. A fast worker
+    // can finish before the next modal progress timer tick.
+    QStringList stages;
+    for (const auto& entry : QDir(tracePath).entryInfoList({"load-*.jsonl"}, QDir::Files)) {
+        QFile trace(entry.absoluteFilePath());
+        if (!trace.open(QIODevice::ReadOnly)) return false;
+        while (!trace.atEnd()) {
+            const auto event = QJsonDocument::fromJson(trace.readLine()).object();
+            if (event.value("scope").toString() != "worker") continue;
+            const auto stage = event.value("stage").toString();
+            if (stage == "read-cache-hit" || stage == "read-cache-miss") stages.append(stage);
+        }
+    }
+    return Explain(("document worker cache stages: expected " + expectedStage + ", observed " + stages.join(", ")).toUtf8().constData(),
+        stages == QStringList{expectedStage});
+}
 bool Cache(V2MainWindow& w) {
     CacheScope scope;if(!scope.folder.isValid())return false;
     w.RunCommand("file.new");if(!DrawRectangleByHand(w)||!ClickOnAnyCurve(w,Qt::NoModifier))return false;
@@ -173,21 +201,21 @@ bool Cache(V2MainWindow& w) {
     auto changed=V2DocumentOpen::FileForSave(w);changed.metadata.description="different file bytes";
     const auto bytes=io::SaveDocument(changed);
     if(!Explain("any source byte change invalidates cached result",bytes.HasValue()&&!V2DocumentCache::Read(bytes.Value())))return false;
-    bool hit=false;QTimer timer;timer.setInterval(1);
-    QObject::connect(&timer,&QTimer::timeout,&w,[&]{auto* job=QApplication::activeModalWidget();
-        if(job&&job->property("calculationPhase").toString().contains(QStringLiteral("内容が一致")))hit=true;});
-    QElapsedTimer elapsed;elapsed.start();timer.start();const bool opened=w.OpenDocumentFile(path);timer.stop();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const bool opened = OpenWithWorkerCacheStage(w, path, scope.folder.filePath("warm-open-trace"), "read-cache-hit");
     std::cout<<"cached saved document open="<<elapsed.elapsed()<<" ms\n";
-    if(!Explain("cache restores exact native shape with editable history",opened&&hit&&w.KernelShapeCount()==1&&w.RebuildProblems().isEmpty()))return false;
+    if(!Explain("cache restores exact native shape with editable history",opened&&w.KernelShapeCount()==1&&w.RebuildProblems().isEmpty()))return false;
     if(!Explain("warm open restores all display triangles, face indices, normals and curves",w.Viewport().ShapeViews().size()==1
         &&SameMesh(cached->meshes.begin()->second,w.Viewport().ShapeViews().front().mesh)))return false;
     const auto cachePath=scope.folder.filePath(V2DocumentCache::Key(original.Value())+".bin");
     QFile corrupted(cachePath);if(!corrupted.open(QIODevice::ReadWrite)||!corrupted.seek(corrupted.size()-1))return false;
     const char byte=char(corrupted.read(1).at(0)^0x7f);corrupted.seek(corrupted.size()-1);corrupted.write(&byte,1);corrupted.close();
     if(!Explain("corrupted cache rejected before native restoration",!V2DocumentCache::Read(original.Value())))return false;
-    hit=false;timer.start();elapsed.restart();const bool rebuilt=w.OpenDocumentFile(path);timer.stop();
+    elapsed.restart();
+    const bool rebuilt = OpenWithWorkerCacheStage(w, path, scope.folder.filePath("cold-open-trace"), "read-cache-miss");
     std::cout<<"cold rebuild after cache corruption="<<elapsed.elapsed()<<" ms\n";
-    return Explain("bad cache falls back to full reconstruction and leaves source intact",rebuilt&&!hit&&w.KernelShapeCount()==1
+    return Explain("bad cache falls back to full reconstruction and leaves source intact",rebuilt&&w.KernelShapeCount()==1
         &&V2DocumentCache::Read(original.Value()).has_value()&&io::ReadWholeFile(path.toStdString()).Value()==original.Value());
 }
 bool TriangleTransferFormat(const QTemporaryDir& folder) {

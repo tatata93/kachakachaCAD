@@ -23,7 +23,8 @@ bool SameStep(const app::ShapeRebuildStep& a,const app::ShapeRebuildStep& b)
 // deliberately compares more than native geometry needs: unknown new fields
 // invalidate reuse instead of being accidentally omitted from a hand-made key.
 std::string CommonDefinitions(const document::DocumentSnapshot& source,
-    const std::set<base::FeatureId>& features,const std::set<base::EntityId>& entities)
+    const std::set<base::FeatureId>& features,const std::set<base::EntityId>& entities,
+    const domain::Feature* restoredWire = nullptr)
 {
     io::DocumentFile file;
     file.snapshot.id=source.id;
@@ -33,6 +34,7 @@ std::string CommonDefinitions(const document::DocumentSnapshot& source,
         feature.revision=0;
         feature.displayName.clear();
         feature.derivedGroupId.reset();
+        if (restoredWire && feature.id == restoredWire->id) feature.definition = restoredWire->definition;
         file.snapshot.features.push_back(std::move(feature));
     }
     for (auto entity:source.entities) if (entities.contains(entity.id)) {
@@ -45,6 +47,38 @@ std::string CommonDefinitions(const document::DocumentSnapshot& source,
     for (auto id:source.evaluationOrder)
         if (features.contains(id)) file.snapshot.evaluationOrder.push_back(id);
     return io::WriteDocumentJson(file);
+}
+
+const domain::Feature* FindEditedHistoryWire(const document::DocumentSnapshot& before,
+    const document::Document& after)
+{
+    const domain::Feature* candidate = nullptr;
+    for (const auto& old : before.features) {
+        const auto* current = after.FindFeature(old.id);
+        if (!current) return nullptr;
+        if (current->revision == old.revision) continue;
+        if (candidate || old.outputs.size() != 1 || old.outputs.front().kind != domain::EntityKind::Wire
+            || !std::holds_alternative<domain::CreateWireDefinition>(old.definition)
+            || !std::holds_alternative<domain::CreateWireDefinition>(current->definition)) return nullptr;
+        candidate = &old;
+    }
+    return candidate;
+}
+
+std::optional<PartHistoryPlan> PlanChangedHistoryPart(const domain::Feature& wire,
+    const document::Document& after, const std::vector<app::ShapeRebuildStep>& beforeSteps,
+    const std::vector<app::ShapeRebuildStep>& afterSteps)
+{
+    if (!std::equal(beforeSteps.begin(), beforeSteps.end(), afterSteps.begin(), afterSteps.end(), SameStep)) return {};
+    const auto downstream = after.DownstreamFeatures(wire.outputs.front().entityId);
+    PartHistoryPlan plan;
+    for (const auto& step : afterSteps) {
+        if (!std::binary_search(downstream.begin(), downstream.end(), step.featureId)) continue;
+        if (plan.replacement || step.kind != app::ShapeRebuildKind::Extrude) return {};
+        plan.replacement = step;
+    }
+    if (!plan.replacement) return {};
+    return plan;
 }
 
 bool ValidMaps(const document::DocumentSnapshot& snapshot,
@@ -70,8 +104,9 @@ bool ValidMaps(const document::DocumentSnapshot& snapshot,
 }
 
 std::optional<PartHistoryPlan> PlanPartHistory(const document::DocumentSnapshot& before,
-    const document::DocumentSnapshot& after,const NativeMap& parts,const NativeMap& guides)
+    const document::Document& afterDocument,const NativeMap& parts,const NativeMap& guides)
 {
+    const auto& after = afterDocument.Snapshot();
     if (before.id!=after.id) return {};
     std::set<base::FeatureId> oldFeatures,commonFeatures;
     std::set<base::EntityId> oldEntities,commonEntities;
@@ -79,11 +114,20 @@ std::optional<PartHistoryPlan> PlanPartHistory(const document::DocumentSnapshot&
     for (const auto& f:after.features) if (oldFeatures.contains(f.id)) commonFeatures.insert(f.id);
     for (const auto& e:before.entities) oldEntities.insert(e.id);
     for (const auto& e:after.entities) if (oldEntities.contains(e.id)) commonEntities.insert(e.id);
-    if (CommonDefinitions(before,commonFeatures,commonEntities)
-        !=CommonDefinitions(after,commonFeatures,commonEntities)) return {};
+    const auto oldDefinitions = CommonDefinitions(before,commonFeatures,commonEntities);
+    const domain::Feature* editedWire = nullptr;
+    if (oldDefinitions != CommonDefinitions(after,commonFeatures,commonEntities)) {
+        if (commonFeatures.size() != before.features.size() || commonFeatures.size() != after.features.size()
+            || commonEntities.size() != before.entities.size() || commonEntities.size() != after.entities.size()) return {};
+        editedWire = FindEditedHistoryWire(before, afterDocument);
+        // Revision only identifies which definition to substitute. Require all
+        // other serialized fields, including dependency edges, to match.
+        if (!editedWire || oldDefinitions != CommonDefinitions(after,commonFeatures,commonEntities,editedWire)) return {};
+    }
 
     const auto oldPlan=app::PlanShapeRebuild(before),newPlan=app::PlanShapeRebuild(after);
     if (!ValidMaps(before,oldPlan,parts,guides)) return {};
+    if (editedWire) return PlanChangedHistoryPart(*editedWire, afterDocument, oldPlan, newPlan);
     Steps oldSteps,newSteps;
     for (const auto& step:oldPlan) if (!oldSteps.emplace(step.outputEntityId,step).second) return {};
     for (const auto& step:newPlan) if (!newSteps.emplace(step.outputEntityId,step).second) return {};

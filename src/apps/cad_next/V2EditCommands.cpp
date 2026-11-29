@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -140,6 +141,19 @@ void V2MainWindow::ClearMeasurement()
 }
 
 namespace {
+using namespace kachakacha::v2;
+using NativeEdges = std::map<std::string, std::vector<geometry::CurveSegment>>;
+
+const domain::ExtrudeDefinition* IndependentDistanceExtrude(const document::Document& document,
+    std::span<const app::ShapeRebuildStep> affected,
+    const v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces);
+base::Result<kernel::ExtrudeBuildResult> BuildIndependentDistanceExtrude(
+    const domain::ExtrudeDefinition& definition, std::vector<modeling::ExtrudeProfile> profiles,
+    const geometry::GeometryTolerance& tolerance);
+bool AdoptIndependentDistanceExtrude(const kernel::ExtrudeBuildResult& result, const std::string& output,
+    v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces,
+    NativeEdges& edges, NativeEdges& flatBoundaries, document::Document::Transaction* transaction);
+
 // Compare the complete transitive source definitions, never a revision number.
 // Independent sketch/visibility/annotation Undo needs no native recalculation.
 std::string ShapeInputs(const kachakacha::v2::document::DocumentSnapshot& snapshot) {
@@ -194,10 +208,21 @@ void V2MainWindow::RunHistoryCommand(bool undo)
     // 作り方を戻したのに形が前のまま、ということが起きる。
     AdoptCurrentDocument();
     if(geometryChanged) {
+        const auto& document = session_->GetDocument();
         const auto plan=hadErrors ? std::optional<v2ui::PartHistoryPlan>{}
-            : v2ui::PlanPartHistory(before,session_->GetDocument().Snapshot(),partShapes_,guideShapes_);
+            : v2ui::PlanPartHistory(before,document,partShapes_,guideShapes_);
         bool reused=plan.has_value();
-        if (plan) {
+        if (plan && plan->replacement) {
+            reused = false;
+            const auto& step = *plan->replacement;
+            const auto* extrude = IndependentDistanceExtrude(document, {&step, 1}, partShapes_, guideShapes_);
+            if (extrude) {
+                const auto built = BuildIndependentDistanceExtrude(*extrude,
+                    ExtrudeProfilesFor(extrude->profiles, extrude->profileSeeds), document.Snapshot().settings.tolerance);
+                reused = built.HasValue() && AdoptIndependentDistanceExtrude(built.Value(),
+                    step.outputEntityId.ToString(), partShapes_, guideShapes_, partEdges_, partFlatBoundary_, nullptr);
+            }
+        } else if (plan) {
             V2ShellSplitTool::RebuildBatch splitBatch(*shellSplitTool_);
             v2ui::RemoveHistoryParts(*plan,partShapes_,guideShapes_);
             for (const auto& id:plan->removed) {
@@ -442,9 +467,8 @@ bool NewlyCoincidentExtrudeCircles(const kachakacha::v2::document::Document& doc
     return false;
 }
 
-const kachakacha::v2::domain::ExtrudeDefinition* IndependentNumericExtrude(
-    const kachakacha::v2::document::Document& document,
-    const std::vector<kachakacha::v2::app::ShapeRebuildStep>& affected,
+const domain::ExtrudeDefinition* IndependentDistanceExtrude(const document::Document& document,
+    std::span<const app::ShapeRebuildStep> affected,
     const v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces)
 {
     using namespace kachakacha::v2;
@@ -469,11 +493,19 @@ const kachakacha::v2::domain::ExtrudeDefinition* IndependentNumericExtrude(
     return directWires ? extrude : nullptr;
 }
 
-bool CommitIndependentNumericExtrude(kachakacha::v2::document::Document::Transaction& transaction,
-    const kachakacha::v2::kernel::ExtrudeBuildResult& result, const std::string& output,
+base::Result<kernel::ExtrudeBuildResult> BuildIndependentDistanceExtrude(
+    const domain::ExtrudeDefinition& definition, std::vector<modeling::ExtrudeProfile> profiles,
+    const geometry::GeometryTolerance& tolerance)
+{
+    const auto request = v2ui::SavedExtrudeRequest(definition, std::move(profiles));
+    const auto analysis = modeling::AnalyzeExtrudeRequest(request, tolerance);
+    if (!analysis.HasValue()) return base::Result<kernel::ExtrudeBuildResult>::Failure(analysis.Diagnostics());
+    return kernel::BuildExtrude(request, analysis.Value(), tolerance);
+}
+
+bool AdoptIndependentDistanceExtrude(const kernel::ExtrudeBuildResult& result, const std::string& output,
     v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces,
-    std::map<std::string, std::vector<kachakacha::v2::geometry::CurveSegment>>& edges,
-    std::map<std::string, std::vector<kachakacha::v2::geometry::CurveSegment>>& flatBoundaries)
+    NativeEdges& edges, NativeEdges& flatBoundaries, document::Document::Transaction* transaction)
 {
     using namespace kachakacha::v2;
     std::vector<modeling::KernelShapeHandle> handles;
@@ -485,7 +517,7 @@ bool CommitIndependentNumericExtrude(kachakacha::v2::document::Document::Transac
     for (const auto* wires : {&result.endProfileWires, &result.sideBoundaryWires}) {
         for (const auto& wire : *wires) boundary.insert(boundary.end(), wire.begin(), wire.end());
     }
-    if (!transaction.Commit()) return false;
+    if (transaction && !transaction->Commit()) return false;
 
     const auto previous = parts.at(output);
     parts.at(output) = owned.Take(0);
@@ -545,18 +577,14 @@ bool V2MainWindow::CommitNumericWireEdit(kachakacha::v2::base::EntityId entityId
         }
     }
     QString problems;
-    const auto* independent = IndependentNumericExtrude(document, rebuildPlan, partShapes_, guideShapes_);
+    const auto* independent = IndependentDistanceExtrude(document, rebuildPlan, partShapes_, guideShapes_);
     const bool rebuildAll = rebuild && !independent;
     if (rebuild) RefreshPartEdges();
     if (independent) {
-        const auto& tolerance = document.Snapshot().settings.tolerance;
-        const auto request = v2ui::SavedExtrudeRequest(*independent,
-            ExtrudeProfilesFor(independent->profiles, independent->profileSeeds));
-        const auto analysis = modeling::AnalyzeExtrudeRequest(request, tolerance);
-        const auto built = analysis.HasValue() ? kernel::BuildExtrude(request, analysis.Value(), tolerance)
-            : base::Result<kernel::ExtrudeBuildResult>::Failure(analysis.Diagnostics());
-        if (built.HasValue() && CommitIndependentNumericExtrude(*transaction, built.Value(),
-                rebuildPlan.front().outputEntityId.ToString(), partShapes_, guideShapes_, partEdges_, partFlatBoundary_)) return true;
+        const auto built = BuildIndependentDistanceExtrude(*independent,
+            ExtrudeProfilesFor(independent->profiles, independent->profileSeeds), document.Snapshot().settings.tolerance);
+        if (built.HasValue() && AdoptIndependentDistanceExtrude(built.Value(), rebuildPlan.front().outputEntityId.ToString(),
+                partShapes_, guideShapes_, partEdges_, partFlatBoundary_, transaction.get())) return true;
         if (!built.HasValue()) ReportDiagnostics(built.Diagnostics());
         problems = QStringLiteral("押し出しの出力を元の部品として更新できませんでした。");
     } else if (rebuildAll) {

@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <string>
 #include <array>
+#include <type_traits>
+#include <vector>
 
 #ifdef KACHACAD_V2_WITH_OCCT
 
@@ -16,13 +18,17 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <BRepBndLib.hxx>
@@ -97,6 +103,49 @@ bool HasOverlapWitness(const TopoDS_Shape& first,const TopoDS_Shape& second,doub
     return false;
 }
 
+bool PreservesCurvedTrim(const TopoDS_Shape& raw, const TopoDS_Shape& simplified)
+{
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> rawFaces;
+    TopExp::MapShapes(raw, TopAbs_FACE, rawFaces);
+    std::vector<TopoDS_Face> changedFaces;
+    bool changedCurvedFace = false;
+    for (TopExp_Explorer faces(simplified, TopAbs_FACE); faces.More(); faces.Next()) {
+        if (rawFaces.Contains(faces.Current())) continue;
+        const auto face = TopoDS::Face(faces.Current());
+        changedFaces.push_back(face);
+        changedCurvedFace = changedCurvedFace || BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane;
+    }
+    if (!changedCurvedFace) return true;
+
+    // A face can gain a new pcurve even when its 3D edge comes from the raw result.
+    for (const auto& face : changedFaces) {
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            const auto edge = TopoDS::Edge(edges.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            if (!BRep_Tool::SameRange(edge) || !BRep_Tool::SameParameter(edge)) return false;
+            BRepLib_CheckCurveOnSurface check(edge, face);
+            check.Perform();
+            if (!check.IsDone() || !std::isfinite(check.MaxDistance())
+                || check.MaxDistance() > BRep_Tool::Tolerance(edge)) return false;
+        }
+    }
+    return true;
+}
+
+TopoDS_Shape SimplifiedCutResult(BRepAlgoAPI_Cut& operation)
+{
+    const auto raw = operation.Shape();
+    operation.SimplifyResult(true, true);
+    const auto simplified = operation.Shape();
+    if (raw.IsNull() || simplified.IsNull() || simplified.IsSame(raw)) return simplified;
+    try {
+        if (PreservesCurvedTrim(raw, simplified)) return simplified;
+    } catch (const Standard_Failure&) {
+        // An unmeasurable trim gives no basis for choosing the simplified result.
+    }
+    return raw;
+}
+
 template<class Operation>
 TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape& other,
     std::string& stoppedAt,const char* failure)
@@ -108,9 +157,17 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
     tools.Append(detail::UnwrapSingleSolid(other));
     Operation operation;operation.SetArguments(arguments);operation.SetTools(tools);
     operation.SetNonDestructive(true);operation.Build();
-    if(operation.IsDone())operation.SimplifyResult(true,true);
-    stoppedAt=operation.IsDone()?std::string():failure;
-    return operation.IsDone()?operation.Shape():TopoDS_Shape();
+    if (!operation.IsDone()) {
+        stoppedAt = failure;
+        return {};
+    }
+    stoppedAt.clear();
+    if constexpr (std::is_same_v<Operation, BRepAlgoAPI_Cut>) {
+        return SimplifiedCutResult(operation);
+    } else {
+        operation.SimplifyResult(true, true);
+        return operation.Shape();
+    }
 }
 
 //! 演算ごとに OCCT の道具で形を作る。止まったら空の形と、どこで止まったかの一言。

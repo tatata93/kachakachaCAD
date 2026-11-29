@@ -25,6 +25,14 @@
 #include <BRep_Tool.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Edge.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepCheck_Shell.hxx>
+#include <BRepLib_CheckCurveOnSurface.hxx>
+#include <TopExp.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Shell.hxx>
+#include <numeric>
+#include "kachakacha/kernel/OcctSolidTopology.h"
 #include <gp_Vec.hxx>
 #include <gp_Vec2d.hxx>
 #include <NCollection_Array1.hxx>
@@ -176,6 +184,17 @@ Estimate LineIntegral(const Function& function,double first,double last,bool cen
     for(int k=0;k<4;++k){left.value[k]+=right.value[k];left.error[k]+=right.error[k];}
     return left;
 }
+void AddTrimCrossings(const occ::handle<Geom2d_Curve>& trimmed,
+    const occ::handle<Geom2d_Curve>& line, double first, double last, std::vector<double>& cuts)
+{
+    Geom2dAPI_InterCurveCurve crossing(trimmed, line, 1e-12);
+    if (!crossing.Intersector().IsDone()) throw Standard_Failure("Trim integration span intersection failed");
+    for (int i = 1; i <= crossing.NbPoints(); ++i) {
+        const double t = crossing.Intersector().Point(i).ParamOnFirst();
+        if (t > first && t < last) cuts.push_back(t);
+    }
+}
+
 // Green's theorem integrates the actual UV wires (including concave outlines
 // and clockwise holes), not their bounding rectangle. The primitive is split
 // at native U spans; nested quadrature errors are propagated to the final gate.
@@ -215,12 +234,7 @@ Estimate TrimmedFlux(TopoDS_Face face,BRepAdaptor_Surface& surface,const gp_Pnt&
             for(int i=2;i<knots.Length();++i) {
                 const occ::handle<Geom2d_Curve> line=new Geom2d_Line(
                     vertical?gp_Pnt2d(knots(i),0):gp_Pnt2d(0,knots(i)),vertical?gp_Dir2d(0,1):gp_Dir2d(1,0));
-                Geom2dAPI_InterCurveCurve hit(bounded,line,1e-12);
-                if(!hit.Intersector().IsDone())throw Standard_Failure("Trim integration span intersection failed");
-                for(int j=1;j<=hit.NbPoints();++j) {
-                    const double t=hit.Intersector().Point(j).ParamOnFirst();
-                    if(t>ts(1)&&t<ts(intervals+1))cuts.push_back(t);
-                }
+                AddTrimCrossings(bounded, line, ts(1), ts(intervals+1), cuts);
             }
         };
         // A small feature between quadrature nodes must not disappear simply
@@ -304,6 +318,251 @@ bool MeetsOffsetAccuracy(const Estimate& estimate,bool centroid) {
     return true;
 }
 
+// An independent integration of the same UV domain. Sweep each oriented trim
+// from a common parameter point. The signed Jacobians cancel outside the face
+// and inside holes, even if the reference point is outside the trim.
+Estimate RadialTrimVolume(TopoDS_Face face, BRepAdaptor_Surface& surface, const gp_Pnt& origin)
+{
+    face.Orientation(TopAbs_FORWARD);
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    const double uPole = std::midpoint(u0, u1), vPole = std::midpoint(v0, v1);
+    const int nu = surface.NbUIntervals(GeomAbs_CN), nv = surface.NbVIntervals(GeomAbs_CN);
+    if (nu <= 0 || nv <= 0 || nu > 50000 / nv) throw Standard_Failure("Trim interval limit");
+    NCollection_Array1<double> us(1, nu + 1), vs(1, nv + 1);
+    surface.UIntervals(us, GeomAbs_CN);
+    surface.VIntervals(vs, GeomAbs_CN);
+    Estimate total;
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+        const auto edge = TopoDS::Edge(edges.Current());
+        if (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED) continue;
+        const double sign = edge.Orientation() == TopAbs_REVERSED ? -1. : 1.;
+        const BRepAdaptor_Curve2d trim(edge, face);
+        const int count = trim.NbIntervals(GeomAbs_CN);
+        if (count <= 0 || count > 50000) throw Standard_Failure("Trim interval limit");
+        NCollection_Array1<double> trimKnots(1, count + 1);
+        trim.Intervals(trimKnots, GeomAbs_CN);
+        std::vector<double> cuts;
+        for (int i = 1; i <= count + 1; ++i) cuts.push_back(trimKnots(i));
+        const occ::handle<Geom2d_Curve> bounded =
+            new Geom2d_TrimmedCurve(trim.Curve(), trimKnots(1), trimKnots(count + 1));
+        const auto intersect = [&](const gp_Pnt2d& point, const gp_Dir2d& direction) {
+            const occ::handle<Geom2d_Curve> line = new Geom2d_Line(point, direction);
+            AddTrimCrossings(bounded, line, trimKnots(1), trimKnots(count + 1), cuts);
+        };
+        for (int i = 2; i <= nu; ++i) intersect(gp_Pnt2d(us(i), 0), gp_Dir2d(0, 1));
+        for (int i = 2; i <= nv; ++i) intersect(gp_Pnt2d(0, vs(i)), gp_Dir2d(1, 0));
+        for (int i = 2; i <= nu; ++i) for (int j = 2; j <= nv; ++j) {
+            const gp_Vec2d ray(gp_Pnt2d(uPole, vPole), gp_Pnt2d(us(i), vs(j)));
+            if (ray.SquareMagnitude() > 1e-24) intersect(gp_Pnt2d(uPole, vPole), gp_Dir2d(ray));
+        }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        if (cuts.size() > 50000) throw Standard_Failure("Trim crossing limit");
+        const auto flux = [&](double t) {
+            gp_Pnt2d end;
+            gp_Vec2d direction;
+            trim.D1(t, end, direction);
+            const double du = end.X() - uPole, dv = end.Y() - vPole;
+            const double determinant = du * direction.Y() - dv * direction.X();
+            Estimate result;
+            if (determinant == 0.) return result;
+            std::vector<double> radialCuts{0., 1.};
+            const auto append = [&](const auto& knots, double pole, double delta) {
+                if (delta == 0.) return;
+                for (int i = 2; i < knots.Length(); ++i) {
+                    const double p = (knots(i) - pole) / delta;
+                    if (p > 0. && p < 1.) radialCuts.push_back(p);
+                }
+            };
+            append(us, uPole, du);
+            append(vs, vPole, dv);
+            std::sort(radialCuts.begin(), radialCuts.end());
+            radialCuts.erase(std::unique(radialCuts.begin(), radialCuts.end()), radialCuts.end());
+            for (std::size_t i = 1; i < radialCuts.size(); ++i) {
+                const auto integral = LineIntegral([&](double radius) {
+                    const auto value = PointFlux(surface, origin, uPole + radius*du, vPole + radius*dv, false);
+                    return Estimate{Integral{value[0] * radius * determinant}, {}};
+                }, radialCuts[i - 1], radialCuts[i], false, 10);
+                result.value[0] += integral.value[0];
+                result.error[0] += integral.error[0];
+            }
+            return result;
+        };
+        for (std::size_t i = 1; i < cuts.size(); ++i) {
+            const auto row = LineIntegral(flux, cuts[i - 1], cuts[i], false, 10);
+            total.value[0] += sign * row.value[0];
+            total.error[0] += row.error[0];
+        }
+    }
+    return total;
+}
+
+double TriangleVolume(const gp_Pnt& a, const gp_Pnt& b, const gp_Pnt& c, const gp_Pnt& origin)
+{
+    return gp_Vec(origin, a).Dot(gp_Vec(a, b).Crossed(gp_Vec(a, c))) / 6.;
+}
+
+// The two support surfaces may represent a shared edge by different trims
+// within its stored tolerance. Close both contributions on the same 3D edge.
+// Integrate the ruled strips analytically across their width, plus endpoint caps.
+// Values hold the volume correction followed by the shared boundary area vector.
+Estimate SharedEdgeCorrection(const TopoDS_Edge& edge, const TopoDS_Face& face, const BRepAdaptor_Surface& surface,
+    const gp_Pnt& anchor)
+{
+    if (!BRep_Tool::SameRange(edge) || !BRep_Tool::SameParameter(edge))
+        throw Standard_Failure("Shared edge parameters differ");
+    BRepLib_CheckCurveOnSurface check(edge, face);
+    check.Perform();
+    if (!check.IsDone() || !std::isfinite(check.MaxDistance()) || check.MaxDistance() > BRep_Tool::Tolerance(edge))
+        throw Standard_Failure("Shared edge exceeds its tolerance");
+    const BRepAdaptor_Curve curve(edge);
+    const BRepAdaptor_Curve2d trim(edge, face);
+    const double first = curve.FirstParameter(), last = curve.LastParameter();
+    if (!(first < last) || std::abs(trim.FirstParameter() - first) > 1e-12
+        || std::abs(trim.LastParameter() - last) > 1e-12)
+        throw Standard_Failure("Shared edge range does not agree with the trim");
+    std::vector<double> cuts{first, last};
+    const auto addKnots = [&](const auto& boundary) {
+        const int count = boundary.NbIntervals(GeomAbs_CN);
+        if (count <= 0 || count > 50000) throw Standard_Failure("Shared edge interval limit");
+        NCollection_Array1<double> values(1, count + 1);
+        boundary.Intervals(values, GeomAbs_CN);
+        for (int i = 2; i <= count; ++i) cuts.push_back(values(i));
+    };
+    addKnots(curve);
+    addKnots(trim);
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+
+    const auto sample = [&](double t) {
+        gp_Pnt2d uv;
+        gp_Vec2d dUv;
+        trim.D1(t, uv, dUv);
+        gp_Pnt onTrim, onEdge;
+        gp_Vec du, dv, edgeTangent;
+        surface.D1(uv.X(), uv.Y(), onTrim, du, dv);
+        curve.D1(t, onEdge, edgeTangent);
+        const gp_Vec trimTangent = du*dUv.X() + dv*dUv.Y();
+        const gp_Vec area = gp_Vec(anchor, onEdge).Crossed(edgeTangent) * .5;
+        const double correction = -gp_Vec(anchor, onTrim)
+            .Dot((trimTangent + edgeTangent).Crossed(gp_Vec(onTrim, onEdge))) / 6.;
+        return Estimate{{correction, area.X(), area.Y(), area.Z()}, {}};
+    };
+    Estimate result;
+    for (std::size_t i = 1; i < cuts.size(); ++i) {
+        const auto row = LineIntegral(sample, cuts[i - 1], cuts[i], true, 10);
+        for (int k = 0; k < 4; ++k) {
+            result.value[k] += row.value[k];
+            result.error[k] += row.error[k];
+        }
+    }
+    const auto forward = TopoDS::Edge(edge.Oriented(TopAbs_FORWARD));
+    const auto start = TopExp::FirstVertex(forward), end = TopExp::LastVertex(forward);
+    if (start.IsNull() || end.IsNull()) throw Standard_Failure("Missing shared edge endpoints");
+    const auto a = BRep_Tool::Pnt(start), b = BRep_Tool::Pnt(end);
+    const auto p = curve.Value(first), q = curve.Value(last);
+    const auto uv0 = trim.Value(first), uv1 = trim.Value(last);
+    const auto t0 = surface.Value(uv0.X(), uv0.Y()), t1 = surface.Value(uv1.X(), uv1.Y());
+    result.value[0] += TriangleVolume(p, t0, a, anchor) + TriangleVolume(t1, q, b, anchor);
+    const auto caps = (gp_Vec(anchor,a).Crossed(gp_Vec(anchor,p)) +
+        gp_Vec(anchor,q).Crossed(gp_Vec(anchor,b))) * .5;
+    result.value[1] += caps.X();
+    result.value[2] += caps.Y();
+    result.value[3] += caps.Z();
+    return result;
+}
+
+gp_Pnt TrimAnchor(const TopoDS_Face& face, const BRepAdaptor_Surface& surface)
+{
+    gp_XYZ sum;
+    int count = 0;
+    for (TopExp_Explorer vertices(face, TopAbs_VERTEX); vertices.More(); vertices.Next()) {
+        sum += BRep_Tool::Pnt(TopoDS::Vertex(vertices.Current())).XYZ();
+        ++count;
+    }
+    if (!count) throw Standard_Failure("Missing trim vertices");
+    const gp_Pnt center(sum / count);
+    if (surface.GetType() != GeomAbs_Plane) return center;
+    const auto plane = surface.Plane();
+    const gp_Vec normal(plane.Axis().Direction());
+    return center.Translated(-normal * gp_Vec(plane.Location(), center).Dot(normal));
+}
+
+void MeasureClosedTrimFace(const TopoDS_Face& oriented, const gp_Pnt& origin, Estimate& byTrim, Estimate& radial)
+{
+    const double faceSign = oriented.Orientation() == TopAbs_REVERSED ? -1. : 1.;
+    auto face = oriented;
+    face.Orientation(TopAbs_FORWARD);
+    BRepAdaptor_Surface surface(face, true);
+    const auto anchor = TrimAnchor(face, surface);
+    Estimate section;
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+        const auto edge = TopoDS::Edge(edges.Current());
+        if (BRep_Tool::Degenerated(edge) || (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED)) continue;
+        const double sign = edge.Orientation() == TopAbs_REVERSED ? -1. : 1.;
+        const auto row = SharedEdgeCorrection(edge, face, surface, anchor);
+        for (int k = 0; k < 4; ++k) {
+            section.value[k] += sign * row.value[k];
+            section.error[k] += row.error[k];
+        }
+    }
+    const gp_Vec shift(origin, anchor);
+    const double closureVolume = section.value[0] + shift.Dot(gp_Vec(section.value[1],section.value[2],section.value[3]))/3.;
+    const double closureError = section.error[0] + (std::abs(shift.X())*section.error[1]
+        + std::abs(shift.Y())*section.error[2] + std::abs(shift.Z())*section.error[3])/3.;
+    const bool plane = surface.GetType() == GeomAbs_Plane;
+    const auto boundaryIntegral = plane ? Estimate{} : TrimmedFlux(face, surface, anchor, false, 10);
+    const auto radialIntegral = plane ? Estimate{} : RadialTrimVolume(face, surface, anchor);
+    byTrim.value[0] += faceSign * (boundaryIntegral.value[0] + closureVolume);
+    byTrim.error[0] += boundaryIntegral.error[0] + closureError;
+    radial.value[0] += faceSign * (radialIntegral.value[0] + closureVolume);
+    radial.error[0] += radialIntegral.error[0] + closureError;
+}
+
+std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, const gp_Pnt* reference)
+{
+    try {
+        const auto shape = UnwrapSingleSolid(input);
+        if (shape.ShapeType() != TopAbs_SOLID || shape.NbChildren() != 1) return std::nullopt;
+        bool hasOffset = false, hasPeriodicTrim = false;
+        for (TopExp_Explorer entries(shape, TopAbs_FACE); entries.More(); entries.Next()) {
+            const auto face = TopoDS::Face(entries.Current());
+            if (face.NbChildren() == 0 || (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED))
+                return std::nullopt;
+            const BRepAdaptor_Surface surface(face, true);
+            hasOffset = hasOffset || surface.GetType() == GeomAbs_OffsetSurface;
+            if (surface.IsUClosed() || surface.IsVClosed()) {
+                double u0, u1, v0, v1;
+                BRepTools::UVBounds(face, u0, u1, v0, v1);
+                if (!std::isfinite(u0 + u1 + v0 + v1)) return std::nullopt;
+                hasPeriodicTrim = hasPeriodicTrim || !Rectangle(face, u0, u1, v0, v1);
+            }
+        }
+        if (!hasOffset || !hasPeriodicTrim) return std::nullopt;
+        const TopoDS_Iterator child(shape, true, true);
+        if (!child.More() || child.Value().ShapeType() != TopAbs_SHELL
+            || BRepCheck_Shell(TopoDS::Shell(child.Value())).Closed(false) != BRepCheck_NoError
+            || !BRepCheck_Analyzer(shape).IsValid()) return std::nullopt;
+        gp_Pnt origin;
+        if (reference) origin = *reference;
+        else for (TopExp_Explorer vertex(shape, TopAbs_VERTEX); vertex.More(); vertex.Next()) {
+            origin = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
+            break;
+        }
+        Estimate byTrim, radial;
+        for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next())
+            MeasureClosedTrimFace(TopoDS::Face(faces.Current()), origin, byTrim, radial);
+        const double volume = byTrim.value[0];
+        const double disagreement = std::abs(volume-radial.value[0]) + byTrim.error[0] + radial.error[0];
+        if (!std::isfinite(volume) || !std::isfinite(disagreement)
+            || disagreement > std::max(1e-10, std::abs(volume)*1e-8)) return std::nullopt;
+        return IntegratedProperties(Integral{volume}, origin, false);
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
+}
+
 // Offset surfaces hide the spline spans from OCCT's GK integration. Integrate
 // the exact native surface per continuity interval, without replacing geometry
 // by a mesh or an approximated surface. Planar trims retain their exact area
@@ -324,9 +583,10 @@ std::optional<GProp_GProps> OffsetVolume(const TopoDS_Shape& shape,bool centroid
         double u0,u1,v0,v1;BRepTools::UVBounds(face,u0,u1,v0,v1);
         if(!std::isfinite(u0+u1+v0+v1))return std::nullopt;
         const BRepAdaptor_Surface surface(face,true);
-        // Keep the established periodic-solid integration route. A seam can
-        // have two pcurves on one edge; this new path handles open panel domains.
-        if(!Rectangle(face,u0,u1,v0,v1)&&(surface.IsUClosed()||surface.IsVClosed()))return std::nullopt;
+        // Periodic trims require agreement along the shared 3D edges before
+        // comparing the two integrals. Centroids use the general route.
+        if(!Rectangle(face,u0,u1,v0,v1)&&(surface.IsUClosed()||surface.IsVClosed()))
+            return centroid ? std::nullopt : ClosedPeriodicTrimVolume(shape,&origin);
     }
     auto measured=MeasureOffsetVolume(shape,origin,centroid,8);
     if(measured.hasCurvedTrim&&!MeetsOffsetAccuracy(measured.flux,centroid)) {

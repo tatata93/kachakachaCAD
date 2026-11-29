@@ -152,9 +152,19 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
 {
     // Native operations can lose an operand with a reversed solid inside a
     // container. Supply the same oriented solid and keep mixed shapes intact.
+    constexpr bool isCut = std::is_same_v<Operation, BRepAlgoAPI_Cut>;
+    auto target = detail::UnwrapSingleSolid(base);
+    auto tool = detail::UnwrapSingleSolid(other);
+    if constexpr (isCut) {
+        // SimplifyResult can attach pcurves to shared edges even in safe input
+        // mode. Isolate the topology while sharing the input geometry.
+        const bool sameOperand = target.IsEqual(tool);
+        target = BRepBuilderAPI_Copy(target, false, false).Shape();
+        tool = sameOperand ? target : BRepBuilderAPI_Copy(tool, false, false).Shape();
+    }
     TopTools_ListOfShape arguments,tools;
-    arguments.Append(detail::UnwrapSingleSolid(base));
-    tools.Append(detail::UnwrapSingleSolid(other));
+    arguments.Append(target);
+    tools.Append(tool);
     Operation operation;operation.SetArguments(arguments);operation.SetTools(tools);
     operation.SetNonDestructive(true);operation.Build();
     if (!operation.IsDone()) {
@@ -162,7 +172,7 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
         return {};
     }
     stoppedAt.clear();
-    if constexpr (std::is_same_v<Operation, BRepAlgoAPI_Cut>) {
+    if constexpr (isCut) {
         return SimplifiedCutResult(operation);
     } else {
         operation.SimplifyResult(true, true);

@@ -39,6 +39,8 @@
 #include <array>
 #include <vector>
 #include <optional>
+#include <string>
+#include <utility>
 
 namespace kachakacha::v2::kernel::detail {
 namespace {
@@ -489,7 +491,17 @@ gp_Pnt TrimAnchor(const TopoDS_Face& face, const BRepAdaptor_Surface& surface)
     return center.Translated(-normal * gp_Vec(plane.Location(), center).Dot(normal));
 }
 
-void MeasureClosedTrimFace(const TopoDS_Face& oriented, const gp_Pnt& origin, Estimate& byTrim, Estimate& radial)
+struct ClosedTrimFaceMeasurement {
+    gp_Pnt anchor;
+    double faceSign;
+    Estimate sharedBoundary;
+    double trimVolume;
+    double trimError;
+    double radialVolume;
+    double radialError;
+};
+
+ClosedTrimFaceMeasurement MeasureClosedTrimFace(const TopoDS_Face& oriented)
 {
     const double faceSign = oriented.Orientation() == TopAbs_REVERSED ? -1. : 1.;
     auto face = oriented;
@@ -507,18 +519,31 @@ void MeasureClosedTrimFace(const TopoDS_Face& oriented, const gp_Pnt& origin, Es
             section.error[k] += row.error[k];
         }
     }
-    const gp_Vec shift(origin, anchor);
-    const double closureVolume = section.value[0] + shift.Dot(gp_Vec(section.value[1],section.value[2],section.value[3]))/3.;
-    const double closureError = section.error[0] + (std::abs(shift.X())*section.error[1]
-        + std::abs(shift.Y())*section.error[2] + std::abs(shift.Z())*section.error[3])/3.;
     const bool plane = surface.GetType() == GeomAbs_Plane;
     const auto boundaryIntegral = plane ? Estimate{} : TrimmedFlux(face, surface, anchor, false, 10);
     const auto radialIntegral = plane ? Estimate{} : RadialTrimVolume(face, surface, anchor);
-    byTrim.value[0] += faceSign * (boundaryIntegral.value[0] + closureVolume);
-    byTrim.error[0] += boundaryIntegral.error[0] + closureError;
-    radial.value[0] += faceSign * (radialIntegral.value[0] + closureVolume);
-    radial.error[0] += radialIntegral.error[0] + closureError;
+    return {anchor, faceSign, section, boundaryIntegral.value[0], boundaryIntegral.error[0],
+        radialIntegral.value[0], radialIntegral.error[0]};
 }
+
+void AddClosedTrimFace(const ClosedTrimFaceMeasurement& measured, const gp_Pnt& origin,
+    Estimate& byTrim, Estimate& radial)
+{
+    const auto& section = measured.sharedBoundary;
+    const gp_Vec shift(origin, measured.anchor);
+    const double closureVolume = section.value[0] + shift.Dot(gp_Vec(section.value[1],section.value[2],section.value[3]))/3.;
+    const double closureError = section.error[0] + (std::abs(shift.X())*section.error[1]
+        + std::abs(shift.Y())*section.error[2] + std::abs(shift.Z())*section.error[3])/3.;
+    byTrim.value[0] += measured.faceSign * (measured.trimVolume + closureVolume);
+    byTrim.error[0] += measured.trimError + closureError;
+    radial.value[0] += measured.faceSign * (measured.radialVolume + closureVolume);
+    radial.error[0] += measured.radialError + closureError;
+}
+
+struct ClosedTrimMeasurements {
+    std::string brep;
+    std::vector<ClosedTrimFaceMeasurement> faces;
+};
 
 std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, const gp_Pnt* reference)
 {
@@ -550,13 +575,30 @@ std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, 
             origin = BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
             break;
         }
+        // The Boolean and the subsequent solid check can measure the same solid
+        // with different reference points. Both serialize and integrate a deep
+        // copy so different ownership of shared geometry cannot change the key.
+        // Reuse only the face-local terms and check accuracy at each reference.
+        thread_local ClosedTrimMeasurements recent;
+        const auto measurementShape = BRepBuilderAPI_Copy(shape, true, false).Shape();
+        std::ostringstream stream;
+        BRepTools::Write(measurementShape, stream, false, false, TopTools_FormatVersion_CURRENT);
+        ClosedTrimMeasurements measured{std::move(stream).str(), {}};
+        const bool hit = !recent.brep.empty() && recent.brep == measured.brep;
+        if (!hit) {
+            for (TopExp_Explorer entry(measurementShape, TopAbs_FACE); entry.More(); entry.Next())
+                measured.faces.push_back(MeasureClosedTrimFace(TopoDS::Face(entry.Current())));
+        }
         Estimate byTrim, radial;
-        for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next())
-            MeasureClosedTrimFace(TopoDS::Face(faces.Current()), origin, byTrim, radial);
+        for (const auto& face : hit ? recent.faces : measured.faces)
+            AddClosedTrimFace(face, origin, byTrim, radial);
         const double volume = byTrim.value[0];
         const double disagreement = std::abs(volume-radial.value[0]) + byTrim.error[0] + radial.error[0];
         if (!std::isfinite(volume) || !std::isfinite(disagreement)
             || disagreement > std::max(1e-10, std::abs(volume)*1e-8)) return std::nullopt;
+        if (!hit && !measured.brep.empty() && measured.brep.size() <= 512 * 1024
+            && measured.faces.size() <= 256)
+            recent = std::move(measured);
         return IntegratedProperties(Integral{volume}, origin, false);
     } catch (const Standard_Failure&) {
         return std::nullopt;

@@ -2,7 +2,9 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <gp_XYZ.hxx>
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <optional>
 #include <vector>
 
 namespace kachakacha::v2::kernel::detail {
@@ -77,6 +79,76 @@ std::vector<double> Blend(const Coefficients& coefficients, double firstEnergy, 
     return out;
 }
 
+std::optional<gp_XYZ> SkirtPlaneNormal(const Geom_BSplineSurface& base)
+{
+    const int nu = base.NbUPoles(), nv = base.NbVPoles();
+    const std::array<std::vector<gp_XYZ>, 4> sides = [&] {
+        std::array<std::vector<gp_XYZ>, 4> edges;
+        for (int i = 1; i <= nu; ++i) {
+            edges[0].push_back(base.Pole(i, 1).XYZ());
+            edges[2].push_back(base.Pole(nu + 1 - i, nv).XYZ());
+        }
+        for (int j = 1; j <= nv; ++j) {
+            edges[1].push_back(base.Pole(nu, j).XYZ());
+            edges[3].push_back(base.Pole(1, nv + 1 - j).XYZ());
+        }
+        return edges;
+    }();
+    constexpr double planeTolerance = 1e-6;
+    const auto inPlane = [&](const auto& edge, const gp_XYZ& point, const gp_XYZ& normal) {
+        return std::all_of(edge.begin(), edge.end(), [&](const gp_XYZ& pole) {
+            return std::abs((pole - point).Dot(normal)) <= planeTolerance;
+        });
+    };
+    // A curved skirt and the center profile meet at the tip. The other two
+    // edges form one transverse profile, even if built from different curves.
+    std::optional<gp_XYZ> best;
+    double bestRatio = 0;
+    bool ambiguous = false;
+    for (int i = 0; i < 4; ++i) {
+        const auto& skirt = sides[i];
+        const auto chord = skirt.back() - skirt.front();
+        gp_XYZ normal;
+        for (const auto& pole : skirt) {
+            const auto cross = chord.Crossed(pole - skirt.front());
+            if (cross.SquareModulus() > normal.SquareModulus()) normal = cross;
+        }
+        if (normal.Modulus() <= planeTolerance * chord.Modulus()) continue;
+        normal.Normalize();
+        if (!inPlane(skirt, skirt.front(), normal)) continue;
+        for (int direction : {-1, 1}) {
+            const auto& center = sides[(i + direction + 4) % 4];
+            const auto& topA = sides[(i - direction + 4) % 4];
+            const auto& topB = sides[(i + 2) % 4];
+            const auto& tip = direction > 0 ? skirt.back() : skirt.front();
+            const auto& outer = direction > 0 ? skirt.front() : skirt.back();
+            const auto& crown = direction > 0 ? center.back() : center.front();
+            const auto rise = crown - tip;
+            const double height = rise.Dot(normal);
+            if (std::abs(height) <= planeTolerance) continue;
+            auto forward = rise - normal * height;
+            if (forward.Modulus() <= planeTolerance) continue;
+            forward.Normalize();
+            const auto across = normal.Crossed(forward);
+            const double width = std::abs((outer - tip).Dot(across));
+            if (width <= planeTolerance || !inPlane(center, tip, across)
+                || !inPlane(topA, crown, forward) || !inPlane(topB, crown, forward)) continue;
+            // The two perpendicular profiles can exchange roles. The broader
+            // plane identifies the skirt independently of edge order.
+            const double ratio = width / std::abs(height);
+            if (ratio > bestRatio + planeTolerance) {
+                best = normal;
+                bestRatio = ratio;
+                ambiguous = false;
+            } else if (best && std::abs(ratio - bestRatio) <= planeTolerance
+                && std::abs(best->Dot(normal)) < 1 - planeTolerance) {
+                ambiguous = true;
+            }
+        }
+    }
+    return ambiguous ? std::nullopt : best;
+}
+
 bool Regular(const Geom_BSplineSurface& surface, const Geom_BSplineSurface& base)
 {
     double u0,u1,v0,v1; surface.Bounds(u0,u1,v0,v1);
@@ -124,6 +196,7 @@ base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_
     const int nu = base->NbUPoles(), nv = base->NbVPoles();
     const auto p00=base->Pole(1,1).XYZ(), p10=base->Pole(nu,1).XYZ();
     const auto p01=base->Pole(1,nv).XYZ(), p11=base->Pole(nu,nv).XYZ();
+    const auto skirtNormal = SkirtPlaneNormal(*base);
     for (int i = 2; i < nu; ++i) for (int j = 2; j < nv; ++j) {
         const double s=u.linear[i-1], t=v.linear[j-1], a=f[i-1], b=g[j-1];
         const auto left = base->Pole(1,j).XYZ() - p00*(1-t) - p01*t;
@@ -131,7 +204,13 @@ base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_
         const auto bottom = base->Pole(i,1).XYZ() - p00*(1-s) - p10*s;
         const auto top = base->Pole(i,nv).XYZ() - p01*(1-s) - p11*s;
         const auto bilinear = p00*((1-s)*(1-t)) + p10*(s*(1-t)) + p01*((1-s)*t) + p11*(s*t);
-        surface->SetPole(i,j,gp_Pnt(bilinear+left*(1-a)+right*a+bottom*(1-b)+top*b));
+        auto target = bilinear+left*(1-a)+right*a+bottom*(1-b)+top*b;
+        if (skirtNormal) {
+            // Keep the same projected footprint as the base dome, and modify only its height.
+            const auto original = base->Pole(i,j).XYZ();
+            target = original + *skirtNormal * (target - original).Dot(*skirtNormal);
+        }
+        surface->SetPole(i,j,gp_Pnt(target));
     }
     if (!Regular(*surface,*base)) return fail("面の内側が折り返すか潰れます。境界を見直すか、標準など別の張り方を選んでください。");
     return Out::Success(surface);

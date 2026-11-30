@@ -80,6 +80,52 @@ void MouseClick(QWidget& target,const QPointF& p,Qt::KeyboardModifiers modifiers
         QApplication::sendEvent(&target,&event);
     }
 }
+
+bool OwnerPickInputs(V2MainWindow& window, const std::vector<EntityId>& inputs, bool viewportPick);
+
+bool CaseLoopFacesSplineDivider(V2MainWindow& window, bool viewportPick)
+{
+    window.RunCommand("file.new");
+    const auto spline = CurveSegment::MakeCubicBSpline({{-18, -9, 0}, {-12, -9, 0}, {-5, -11, 0},
+        {5, -11, 0}, {12, -9, 0}, {18, -9, 0}}).Value();
+    const auto start = spline.StartPoint();
+    const auto end = spline.EndPoint();
+    const auto junction = spline.Evaluate(0.58);
+    const Vector3 upperStart{start.x, 10, 0}, upperEnd{end.x, 10, 0};
+    const auto line = [](Vector3 a, Vector3 b) { return CurveSegment::MakeLine(a, b).Value(); };
+    const std::vector<CurveSegment> input{spline, line(end, upperEnd), line(upperEnd, upperStart),
+        line(upperStart, start), line(junction, {junction.x, 10, 0})};
+    std::vector<EntityId> ids;
+    for (const auto& curve : input) {
+        const auto id = window.AddPlainWire({curve}, "屋根輪郭", false);
+        if (id.IsNil()) return false;
+        ids.push_back(id);
+    }
+    const auto unrelated = window.AddPlainWire({line({-4, 18, 0}, {4, 18, 0})}, "別の線", false);
+    if (unrelated.IsNil() || !window.SaveAndReopen("spline-divider-input.kcd2")) return false;
+
+    window.resize(1600, 1000);
+    window.Viewport().SetViewDirection(ViewDirection::Top);
+    window.RunCommand("selection.activate");
+    QApplication::processEvents();
+    if (!Explain("only the five requested wires are selected", OwnerPickInputs(window, ids, viewportPick))) return false;
+    window.RunCommand("surface.from_lines");
+    QApplication::processEvents();
+    const auto& plan = window.LoopFacesTool().Plan();
+    if (!Explain("two face candidates and a surface preview at the spline junction",
+            plan && plan->faces.size() == 2 && window.Viewport().ToolPreviewFaceCount() > 0)) return false;
+    if (!window.LoopFacesTool().HandleKey(Qt::Key_Return)) return false;
+    const auto hasBothFaces = [&] { return CountOfKind(window, EntityKind::GuideSurface) == 2
+        && window.Session().GetDocument().FindEntity(unrelated); };
+    if (!Explain("both faces commit and the unselected wire remains", hasBothFaces())) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("undo restores the original spline and removes both faces",
+            CountOfKind(window, EntityKind::GuideSurface) == 0 && window.Session().GetDocument().FindEntity(ids.front()))) return false;
+    window.RunCommand("edit.redo");
+    return Explain("redo and reopen preserve both faces and the unselected wire", hasBothFaces()
+        && window.SaveAndReopen("spline-divider.kcd2") && hasBothFaces() && window.RebuildProblems().isEmpty());
+}
+
 bool CaseLoopFacesPanoramaHrubber(V2MainWindow& window,bool compound=false,bool viewportPick=false)
 {
     const QString path=qEnvironmentVariable("KACHACAD_SURFACE_TEST_FILE");
@@ -576,6 +622,10 @@ std::vector<SelfTestCase> LoopFacesHrubberCases()
     std::vector<SelfTestCase> cases{{"HP-LF-OPEN-INNER 閉じていない窓を別の閉輪で埋めない",CaseLoopFacesOpenInner}};
     cases.push_back({"HP-LF-NEAR-PLANAR-HOLE aligns closed projected ends and preserves true gaps",CaseLoopFacesAlignsNearPlanarEnds});
     cases.push_back({"HP-LF-WHOLE-WIRES 部分区間から明示的に選択ワイヤー全体へ切り替える",CaseLoopFacesWholeWires});
+    cases.push_back({"HP-LF-SPLINE-DIVIDER explorer preview confirm undo reopen",
+        [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,false);}});
+    cases.push_back({"HP-LF-SPLINE-DIVIDER viewport preview confirm undo reopen",
+        [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,true);}});
     if(qEnvironmentVariableIsSet("KACHACAD_OPENING_OWNER_FILE"))
         cases.push_back({"HP-LF-OWNER-OPENING actual curved cap and projected opening",CaseOwnerCurvedOpening});
     if(qEnvironmentVariableIsSet("KACHACAD_SURFACE_TEST_FILE")){

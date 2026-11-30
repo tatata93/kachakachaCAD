@@ -568,6 +568,45 @@ KACHA_V2_TEST(loop_faces, a_line_ending_on_the_middle_of_another_splits_it)
     RequireEqual(table.Diagnostics().front().code, "UI-R013", "split-pending code");
 }
 
+KACHA_V2_TEST(loop_faces, spline_boundary_preserves_geometry_at_two_junctions)
+{
+    const auto spline = CurveSegment::MakeCubicBSpline({{-2, 0, 0}, {0, 0, 0}, {3, -1, 0},
+        {7, -1, 0}, {10, 0, 0}, {12, 0, 0}}).Value();
+    const auto start = spline.StartPoint();
+    const auto end = spline.EndPoint();
+    const Vector3 upperStart{start.x, 8, 0};
+    const Vector3 upperEnd{end.x, 8, 0};
+    std::vector<GuideTableSelection> selections{
+        Sel(1, "spline", spline), Sel(2, "right", L(end, upperEnd)),
+        Sel(3, "upper", L(upperEnd, upperStart)), Sel(4, "left", L(upperStart, start))};
+    constexpr std::array<double, 4> parameters{0.0, 0.23, 0.76, 1.0};
+    for (std::size_t i = 1; i + 1 < parameters.size(); ++i) {
+        const auto point = spline.Evaluate(parameters[i]);
+        selections.push_back(Sel(static_cast<std::uint8_t>(4 + i), "divider", L(point, {point.x, 8, 0})));
+    }
+
+    const auto plan = PlanLoopFaces(selections, MakeTolerance());
+    Require(plan.HasValue(), plan.FirstSummaryJa());
+    Require(plan.Value().faces.size() == 3, "two dividers create three adjacent regions");
+    const auto split = std::find_if(plan.Value().splits.begin(), plan.Value().splits.end(),
+        [](const auto& item) { return item.source == 0; });
+    Require(split != plan.Value().splits.end(), "the spline is split at the dividers");
+    const auto parts = SplitLoopSource(selections, *split);
+    Require(parts.HasValue() && parts.Value().size() == 3, "three continuous spline ranges");
+    for (std::size_t i = 0; i < parts.Value().size(); ++i) {
+        const auto& chain = parts.Value()[i];
+        RequireNear(Distance(chain.front().StartPoint(), spline.Evaluate(parameters[i])), 0, 1e-8, "range start");
+        RequireNear(Distance(chain.back().EndPoint(), spline.Evaluate(parameters[i + 1])), 0, 1e-8, "range end");
+        for (const auto& curve : chain) {
+            Require(curve.Kind() == CurveKind::CubicBezier || curve.Kind() == CurveKind::CubicBSpline,
+                "each range stays cubic");
+            for (double t : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+                RequireNear(spline.ClosestPoint(curve.Evaluate(t)).distance, 0, 1e-8, "original cubic geometry");
+            }
+        }
+    }
+}
+
 // 円の途中に 2 本の線の端が乗る(円を 2 か所で分ける)。
 KACHA_V2_TEST(loop_faces, a_circle_is_split_where_two_lines_land_on_it)
 {

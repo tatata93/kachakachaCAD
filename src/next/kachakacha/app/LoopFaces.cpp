@@ -2,6 +2,7 @@
 
 #include "kachakacha/app/GuideTableBuild.h"
 #include "kachakacha/app/LoopGraph.h"
+#include "kachakacha/geometry/CurveRange.h"
 #include "kachakacha/geometry/CurveSampling.h"
 #include "kachakacha/geometry/Units.h"
 #include "kachakacha/geometry/CurveTrim.h"
@@ -518,6 +519,7 @@ struct TJunction {
         CurveSegment rest = chain[k];
         double base = 0.0;
         bool circle = rest.Kind() == CurveKind::Circle;
+        const bool spline = rest.Kind() == CurveKind::CubicBSpline;
         for (const auto& [index, t] : cuts) {
             if (index != k) {
                 continue;
@@ -540,17 +542,27 @@ struct TJunction {
             if (local <= 1.0e-6 || local >= 1.0 - 1.0e-6) {
                 continue;
             }
-            const auto split = rest.Split(local);
-            if (!split.HasValue()) {
-                return Out::Failure(split.Diagnostics());
+            if (spline) {
+                const auto span = geometry::ExtractCurveRange(chain[k], base, t);
+                if (!span.HasValue()) return Out::Failure(span.Diagnostics());
+                current.insert(current.end(), span.Value().begin(), span.Value().end());
+            } else {
+                const auto split = rest.Split(local);
+                if (!split.HasValue()) return Out::Failure(split.Diagnostics());
+                current.push_back(*split.Value().first);
+                rest = *split.Value().second;
             }
-            current.push_back(*split.Value().first);
             parts.push_back(current);
             current.clear();
-            rest = *split.Value().second;
             base = t;
         }
-        current.push_back(rest);
+        if (spline && base > 0.0) {
+            const auto tail = geometry::ExtractCurveRange(chain[k], base, 1.0);
+            if (!tail.HasValue()) return Out::Failure(tail.Diagnostics());
+            current.insert(current.end(), tail.Value().begin(), tail.Value().end());
+        } else {
+            current.push_back(rest);
+        }
     }
     parts.push_back(current);
     return Out::Success(std::move(parts));

@@ -16,6 +16,7 @@
         <h2>起動と保存</h2>
         <ol class="steps"><li><code>kachakacha_cad_next.exe</code> を起動します。</li><li>最初は原点、X/Y/Z軸、<code>top_XY</code>、<code>front_XZ</code>、<code>side_YZ</code> が作られます。</li><li><b>ファイル → 保存</b>で <code>.kcd2</code> を保存します。保存は一時ファイルを経由し、失敗しても元ファイルを残します。</li><li>配布見本は <code>samples</code> フォルダーから開けます。</li></ol>
         <div class="warning"><b>旧KCD:</b> V1の <code>.kcd</code> は完全互換ではありません。読み込めない命令は理由番号とともに飛ばされます。重要な設計はV2で作り直して <code>.kcd2</code> として保存してください。</div>
+        <p><b>ファイル → 設定</b>で「自動保存を有効にする」をチェックし、「保存間隔（分）」を指定して「適用」を押します。初期設定は無効、間隔は5分です。確定した変更を復元用の<code>.kcd2</code>に保存します。保存先は設定画面で確認できます。復元用コピーを選んで「復元用コピーを開く」を押すと別ウィンドウで開きます。続きは名前を付けて保存してください。</p>
         <figure><img src="manual/images/v2-empty.png" alt="V2の初期画面"><figcaption>左がモデル一覧、中央が3D画面、右が現在の工程に応じた設定です。</figcaption></figure>
       </section>
 <section id="first-sheet" class="search-section">

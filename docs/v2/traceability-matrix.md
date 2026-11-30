@@ -65,7 +65,7 @@
 | PRD-081 | STL/STEPは同じB-Rep | 11 | AT-EXP-010 |
 | PRD-082 | 出力前検査 | 07,11 | AT-EXP-011 |
 | PRD-083 | 1:1 PDF page/overlap/reference | 11 | AT-EXP-013 |
-| PRD-084 | temp+validate+replace | 05,11 | AT-EXP-004,011 |
+| PRD-084 | temp+validate+replace | 05,08,11 | AT-EXP-004,011,019 |
 | PRD-090 | compact shell、固定mode/ribbon/空commandなし | 14 | AT-UIX-001 |
 | PRD-091 | tree/viewport/context properties/status | 14 | AT-UIX-001,002 |
 | PRD-092 | tool-first標準+有効な事前選択 | 14 | AT-UIX-002 |

@@ -31,6 +31,7 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 | `file.open` | 開く | `.kcd2`、切替後`.kcd` | 検証後にDocument置換 | AT-EXP-001から003 |
 | `file.save` | 保存 | 有効Document | 原子的保存 | AT-EXP-004 |
 | `file.save_as` | 名前を付けて保存 | 有効Document | 新しいパスへ原子的保存 | AT-EXP-004 |
+| `file.settings` | 設定 | なし | 自動保存の設定と復元用KCD2の別ウィンドウでの読込 | AT-EXP-019 |
 | `edit.undo` | 元に戻す | Undoあり | 直前transactionを戻す | AT-DOC-005 |
 | `edit.redo` | やり直す | Redoあり | 直前Undoを戻す | AT-DOC-005 |
 | `edit.delete` | 削除 | 消すものを1つ以上(線・面・作業平面・部品・近似モデル・生成物) | 選んだものを消す(何個でも 1 回の取り消し)。原点の平面と、下流があるものは理由を出して断る | AT-DOC-005 |

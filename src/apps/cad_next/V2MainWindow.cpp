@@ -5,6 +5,7 @@
 #include "V2ThickenPreviewState.h"
 #include "V2GeometryJob.h"
 #include "V2DocumentOpen.h"
+#include "V2Autosave.h"
 #include "V2ToolBindings.h"
 #include "V2InstructionMode.h"
 #include "V2GptSurfaceTool.h"
@@ -208,6 +209,7 @@ V2MainWindow::V2MainWindow()
     SetMode(UiMode::Drawing);
     ApplyTheme(UiTheme::Windows95);
     V2ToolSelection::Caption(*this,documentPath_);
+    V2Autosave::Attach(*this);
     resize(1180, 760);
 }
 
@@ -795,6 +797,10 @@ void V2MainWindow::RunFileCommand(std::string_view id)
             path += QStringLiteral(".kcd2");
         }
     }
+    if (V2Autosave::IsRecoveryPath(path)) {
+        SetStatus(QStringLiteral("復元用コピーの保存先です。別のフォルダーを選んでください。"));
+        return;
+    }
     DocumentFile file=V2DocumentOpen::FileForSave(*this);
     if(file.metadata.title.empty())file.metadata.title = path.toStdString();
     const auto archive = kachakacha::v2::io::SaveDocument(file);
@@ -809,6 +815,7 @@ void V2MainWindow::RunFileCommand(std::string_view id)
         return;
     }
     documentPath_ = path;V2ToolSelection::Caption(*this,documentPath_);
+    V2Autosave::ManuallySaved(*this);
     V2DocumentOpen::CacheSaved(*this, archive.Value());
     SetStatus(QStringLiteral("%1 へ保存しました。").arg(path));
 }

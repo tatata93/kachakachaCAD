@@ -30,7 +30,7 @@ void V2MainWindow::AddMenuCommands(QMenu* menu, std::initializer_list<std::strin
             continue;
         }
         QAction* action = menu->addAction(QString::fromUtf8(std::string(command->labelJa).c_str()));
-        if(id.starts_with("draw."))action->setIcon(V2ToolIcon(id,command->labelJa));
+        if(id.starts_with("draw.") || id == "file.settings") action->setIcon(V2ToolIcon(id,command->labelJa));
         action->setToolTip(QString::fromUtf8(std::string(command->operationGuideJa).c_str()));
         if (!command->defaultShortcut.empty()) {
             action->setShortcut(
@@ -50,7 +50,7 @@ void V2MainWindow::BuildMenus()
     };
 
     QMenu* file = menuBar()->addMenu(QStringLiteral("ファイル(&F)"));
-    addCommands(file, {"file.new", "file.open", "file.save", "file.save_as"});
+    addCommands(file, {"file.new", "file.open", "file.save", "file.save_as", "file.settings"});
     file->addSeparator();
     auto* instructions=file->addMenu(QStringLiteral("組み立て説明書"));
     addCommands(instructions,{"instructions.scene_editor","instructions.sheet_editor","instructions.paper","instructions.place_scene","instructions.insert_image","instructions.new_page","instructions.duplicate","instructions.capture","instructions.move",

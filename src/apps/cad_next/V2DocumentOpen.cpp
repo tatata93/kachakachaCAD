@@ -1,4 +1,5 @@
 #include "V2DocumentOpen.h"
+#include "V2Autosave.h"
 #include "V2ToolSelection.h"
 #include "V2DocumentTiming.h"
 #include "V2GeometryJob.h"
@@ -325,7 +326,10 @@ bool V2DocumentOpen::Adopt(V2MainWindow& w,kachakacha::v2::document::DocumentSna
         w.AdoptCurrentDocument(bool(install));
     }
     timing.Mark("adopt-ui");
-    if(!IsWorker()){w.RefreshWorkPlaneDock();w.viewport_->update();}
+    if(!IsWorker()){
+        w.RefreshWorkPlaneDock();w.viewport_->update();
+        V2Autosave::Adopted(w);
+    }
     timing.Mark("refresh-docks");return true;
 }
 bool V2DocumentOpen::Open(V2MainWindow& w,const QString& path) {
@@ -373,5 +377,14 @@ bool V2DocumentOpen::Open(V2MainWindow& w,const QString& path) {
         w.RefreshGuideTable();w.RefreshFabricationView();
     }, &prepared.file.uiState))return false;
     prepared.file.snapshot={};State(w,true)->extras_=std::move(prepared.file);
-    w.documentPath_=path;V2ToolSelection::Caption(w,path);w.SetStatus(QStringLiteral("%1 を開きました。").arg(path));timing.Mark("complete");return true;
+    const bool recovery = V2Autosave::IsRecoveryPath(path);
+    w.documentPath_ = recovery ? QString() : path;
+    V2ToolSelection::Caption(w, w.documentPath_);
+    if (recovery) {
+        w.setWindowTitle(w.windowTitle() + QStringLiteral("（復元した図面）"));
+        w.SetStatus(QStringLiteral("復元用コピーを開きました。続きは名前を付けて保存してください。"));
+    } else {
+        w.SetStatus(QStringLiteral("%1 を開きました。").arg(path));
+    }
+    timing.Mark("complete");return true;
 }

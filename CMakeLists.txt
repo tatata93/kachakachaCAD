@@ -1177,6 +1177,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2SelfTestUnfold.cpp
         src/apps/cad_next/V2SelfTestThicken.cpp
         src/apps/cad_next/V2SelfTestDocumentOpen.cpp
+        src/apps/cad_next/V2SelfTestAutosave.cpp
         src/apps/cad_next/V2SelfTestSurfaceEdit.cpp
         src/apps/cad_next/V2SelfTestGenericShapes.cpp
         src/apps/cad_next/V2SelfTestUiReplay.cpp
@@ -1446,6 +1447,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2ToolLifecycle.cpp
         src/apps/cad_next/V2CommandState.cpp
         src/apps/cad_next/V2MainWindow.cpp
+        src/apps/cad_next/V2Autosave.cpp
+        src/apps/cad_next/V2Autosave.h
         src/apps/cad_next/V2ModeBar.cpp
         src/apps/cad_next/V2ManualStates.cpp
         src/apps/cad_next/V2FabricationCommands.cpp

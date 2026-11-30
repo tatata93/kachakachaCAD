@@ -43,6 +43,8 @@ DISPLAY={i for i in DETAILS if i.startswith('view.')}|{'snap.toggle','selection.
 FILE={i for i in DETAILS if i.startswith('file.')}|{'instructions.save','instructions.open','instructions.model_file','instructions.image','instructions.pdf'}
 
 def finish(ident):
+    if ident=='file.settings':
+        return '適用を押して保存間隔を有効にします。復元する場合は一覧で日時と図面名を確認して「復元用コピーを開く」を押します。','適用前の設定は画面を閉じると破棄できます。適用後は自動保存を無効にして再度適用できます。'
     if ident in ('file.new','file.open'):
         return '未保存変更の確認が出たら内容を読み、必要なら保存します。新規は新しい文書へ、開くは選んだファイルの文書へ切り替わります。','ファイル選択や保存確認の段階では取消できます。保存していない元文書を破棄しないようにしてください。'
     if ident in ('edit.undo','edit.redo'):
@@ -99,6 +101,8 @@ def image(name,caption,prefix='../images/'):
     return f'<figure><a href="{prefix}{name}"><img loading="lazy" src="{prefix}{name}" alt="{e(caption)}"></a><figcaption>{e(caption)} 画像を押すと原寸で開きます。</figcaption></figure>'
 
 def ui_figure(ident,name,phase=''):
+    if ident=='file.settings':
+        return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="自動保存の設定と復元用コピー一覧"></a><figcaption>ファイルの設定画面です。チェックと保存間隔を変更して適用します。下の一覧から復元用コピーを選びます。この画面は設定例で、復元した図面の完成画像とは限りません。</figcaption></figure>'''
     return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="{e(name)}の画面構成の参考"></a><figcaption><b>画面の読む順：</b>上部で道具 → 右ペインで現在の役割と数値 → 中央の強調 → 下部の状態・確定。右の項目が見えない時はペイン内をスクロールします。<br>この実画面は既存操作試験の一場面で、下の数値例の完成画像とは限りません。{e(phase)}</figcaption></figure>'''
 
 def variant_figure(ident,index,title,unavailable=False):

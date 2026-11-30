@@ -462,6 +462,7 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
     std::vector<std::vector<geometry::Point2>> windowPolygons;
     for(const auto& w:windows)windowPolygons.push_back(geometry::ProjectToFrame(geometry::SampleChain(w.curves,tolerance.interactiveJoinMm*.125),frame));
     std::vector<bool> isWindow(windows.size());
+    bool hasIndependentLoop = false;
     for(std::size_t i=0;i<windows.size();++i){
         bool touches=false;
         for(const auto& own:windows[i].curves)for(const auto& other:original){
@@ -471,7 +472,7 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         }
         // Independent holes and islands are classified together by the existing
         // containment tree below; only touching contours are subtracted here.
-        if(!touches)continue;
+        if(!touches){hasIndependentLoop=true;continue;}
         app::ProfileRegion region;region.plane=plane;region.frame=frame;region.outer.planar=windowPolygons[i];
         for(const auto& p:windowPolygons[i])region.outer.sampled.push_back(frame.origin+frame.uDirection*p.u+frame.vDirection*p.v);
         const auto interior=geometry::ProjectToFrame({app::ProfileRegionInterior(region)},frame).front();
@@ -483,7 +484,18 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         for(const auto& cycle:cycles){const auto polygon=geometry::ProjectToFrame(app::CycleRing(edges,cycle),frame);
             if(std::abs(geometry::SignedArea(polygon))>size+tolerance.modelLinearMm&&includes(polygon,interior))isWindow[i]=true;}
     }
+    const auto inExcludedOpening = [&](const std::vector<geometry::Vector3>& points) {
+        if (points.empty()) return false;
+        const auto flat = geometry::ProjectToFrame(points, frame);
+        for (std::size_t i = 0; i < windows.size(); ++i)
+            if (isWindow[i] && std::all_of(flat.begin(), flat.end(), [&](const auto& point) {
+                return includes(windowPolygons[i], point);
+            })) return true;
+        return false;
+    };
     std::vector<std::vector<bool>> basis(chains.size());
+    std::vector<bool> materialEdges(chains.size());
+    bool adjacentMaterial = false;
     app::SurfaceNetworkPlan result;bool removedWindow=false;
     for(const auto& cycle:cycles){
         modeling::GuideTableRow row;
@@ -515,13 +527,16 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
             for(std::size_t j=i;j<mask.size();++j)mask[j]=mask[j]!=basis[i][j];
         }
         if(!independent)continue;
-        const auto flat=geometry::ProjectToFrame(points,frame);bool window=false;
-        for(std::size_t i=0;i<windows.size();++i)if(isWindow[i])
-            window=window||std::all_of(flat.begin(),flat.end(),[&](const auto& p){return includes(windowPolygons[i],p);});
-        if(window){removedWindow=true;continue;}
+        if(inExcludedOpening(points)){removedWindow=true;continue;}
+        for (const auto edge : cycle.edges) {
+            adjacentMaterial = adjacentMaterial || materialEdges[edge];
+            materialEdges[edge] = true;
+        }
         result.tables.push_back(std::move(table));
     }
-    if(removedWindow&&result.tables.size()>1){
+    // The contact solver already split adjacent material and removed the void.
+    // Treating those adjacent boundaries as fresh input recreates the void as a face.
+    if(removedWindow&&result.tables.size()>1&&(!adjacentMaterial||hasIndependentLoop)){
         base::DeterministicIdGenerator ids{81286};std::vector<app::RoleWire> loops;
         std::vector<std::pair<base::EntityId,std::vector<base::EntityId>>> sources;
         for(const auto& table:result.tables){
@@ -532,6 +547,15 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         }
         auto grouped=IndependentPlanarHoles(loops,exact);
         if(grouped.tables.empty())grouped=app::PlanSurfaceNetwork(loops,exact);
+        std::erase_if(grouped.tables, [&](const auto& table) {
+            std::vector<geometry::Vector3> outline;
+            for (const auto& row : table.rows) {
+                if (row.role != modeling::ChainRole::OuterBoundary && row.role != modeling::ChainRole::BoundarySide) continue;
+                const auto points = geometry::SampleChain(row.segments, tolerance.interactiveJoinMm * .125);
+                outline.insert(outline.end(), points.begin(), points.end());
+            }
+            return inExcludedOpening(outline);
+        });
         if(grouped.tables.empty())return {};
         for(auto& table:grouped.tables)for(auto& row:table.rows){
             std::vector<base::EntityId> restored;

@@ -3,6 +3,7 @@
 #include "kachakacha/app/ProfilePlaneIndex.h"
 #include "kachakacha/app/LoopGraph.h"
 #include "kachakacha/geometry/CurveIntersection.h"
+#include "kachakacha/geometry/CurveRange.h"
 #include "kachakacha/geometry/WireEdit.h"
 
 #include <algorithm>
@@ -23,6 +24,35 @@ void EndpointCuts(const CurveSegment& a, const CurveSegment& b,
         const auto closest = a.ClosestPoint(point);
         if (closest.distance <= eps) cuts.push_back(closest.parameter);
     }
+}
+
+std::vector<SnapCurve> SplitSplineAtContacts(const SnapCurve& source,
+    const std::vector<double>& cuts, double epsilon)
+{
+    std::vector<SnapCurve> pieces;
+    const auto append = [&](double first, double last) {
+        const auto range = geometry::ExtractCurveRange(source.segment, first, last);
+        if (!range.HasValue()) return false;
+        for (const auto& segment : range.Value()) {
+            auto piece = source;
+            piece.segment = segment;
+            pieces.push_back(std::move(piece));
+        }
+        return true;
+    };
+    double last = 0.0;
+    auto lastPoint = source.segment.StartPoint();
+    const auto endPoint = source.segment.EndPoint();
+    for (double t : cuts) {
+        if (t <= last + 1e-9 || t >= 1.0 - 1e-9) continue;
+        const auto point = source.segment.Evaluate(t);
+        if (geometry::Distance(point, lastPoint) <= epsilon || geometry::Distance(point, endPoint) <= epsilon) continue;
+        if (!append(last, t)) return {source};
+        last = t;
+        lastPoint = point;
+    }
+    if (last == 0.0 || !append(last, 1.0)) return {source};
+    return pieces;
 }
 
 std::vector<SnapCurve> SplitNetwork(const std::vector<SnapCurve>& curves,
@@ -51,6 +81,11 @@ std::vector<SnapCurve> SplitNetwork(const std::vector<SnapCurve>& curves,
         values.erase(std::unique(values.begin(), values.end(), [&](double a, double b) {
             return std::abs(a - b) < 1e-9;
         }), values.end());
+        if (curves[i].segment.Kind() == geometry::CurveKind::CubicBSpline) {
+            const auto fragments = SplitSplineAtContacts(curves[i], values, eps);
+            pieces.insert(pieces.end(), fragments.begin(), fragments.end());
+            continue;
+        }
         auto remaining = curves[i];
         double consumed = 0.0;
         for (double t : values) {

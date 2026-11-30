@@ -9,6 +9,7 @@
 #include "kachakacha/domain/Entity.h"
 #include "kachakacha/geometry/CurveSegment.h"
 #include "kachakacha/geometry/CurveSampling.h"
+#include "kachakacha/geometry/WireEdit.h"
 #include "kachakacha/io/DocumentFile.h"
 #include "kachakacha/modeling/MeshPick.h"
 #include <QApplication>
@@ -124,6 +125,79 @@ bool CaseLoopFacesSplineDivider(V2MainWindow& window, bool viewportPick)
     window.RunCommand("edit.redo");
     return Explain("redo and reopen preserve both faces and the unselected wire", hasBothFaces()
         && window.SaveAndReopen("spline-divider.kcd2") && hasBothFaces() && window.RebuildProblems().isEmpty());
+}
+
+bool CaseLoopFacesSplineOpeningAcrossDivider(V2MainWindow& window, bool dividedWire, bool viewportPick,
+    bool extraHole, bool curved = false)
+{
+    window.RunCommand("file.new");
+    const auto line = [](Vector3 a, Vector3 b) { return CurveSegment::MakeLine(a, b).Value(); };
+    const double bend = curved ? 0.005 : 0.0;
+    const auto point = [bend](double x, double y) { return Vector3{x, y, bend * x * x}; };
+    const auto across = [&](double a, double b, double y) {
+        if (!curved) return line(point(a, y), point(b, y));
+        const double step = (b - a) / 3;
+        auto firstPole = point(a + step, y);
+        auto secondPole = point(b - step, y);
+        firstPole.z = point(a, y).z + 2 * bend * a * step;
+        secondPole.z = point(b, y).z - 2 * bend * b * step;
+        return CurveSegment::MakeCubicBezier({point(a, y), firstPole, secondPole, point(b, y)}).Value();
+    };
+    const auto outer = window.AddPlainWire({across(-18, 18, -12), line(point(18, -12), point(18, 12)),
+        across(18, -18, 12), line(point(-18, 12), point(-18, -12))}, "屋根外周", false);
+    const auto spline = [&](double y, double offset) {
+        auto poles = std::vector<Vector3>{point(-10, y), point(-6, y), point(-2, y + offset),
+            point(2, y + offset), point(6, y), point(10, y)};
+        // Uniform cubic basis adds the constant second moment of the four-mm spacing.
+        for (auto& pole : poles) pole.z -= 16 * bend / 3;
+        return CurveSegment::MakeCubicBSpline(std::move(poles)).Value();
+    };
+    const auto low = spline(-3, -.5);
+    const auto high = geometry::ReverseCurve(spline(3, .5)).Value();
+    const auto hole = window.AddPlainWire({low, line(low.EndPoint(), high.StartPoint()),
+        high, line(high.EndPoint(), low.StartPoint())}, "中央の開口", false);
+    const Vector3 bottom{0, -12, 0}, top{0, 12, 0};
+    const auto demand = dividedWire ? std::vector<CurveSegment>{line(bottom, low.Evaluate(.5)),
+        line(low.Evaluate(.5), high.Evaluate(.5)), line(high.Evaluate(.5), top)} : std::vector<CurveSegment>{line(bottom, top)};
+    const auto divider = window.AddPlainWire(demand, "中央の分割線", false);
+    std::vector<EntityId> selected{outer, hole, divider};
+    if (extraHole) selected.push_back(window.AddPlainWire({CurveSegment::MakeCircle(
+        {-12, 7, 0}, {0, 0, 1}, {1, 0, 0}, 1.4).Value()}, "独立した開口", false));
+    if (std::any_of(selected.begin(), selected.end(), [](auto id) { return id.IsNil(); })
+        || !window.SaveAndReopen("spline-opening-input.kcd2")) return false;
+
+    window.resize(1600, 1000);
+    window.Viewport().SetViewDirection(ViewDirection::Top);
+    window.RunCommand("selection.activate");
+    if (!Explain("only the roof, openings, and divider are selected", OwnerPickInputs(window, selected, viewportPick))) return false;
+    window.RunCommand("surface.from_lines");
+    if (viewportPick && !window.LoopFacesTool().Dock()->ClickWholeWires()) return false;
+    QApplication::processEvents();
+    const auto& plan = window.LoopFacesTool().Plan();
+    if (plan) Note(plan->summaryJa.c_str());
+    if (!Explain("both halves have a surface preview", plan && plan->faces.size() == 2
+            && window.Viewport().ToolPreviewFaceCount() > 0)) return false;
+    if (!window.LoopFacesTool().HandleKey(Qt::Key_Return)) return false;
+    const auto aperturesAndMaterial = [&] {
+        std::vector<modeling::ShapeMesh> meshes;
+        for (const auto& view : window.Viewport().ShapeViews()) meshes.push_back(view.mesh);
+        const auto hit = [&](double x, double y) { return modeling::PickMesh(meshes, {x, y, 20}, {0, 0, -1}).has_value(); };
+        return meshes.size() == 2 && !hit(-4, 0) && !hit(4, 0) && hit(-4, 7) && hit(4, 7)
+            && hit(-12, 7) != extraHole;
+    };
+    if (!Explain("both opening halves are clear and both roof halves contain material", aperturesAndMaterial())) return false;
+    const auto imageDirectory = qEnvironmentVariable("KACHACAD_TOOL_AUDIT_DIR");
+    if (curved && !imageDirectory.isEmpty()) {
+        window.Viewport().SetViewDirection(ViewDirection::Isometric);
+        window.Viewport().FitToDocument();
+        QApplication::processEvents();
+        if (!window.grab().save(imageDirectory + "/curved-roof-opening.png")) return false;
+    }
+    window.RunCommand("edit.undo");
+    if (!Explain("one undo removes both guides", CountOfKind(window, EntityKind::GuideSurface) == 0)) return false;
+    window.RunCommand("edit.redo");
+    return Explain("redo and reopen retain the open areas and both roof halves", aperturesAndMaterial()
+        && window.SaveAndReopen("spline-opening-both.kcd2") && aperturesAndMaterial() && window.RebuildProblems().isEmpty());
 }
 
 bool CaseLoopFacesPanoramaHrubber(V2MainWindow& window,bool compound=false,bool viewportPick=false)
@@ -626,6 +700,14 @@ std::vector<SelfTestCase> LoopFacesHrubberCases()
         [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,false);}});
     cases.push_back({"HP-LF-SPLINE-DIVIDER viewport preview confirm undo reopen",
         [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,true);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves with one divider",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,false,false,false);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves with a segmented divider",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,true,true,false);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves with an independent opening",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,true,false,true);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves of a curved roof",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,true,false,false,true);}});
     if(qEnvironmentVariableIsSet("KACHACAD_OPENING_OWNER_FILE"))
         cases.push_back({"HP-LF-OWNER-OPENING actual curved cap and projected opening",CaseOwnerCurvedOpening});
     if(qEnvironmentVariableIsSet("KACHACAD_SURFACE_TEST_FILE")){

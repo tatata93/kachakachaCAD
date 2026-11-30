@@ -1,4 +1,5 @@
 #include "kachakacha/app/GuideTableBuild.h"
+#include "kachakacha/geometry/CurveRange.h"
 #include "kachakacha/geometry/WireEdit.h"
 
 #include <algorithm>
@@ -8,28 +9,21 @@ namespace kachakacha::v2::app {
 namespace {
 using geometry::CurveSegment;
 
-std::optional<CurveSegment> Portion(const CurveSegment& source, double a, double b)
-{
-    if (!std::isfinite(a) || !std::isfinite(b) || a < 0 || b > 1 || a >= b) return {};
-    auto curve = source;
-    if (b < 1.0) {
-        const auto split = curve.Split(b);
-        if (!split.HasValue()) return {};
-        curve = *split.Value().first;
-    }
-    if (a > 0.0) {
-        const auto split = curve.Split(a / b);
-        if (!split.HasValue()) return {};
-        curve = *split.Value().second;
-    }
-    return curve;
-}
-
 bool Matches(const CurveSegment& a, const CurveSegment& b, double eps)
 {
     for (int i = 0; i <= 16; ++i)
         if (geometry::Distance(a.Evaluate(i / 16.0), b.Evaluate(i / 16.0)) > eps) return false;
     return true;
+}
+
+double ParameterAtSplineKnot(const CurveSegment& curve, double closest, geometry::Vector3 point, double eps)
+{
+    if (curve.Kind() != geometry::CurveKind::CubicBSpline) return closest;
+    const auto spans = static_cast<double>(curve.ControlPoints().size() - 3);
+    const double knot = std::round(closest * spans) / spans;
+    // Numerical nearest-point search can land just on the wrong side of a
+    // knot. Use the knot only if its geometry agrees at the exact-match scale.
+    return geometry::Distance(curve.Evaluate(knot), point) <= std::min(eps, 1e-9) ? knot : closest;
 }
 
 std::optional<CurveSegment> StoredSegment(const document::Document& document,
@@ -57,12 +51,13 @@ bool ReferenceCurve(const CurveSegment& wanted, const modeling::SnapCurve& sourc
             const auto start = source.segment.ClosestPoint(oriented.StartPoint());
             const auto end = source.segment.ClosestPoint(oriented.EndPoint());
             if (start.distance > eps || end.distance > eps) continue;
-            a = start.parameter;
-            b = end.parameter;
+            a = ParameterAtSplineKnot(source.segment, start.parameter, oriented.StartPoint(), eps);
+            b = ParameterAtSplineKnot(source.segment, end.parameter, oriented.EndPoint(), eps);
             // The seam of a closed curve is both 0 and 1.
             if (b < a && geometry::Distance(source.segment.EndPoint(), oriented.EndPoint()) <= eps) b = 1;
-            const auto portion = Portion(source.segment, a, b);
-            if (!portion || !Matches(oriented, *portion, eps)) continue;
+            const auto portion = geometry::ExtractCurveRange(source.segment, a, b);
+            if (!portion.HasValue() || portion.Value().size() != 1
+                || !Matches(oriented, portion.Value().front(), eps)) continue;
         }
         chain.segments.push_back({source.entityId, source.segmentId, a, b});
         chain.reversed.push_back(reverse);
@@ -117,14 +112,18 @@ base::Result<modeling::GuideTableSelection> ResolveGuideSegmentChain(
             : std::optional<CurveSegment>(source->segment);
         if (!stored) return Out::Failure(base::MakeError("GEO-R002",
             "面が参照する元の線の区間が見つかりません。"));
-        auto curve = Portion(*stored, ref.startParameter, ref.endParameter);
-        if (!curve) return Out::Failure(base::MakeError("GEO-R001", "保存した境界の区間が不正です。"));
+        const auto portion = geometry::ExtractCurveRange(*stored, ref.startParameter, ref.endParameter);
+        if (!portion.HasValue()) return Out::Failure(base::MakeError("GEO-R001", "保存した境界の区間が不正です。"));
+        const auto& curves = portion.Value();
         if (i < chain.reversed.size() && chain.reversed[i]) {
-            const auto reversed = geometry::ReverseCurve(*curve);
-            if (!reversed.HasValue()) return Out::Failure(reversed.Diagnostics());
-            curve = reversed.Value();
+            for (auto curve = curves.rbegin(); curve != curves.rend(); ++curve) {
+                const auto reversed = geometry::ReverseCurve(*curve);
+                if (!reversed.HasValue()) return Out::Failure(reversed.Diagnostics());
+                selected.segments.push_back(reversed.Value());
+            }
+        } else {
+            selected.segments.insert(selected.segments.end(), curves.begin(), curves.end());
         }
-        selected.segments.push_back(*curve);
     }
     if (!chain.segments.empty()) {
         selected.sourceWireId = chain.segments.front().entityId;

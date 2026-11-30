@@ -1185,8 +1185,8 @@
   "file.settings": {
     "case": "HP-AS-REAL owner KCD2 one-minute timer and live recovery",
     "case_result": "passed",
-    "at": "2026-11-30T18:03:24.524Z",
+    "at": "2026-11-30T18:09:54.280Z",
     "phase": "settings applied before timed save",
-    "executable_sha256": "75a4fc7a670222e19eb1dfc7540209e485a0e629d708ec22176a5e0e6e7bfbbc"
+    "executable_sha256": "1afcb95b6886b017be9d5af75fd7e3d0012ede14c68a903eebadeb6de544920d"
   }
 }

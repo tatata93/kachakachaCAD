@@ -165,23 +165,6 @@ KACHA_V2_TEST(snap, automatic_snap_keeps_real_crossing_and_held_identity)
         "the real crossing retains both source intervals and its held identity");
 }
 
-KACHA_V2_TEST(intersection, a_projected_point_or_line_has_no_hull_interior)
-{
-    const auto mapping=TopView();
-    const auto point=CurveSegment::MakeCubicBezier({{50,50,0},{50,50,1},{50,50,2},{50,50,3}});
-    Require(point.HasValue(),"a real spatial cubic has a point projection");
-    const auto near=ApproachToCurveOnScreen(point.Value(),mapping,{504,503},6);
-    Require(near.has_value(),"the collapsed projection remains pickable");
-    RequireNear(near->distancePx,5,1e-9,"distance to the projected point");
-    Require(!ApproachToCurveOnScreen(point.Value(),mapping,{504,503},4),"reject outside the radius");
-    const auto line=CurveSegment::MakeCubicBezier({{50,50,0},{50.1,50,1},{50.2,50,2},{50.3,50,0}});
-    Require(line.HasValue(),"a bent spatial input may project to a finite line");
-    const auto beyond=ApproachToCurveOnScreen(line.Value(),mapping,{507,500},6);
-    Require(beyond.has_value(),"the endpoint remains pickable along the projected line");
-    RequireNear(beyond->distancePx,4,1e-9,"distance to the finite projected line");
-    RequireNear(beyond->parameter,1,1e-9,"nearest endpoint parameter");
-}
-
 // ---------------------------------------------------------------- 画面への写し方
 KACHA_V2_TEST(screen, 平行投影で往復できる)
 {

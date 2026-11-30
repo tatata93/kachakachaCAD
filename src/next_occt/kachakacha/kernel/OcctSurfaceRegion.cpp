@@ -6,15 +6,19 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
+#include <mutex>
 #include <stdexcept>
 #include <optional>
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctShapeTransfer.h"
 #include "kachakacha/kernel/OcctLoftSurface.h"
 #include "kachakacha/kernel/OcctCurveConversion.h"
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -39,6 +43,7 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
+#include <Bnd_Box.hxx>
 #include <GeomProjLib.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_Curve.hxx>
@@ -283,6 +288,91 @@ TopoDS_Shape BoundaryConnected(const TopoDS_Shape& shape,
     for(TopExp_Explorer face(shape,TopAbs_FACE,TopAbs_SHELL);face.More();face.Next())append(face.Current());
     return result;
 }
+
+bool BoundaryMayReachSupports(const std::vector<modeling::KernelShapeHandle>& supports,
+    const std::vector<std::vector<geometry::CurveSegment>>& loops, double clearance)
+{
+    try {
+        std::vector<Bnd_Box> bounds;
+        bounds.reserve(supports.size());
+        for (const auto handle : supports) {
+            TopoDS_Shape shape;
+            if (!LookupShape(handle, shape) || shape.IsNull()) return true;
+            // Use the native curves and surfaces, including their tolerances.
+            // A triangulation may understate the extent of a curved support.
+            Bnd_Box box;
+            BRepBndLib::Add(shape, box, false);
+            if (box.IsVoid() || box.IsOpen()) return true;
+            box.Enlarge(clearance);
+            bounds.push_back(box);
+        }
+        // The final boundary check includes both endpoints and the midpoint.
+        // A point outside every box cannot pass that check on a clipped support.
+        for (const auto& loop : loops) for (const auto& curve : loop) {
+            for (const double t : {0.0, 0.5, 1.0}) {
+                const auto point = ToPoint(curve.Evaluate(t));
+                if (std::all_of(bounds.begin(), bounds.end(), [&](const auto& box) { return box.IsOut(point); })) return false;
+            }
+        }
+    } catch (const Standard_Failure&) {
+        return true;
+    }
+    return true;
+}
+
+// Support selection and preview request the same verified cut on different threads.
+struct RecentRegionCut {
+    std::string key;
+    std::vector<std::string> sources;
+    std::string result;
+    std::vector<base::Diagnostic> diagnostics;
+    double deviation = 0;
+    double rms = 0;
+};
+std::mutex recentRegionMutex;
+std::deque<RecentRegionCut> recentRegionCuts;
+constexpr std::size_t recentRegionBytes = 2 * 1024 * 1024;
+
+std::string RegionCutKey(const std::vector<modeling::KernelShapeHandle>& supports,
+    const std::vector<std::vector<geometry::CurveSegment>>& loops,
+    const geometry::GeometryTolerance& tolerance, double allowance, bool parallel)
+{
+    std::string key;
+    const auto add = [&](const auto& value) {
+        key.append(reinterpret_cast<const char*>(&value), sizeof(value));
+    };
+    const auto point = [&](geometry::Vector3 p) { add(p.x); add(p.y); add(p.z); };
+    add(parallel); add(allowance); add(tolerance.modelLinearMm); add(tolerance.interactiveJoinMm);
+    add(tolerance.modelAngularRad); add(tolerance.numericEpsilon);
+    add(supports.size());
+    for (const auto support : supports) add(support.value);
+    add(loops.size());
+    for (const auto& loop : loops) {
+        add(loop.size());
+        for (const auto& curve : loop) {
+            add(curve.Kind()); add(curve.ControlPoints().size());
+            for (const auto& pole : curve.ControlPoints()) point(pole);
+            if (curve.Kind() == geometry::CurveKind::Circle || curve.Kind() == geometry::CurveKind::CircularArc) {
+                point(curve.Center()); point(curve.Normal()); point(curve.ReferenceDirection());
+                add(curve.Radius()); add(curve.StartAngleRad()); add(curve.SweepAngleRad());
+            }
+        }
+    }
+    return key;
+}
+
+std::vector<std::string> RegionSupportBytes(const std::vector<modeling::KernelShapeHandle>& supports)
+{
+    std::vector<std::string> bytes;
+    std::size_t total = 0;
+    for (const auto support : supports) {
+        const auto transfer = CaptureTransferShape(support);
+        if (!transfer.HasValue() || transfer.Value().size() > recentRegionBytes - total) return {};
+        total += transfer.Value().size();
+        bytes.push_back(transfer.Value());
+    }
+    return bytes;
+}
 }
 #endif
 static Out TrimSurfaceRegionWork(const std::vector<modeling::KernelShapeHandle>& supports,
@@ -304,6 +394,8 @@ static Out TrimSurfaceRegionWork(const std::vector<modeling::KernelShapeHandle>&
         Require(!supports.empty()&&!inputLoops.empty(),"閉輪郭と支持する面が必要です。");
         Require(std::isfinite(boundaryApproximationMm)&&boundaryApproximationMm>=0,"境界近似の許容差が不正です。");
         const double boundaryTolerance=std::max(boundaryApproximationMm,tolerance.modelLinearMm*5);
+        Require(BoundaryMayReachSupports(supports, inputLoops, boundaryTolerance + tolerance.modelLinearMm * 2),
+            "輪郭が支持面の範囲から外れています。投影先の面を確認してください。");
         std::vector<std::vector<geometry::CurveSegment>> loops;
         for(const auto& loop:inputLoops)loops.push_back(OrderedLoop(loop,tolerance));
         const auto points=geometry::SampleChain(loops.front(),std::max(tolerance.modelLinearMm,1e-4));
@@ -374,14 +466,50 @@ static Out TrimSurfaceRegionWork(const std::vector<modeling::KernelShapeHandle>&
 Out TrimSurfaceRegion(const std::vector<modeling::KernelShapeHandle>& supports,
     const std::vector<std::vector<geometry::CurveSegment>>& inputLoops,const geometry::GeometryTolerance& tolerance,
     double boundaryApproximationMm,double* maximumDeviationMm,double* rmsDeviationMm) {
+    const bool parallel = !std::getenv("KACHACAD_REGION_COMMON_SERIAL");
+#ifdef KACHACAD_V2_WITH_OCCT
+    const bool remember = std::isfinite(boundaryApproximationMm) && boundaryApproximationMm > 0
+        && !supports.empty() && supports.size() <= 2 && BoundaryMayReachSupports(supports, inputLoops,
+            std::max(boundaryApproximationMm,tolerance.modelLinearMm*5) + tolerance.modelLinearMm*2);
+    const auto key = remember ? RegionCutKey(supports, inputLoops, tolerance, boundaryApproximationMm, parallel) : std::string{};
+    auto sources = remember && key.size() <= recentRegionBytes ? RegionSupportBytes(supports) : std::vector<std::string>{};
+    std::optional<RecentRegionCut> previous;
+    if (!sources.empty()) {
+        std::lock_guard lock(recentRegionMutex);
+        for (const auto& entry : recentRegionCuts) if (entry.key == key) { previous = entry; break; }
+    }
+    if (previous && sources == previous->sources) {
+        const auto restored = RestoreTransferShape(previous->result);
+        if (restored.HasValue()) {
+            if (maximumDeviationMm) *maximumDeviationMm = previous->deviation;
+            if (rmsDeviationMm) *rmsDeviationMm = previous->rms;
+            return Out::Success(restored.Value(), std::move(previous->diagnostics));
+        }
+    }
+#endif
+    double deviation = 0, rms = 0;
     bool accelerated=false;
     auto result=TrimSurfaceRegionWork(supports,inputLoops,tolerance,boundaryApproximationMm,
-        maximumDeviationMm,rmsDeviationMm,!std::getenv("KACHACAD_REGION_COMMON_SERIAL"),accelerated);
-    if(result.HasValue()||!accelerated)return result;
+        &deviation,&rms,parallel,accelerated);
     // Preserve the established result/diagnostic when a native parallel
     // intersection or its subsequent full validation cannot be completed.
-    return TrimSurfaceRegionWork(supports,inputLoops,tolerance,boundaryApproximationMm,
-        maximumDeviationMm,rmsDeviationMm,false,accelerated);
+    if (!result.HasValue() && accelerated) result=TrimSurfaceRegionWork(supports,inputLoops,tolerance,
+        boundaryApproximationMm,&deviation,&rms,false,accelerated);
+    if (!result.HasValue()) return result;
+    if (maximumDeviationMm) *maximumDeviationMm = deviation;
+    if (rmsDeviationMm) *rmsDeviationMm = rms;
+#ifdef KACHACAD_V2_WITH_OCCT
+    if (!sources.empty() && sources == RegionSupportBytes(supports)) {
+        const auto transfer = CaptureTransferShape(result.Value());
+        if (transfer.HasValue() && transfer.Value().size() <= recentRegionBytes) {
+            std::lock_guard lock(recentRegionMutex);
+            std::erase_if(recentRegionCuts, [&](const auto& entry) { return entry.key == key; });
+            if (recentRegionCuts.size() == 2) recentRegionCuts.pop_back();
+            recentRegionCuts.push_front({key,std::move(sources),transfer.Value(),result.Diagnostics(),deviation,rms});
+        }
+    }
+#endif
+    return result;
 }
 Out TrimFabricationFace(modeling::KernelShapeHandle support,
     const std::vector<std::vector<geometry::CurveSegment>>& loops,const geometry::GeometryTolerance& tolerance) {

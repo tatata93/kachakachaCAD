@@ -574,6 +574,14 @@ bool V2Viewport::PressViewCube(const QPointF& position)
     return true;
 }
 
+void V2Viewport::EndCameraDrag()
+{
+    if (!panning_) return;
+    panning_ = false;
+    orbiting_ = false;
+    RefreshCursorShape();
+}
+
 void V2Viewport::DragViewCube(const QPointF& position)
 {
     if (!cubeDrag_.active) {

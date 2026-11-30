@@ -238,6 +238,30 @@ bool Named(V2MainWindow& window)
         && io::ReadWholeFile(copy.toStdString()).Value() == checked.Value());
 }
 
+bool PreserveOnNew(V2MainWindow& window)
+{
+    const auto controls = Settings(window);
+    if (!Explain("periodic recovery disabled", Apply(controls, false, 1))) return false;
+    const auto previous = Copies(controls);
+    const auto baseline = window.Session().GetDocument().Snapshot().entities.size();
+    if (!AddWire(window, 45, "last unsaved line")) return false;
+    const auto revision = window.Session().GetDocument().Revision();
+    controls.dialog->hide();
+    window.RunCommand("file.new");
+    const auto copy = WaitForNewCopy(controls, previous, 100);
+    if (!Explain("new document, timer preference retained",
+        window.Session().GetDocument().Snapshot().entities.size() == baseline
+        && !controls.timer->isActive())
+        || !Explain("recovery exists without a timer", !copy.isEmpty())) return false;
+    const auto archive = io::ReadWholeFile(copy.toStdString());
+    if (!archive.HasValue()) return false;
+    const auto recovered = io::LoadDocument(archive.Value());
+    return Explain("recovery contains the last committed edit",
+        recovered.HasValue() && recovered.Value().snapshot.revision == revision
+        && recovered.Value().snapshot.entities.size() == baseline + 1)
+        && Restore(window, controls, copy, baseline + 1);
+}
+
 #ifdef Q_OS_WIN
 bool LockedRecovery(V2MainWindow& window)
 {
@@ -323,7 +347,8 @@ std::vector<SelfTestCase> AutosaveCases()
     std::vector<SelfTestCase> cases{
         {"HP-AS-01 settings apply and reload", Preferences},
         {"HP-AS-02 untitled autosave, preview, undo and recovery", Untitled},
-        {"HP-AS-03 manual save baseline and document switch", Named}};
+        {"HP-AS-03 manual save baseline and document switch", Named},
+        {"HP-AS-05 new document keeps unsaved edit without requiring the timer", PreserveOnNew}};
 #ifdef Q_OS_WIN
     cases.push_back({"HP-AS-04 denied commit preserves copy and retries", LockedRecovery});
 #endif

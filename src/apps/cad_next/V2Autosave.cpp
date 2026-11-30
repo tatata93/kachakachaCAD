@@ -38,6 +38,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <mutex>
 #include <optional>
 
 namespace {
@@ -101,7 +102,8 @@ QString SlotPath(const QString& source)
 
 enum class WriteStatus { Saved, Failed, Cancelled };
 
-WriteStatus WriteRecovery(const QString& path, const io::DocumentFile& document, const std::atomic_bool& cancelled)
+WriteStatus WriteRecovery(const QString& path, const io::DocumentFile& document,
+    const std::atomic_bool& cancelled, std::mutex& publication)
 {
     if (cancelled) return WriteStatus::Cancelled;
     const auto archive = io::SaveDocument(document);
@@ -115,6 +117,7 @@ WriteStatus WriteRecovery(const QString& path, const io::DocumentFile& document,
     const auto count = static_cast<qint64>(archive.Value().size());
     if (!output.open(QIODevice::WriteOnly) || output.write(archive.Value().data(), count) != count)
         return WriteStatus::Failed;
+    const std::lock_guard lock(publication);
     if (cancelled) return WriteStatus::Cancelled;
     return output.commit() ? WriteStatus::Saved : WriteStatus::Failed;
 }
@@ -125,6 +128,8 @@ struct V2Autosave::State {
     void Configure(Settings value);
     void NewDocument();
     void SavedByHand();
+    bool PreserveBeforeReplace();
+    io::DocumentFile RecoverySnapshot() const;
     void Request();
     void Poll();
     void ShowSettings();
@@ -143,6 +148,7 @@ struct V2Autosave::State {
     QString destination;
     QString status;
     bool due = false;
+    std::shared_ptr<std::mutex> publication = std::make_shared<std::mutex>();
     struct Job {
         std::future<WriteStatus> result;
         std::shared_ptr<std::atomic_bool> cancel;
@@ -207,6 +213,29 @@ void V2Autosave::State::SavedByHand()
     if (interval->isActive()) interval->start();
 }
 
+io::DocumentFile V2Autosave::State::RecoverySnapshot() const
+{
+    auto file = V2DocumentOpen::FileForSave(window);
+    if (file.metadata.title.empty()) file.metadata.title = window.DocumentPath().toStdString();
+    return file;
+}
+
+bool V2Autosave::State::PreserveBeforeReplace()
+{
+    const auto revision = window.Session().GetDocument().Revision();
+    if (revision == baseline) return true;
+    if (RecoveryDirectory().isEmpty()) return false;
+    // A periodic write may still be serializing an older revision. Publishing
+    // under the shared lock ensures it cannot overwrite this final copy.
+    if (writing && writing->session == documentSession) *writing->cancel = true;
+    const auto path = destination.isEmpty() ? SlotPath(window.DocumentPath()) : destination;
+    const std::atomic_bool cancelled{false};
+    if (WriteRecovery(path, RecoverySnapshot(), cancelled, *publication) != WriteStatus::Saved) return false;
+    copiedRevision = revision;
+    destination = path;
+    return true;
+}
+
 void V2Autosave::State::Request()
 {
     due = false;
@@ -222,11 +251,11 @@ void V2Autosave::State::Request()
         sourcePath = window.DocumentPath();
         destination = SlotPath(sourcePath);
     }
-    auto file = V2DocumentOpen::FileForSave(window);
-    if (file.metadata.title.empty()) file.metadata.title = window.DocumentPath().toStdString();
     auto cancel = std::make_shared<std::atomic_bool>(false);
     auto task = std::make_shared<std::packaged_task<WriteStatus()>>(
-        [path = destination, document = std::move(file), cancel] { return WriteRecovery(path, document, *cancel); });
+        [path = destination, document = RecoverySnapshot(), cancel, publication = publication] {
+            return WriteRecovery(path, document, *cancel, *publication);
+        });
     writing.emplace(Job{task->get_future(), cancel, documentSession, revision});
     QThreadPool::globalInstance()->start([task] { (*task)(); });
     if (!completion->isActive()) completion->start();
@@ -398,6 +427,12 @@ void V2Autosave::Adopted(V2MainWindow& window)
 void V2Autosave::ManuallySaved(V2MainWindow& window)
 {
     if (auto* controller = Find(window)) controller->state_->SavedByHand();
+}
+
+bool V2Autosave::PreserveBeforeReplace(V2MainWindow& window)
+{
+    auto* controller = Find(window);
+    return !controller || controller->state_->PreserveBeforeReplace();
 }
 
 void V2Autosave::ShowSettings(V2MainWindow& window)

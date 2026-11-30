@@ -5,6 +5,8 @@
 #include "kachakacha/app/GuideTableBuild.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include <QApplication>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QPixmap>
 #include <QString>
 #include <algorithm>
@@ -223,4 +225,69 @@ bool CaseDome(V2MainWindow& window,bool both)
 
 bool CaseOwnerDome(V2MainWindow& window) { return CaseDome(window,false); }
 bool CaseOwnerDomeBoth(V2MainWindow& window) { return CaseDome(window,true); }
+
+QJsonObject InspectDomeSections(V2MainWindow& window, const QJsonArray& ids,
+    const QJsonArray& sections, const QJsonArray& offsets)
+{
+    QJsonObject out;
+#ifdef KACHACAD_V2_WITH_OCCT
+    const auto& session=window.Session();
+    const geometry::GeometryTolerance tolerance;
+    std::vector<occ::handle<Geom_Surface>> surfaces;
+    QJsonArray residuals;
+    for(const auto& id:ids) {
+        const auto entityId=base::EntityId::Parse(id.toString().toStdString());
+        const auto* entity=entityId ? session.GetDocument().FindEntity(*entityId) : nullptr;
+        const auto* feature=entity ? session.GetDocument().FindFeature(entity->createdBy) : nullptr;
+        const auto* definition=feature ? std::get_if<domain::CreateGuideSurfaceDefinition>(&feature->definition) : nullptr;
+        if(!definition)return {};
+        const auto table=app::GuideTableFromDefinition(session.GetDocument(),session.Scene(),*definition);
+        if(!table.HasValue())return {};
+        const auto request=modeling::ToGuideSurfaceRequest(table.Value(),tolerance);
+        if(!request.HasValue())return {};
+        const auto analysis=modeling::AnalyzeGuideSurfaceRequest(request.Value(),tolerance);
+        if(!analysis.HasValue())return {};
+        const auto built=kernel::BuildGuideSurface(request.Value(),analysis.Value(),tolerance);
+        if(!built.HasValue())return {};
+        TopoDS_Shape shape;
+        const bool found=kernel::LookupShape(built.Value().handle,shape);
+        kernel::ReleaseShape(built.Value().handle);
+        if(!found)return {};
+        TopExp_Explorer faces(shape,TopAbs_FACE);
+        if(!faces.More())return {};
+        surfaces.push_back(BRep_Tool::Surface(TopoDS::Face(faces.Current())));
+        faces.Next();
+        if(faces.More()||surfaces.back().IsNull())return {};
+        residuals.append(built.Value().maximumDeviationMm);
+    }
+    QJsonArray samples;
+    for(const auto& section:sections)for(const auto& offset:offsets) {
+        const double y=section.toDouble(),x=offset.toDouble();
+        const occ::handle<Geom_Curve> ray=new Geom_Line(gp_Lin(gp_Pnt(x,y,0),gp_Dir(0,0,1)));
+        QJsonArray hits;
+        for(const auto& surface:surfaces) {
+            GeomAPI_IntCS hit(ray,surface);
+            QJsonArray values;
+            if(!hit.IsDone())return {};
+            for(int i=1;i<=hit.NbPoints();++i) {
+                double u,v,t;hit.Parameters(i,u,v,t);
+                gp_Pnt point;gp_Vec du,dv;surface->D1(u,v,point,du,dv);
+                const auto normal=du.Crossed(dv);
+                QJsonObject result{{"z",point.Z()}};
+                if(std::abs(normal.Z())>1e-12){
+                    result.insert("dzdx",-normal.X()/normal.Z());
+                    result.insert("dzdy",-normal.Y()/normal.Z());
+                }
+                values.append(result);
+            }
+            hits.append(values);
+        }
+        samples.append(QJsonObject{{"x",x},{"y",y},{"hits",hits}});
+    }
+    out={{"boundaryDeviationMm",residuals},{"sections",samples}};
+#else
+    (void)window;(void)ids;(void)sections;(void)offsets;
+#endif
+    return out;
+}
 }

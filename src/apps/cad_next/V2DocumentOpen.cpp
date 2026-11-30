@@ -281,6 +281,11 @@ bool V2DocumentOpen::Adopt(V2MainWindow& w,kachakacha::v2::document::DocumentSna
     const std::function<void()>& install, const kachakacha::v2::io::JsonValue* uiState) {
     using namespace kachakacha::v2;
     V2DocumentTiming timing("adopt");
+    if (!V2Autosave::PreserveBeforeReplace(w)) {
+        w.SetStatus(QStringLiteral("編集中の図面を保持しています。復元用コピーを書き込めません。保存先の空き容量とアクセス権を確認してください。"));
+        return false;
+    }
+    timing.Mark("protect-unsaved");
     const auto problems=w.session_->GetDocument().ResetTo(std::move(snapshot));
     if(std::any_of(problems.begin(),problems.end(),[](const auto& d){return d.IsError();})) {
         w.ReportDiagnostics(problems);w.SetStatus(QStringLiteral("開けませんでした。元の文書は保持しています。"));return false;

@@ -27,8 +27,8 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 
 | ID | 表示名 | 入力/有効条件 | 結果 | 試験 |
 | --- | --- | --- | --- | --- |
-| `file.new` | 新規 | 常時。未保存変更は確認 | 空Document | AT-DOC-001 |
-| `file.open` | 開く | `.kcd2`、切替後`.kcd` | 検証後にDocument置換 | AT-EXP-001から003 |
+| `file.new` | 新規 | 常時。未保存の変更は復元用コピーへ保全 | 空Document | AT-DOC-001 |
+| `file.open` | 開く | `.kcd2`、切替後`.kcd` | 読込の検証と未保存変更の保全後にDocument置換 | AT-EXP-001から003 |
 | `file.save` | 保存 | 有効Document | 原子的保存 | AT-EXP-004 |
 | `file.save_as` | 名前を付けて保存 | 有効Document | 新しいパスへ原子的保存 | AT-EXP-004 |
 | `file.settings` | 設定 | なし | 自動保存の設定と復元用KCD2の別ウィンドウでの読込 | AT-EXP-019 |

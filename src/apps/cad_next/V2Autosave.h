@@ -11,6 +11,7 @@ public:
     static void Attach(V2MainWindow& window);
     static void Adopted(V2MainWindow& window);
     static void ManuallySaved(V2MainWindow& window);
+    static bool PreserveBeforeReplace(V2MainWindow& window);
     static void ShowSettings(V2MainWindow& window);
     static bool IsRecoveryPath(const QString& path);
 

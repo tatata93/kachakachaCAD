@@ -23,10 +23,12 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFocusEvent>
 #include <QFormLayout>
@@ -47,6 +49,7 @@
 #include <QPixmap>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QTextEdit>
@@ -74,6 +77,9 @@
 #include <utility>
 
 namespace kachakacha::v2::selftest {
+QJsonObject InspectDomeSections(V2MainWindow&, const QJsonArray& ids,
+    const QJsonArray& sections, const QJsonArray& offsets);
+
 namespace {
 using base::EntityId;
 QString Utf8(std::string_view s){return QString::fromUtf8(s.data(),int(s.size()));}
@@ -322,6 +328,9 @@ struct Replay {
             {"canRedo",w.Session().GetDocument().CanRedo()},
             {"undoAction",action("edit.undo")},{"redoAction",action("edit.redo")},
             {"calculationActive",V2GeometryJob::Active()},
+            {"placedPoints",double(w.Session().PlacedPointCount())},
+            {"pendingCommand",w.PendingCommandLabel()},
+            {"toolPicking",w.Viewport().ToolPickActive()},
             {"pointPickPending",w.Viewport().PickPending()},
             {"referencePickPending",w.Viewport().ReferencePickPending()}};
     }
@@ -560,10 +569,22 @@ struct Replay {
                 end=center+QPointF(i*step["dx"].toDouble(3),i*step["dy"].toDouble(1));
                 mouse(QEvent::MouseMove,end,Qt::NoButton,button,modifiers);
             }
-            if (button!=Qt::NoButton)
+            const bool interrupted=step["focusInterrupt"].toBool();
+            if (interrupted) {
+                auto* tree=w.EntityTree();
+                if (!tree || !tree->isVisible()) return false;
+                tree->setFocus();
+                QApplication::processEvents();
+                if (!tree->hasFocus()) return false;
+                viewport.setFocus();
+                QApplication::processEvents();
+            } else if (button!=Qt::NoButton) {
                 mouse(QEvent::MouseButtonRelease,end,button,Qt::NoButton,modifiers);
+            }
             shift(QEvent::KeyRelease);
+            const auto stopped=viewport.Mapping().matrix;
             if (kind!="box") hover(end+QPointF(1,1));
+            if (interrupted && stopped!=viewport.Mapping().matrix) return false;
         } else return false;
         if (kind=="navigator" || kind=="wheel") hover(center);
         if (kind=="wheel" && viewport.VisibleWidthMm()==width) return false;
@@ -571,6 +592,35 @@ struct Replay {
             geometry::Distance(view::ForwardOf(orientation),view::ForwardOf(viewport.Orientation()))<1e-9) return false;
         return revision==w.Session().GetDocument().Revision() &&
             (kind=="box" || selection==viewport.Selection().entityIds);
+    }
+
+    bool FileDialog(const QJsonObject& step)
+    {
+        const auto command=step["command"].toString();
+        if (command!="file.open" && command!="file.save_as" && command!="file.save") return false;
+        const bool cancel=step["cancel"].toBool();
+        bool handled=false;
+        QTimer watch;
+        watch.setInterval(5);
+        QObject::connect(&watch,&QTimer::timeout,&w,[&] {
+            auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            watch.stop();
+            if (!cancel) {
+                auto* name=dialog->findChild<QLineEdit*>("fileNameEdit");
+                auto* buttons=dialog->findChild<QDialogButtonBox*>();
+                auto* accept=buttons ? buttons->button(command=="file.open"
+                    ? QDialogButtonBox::Open : QDialogButtonBox::Save) : nullptr;
+                handled=name && accept && Text(*name,Path(step),false)
+                    && Mouse(*accept,accept->rect().center()) && !dialog->isVisible();
+                if (handled) return;
+            }
+            QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+            QApplication::sendEvent(dialog,&escape);
+            if (cancel) handled=!dialog->isVisible();
+        });
+        watch.start();
+        return MenuCommand(w,command) && handled;
     }
 
     bool Combo(const QJsonObject& step)
@@ -583,9 +633,10 @@ struct Replay {
         const int wanted=step.contains("index")?step["index"].toInt(-1):field->findText(step["text"].toString());
         if(wanted<0||wanted>=field->count())return false;
         field->setFocus();
-        for(int guard=0;field->currentIndex()!=wanted&&guard<=field->count();++guard)
+        const QPointer<QComboBox> alive(field);
+        for(int guard=0;alive&&field->currentIndex()!=wanted&&guard<=field->count();++guard)
             if(!Key(*field,field->currentIndex()<wanted?"Down":"Up"))return false;
-        QApplication::processEvents();return field->currentIndex()==wanted;
+        QApplication::processEvents();return alive&&field->currentIndex()==wanted;
     }
 
     bool Click(const QJsonObject& step)
@@ -681,6 +732,11 @@ struct Replay {
         if(op=="point")return Point(step);
         if(op=="face")return Face(step);
         if(op=="viewport_gesture")return ViewportGesture(step);
+        if(op=="file_dialog")return FileDialog(step);
+        if(op=="viewport_click"){
+            auto& view=w.Viewport();
+            return Mouse(view,{view.width()*step["x"].toDouble(),view.height()*step["y"].toDouble()});
+        }
         if(op=="navigator_home") {
             QApplication::processEvents();
             auto& viewport=w.Viewport();const auto revision=w.Session().GetDocument().Revision();
@@ -760,6 +816,11 @@ struct Replay {
         if(op=="count")return CountOfKind(w,static_cast<domain::EntityKind>(step["kind"].toInt()))==step["value"].toInt();
         if(op=="inspect")return Inspect(Path(step));
         if(op=="tree_rows")return TreeRows(Path(step));
+        if(op=="dome_sections") {
+            const auto sections=InspectDomeSections(w,step["ids"].toArray(),
+                step["sections"].toArray(),step["offsets"].toArray());
+            return !sections.isEmpty()&&Write(Path(step),sections);
+        }
         if(op=="mesh_points") {
             QJsonArray shapes;
             for(const auto& shape:w.Viewport().ShapeViews()) {
@@ -846,7 +907,9 @@ struct Replay {
         const bool nativeDialogsDisabled=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,true);
         const auto restoreDialogs=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogsDisabled);});
-        w.resize(1600,1000);QApplication::processEvents();
+        const auto width=std::clamp(phase["width"].toInt(1600),540,2600);
+        const auto height=std::clamp(phase["height"].toInt(1000),420,1800);
+        w.resize(width,height);QApplication::processEvents();
         const auto input=phase["input"].toString();
         if(!input.isEmpty()&&!w.OpenDocumentFile(QFileInfo(input).isAbsolute()?input:QDir(root).absoluteFilePath(input))){
             Inspect(QDir(root).filePath("replay-failure.json"));

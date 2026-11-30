@@ -741,11 +741,7 @@ bool V2MainWindow::ImportKcdFile(const QString& path)
         ReportDiagnostics(imported.Diagnostics());
         return false;
     }
-    AdoptDocument(imported.Value().snapshot);
-    if (session_->GetDocument().Snapshot().entities.size() < 3
-        && !imported.Value().snapshot.entities.empty()) {
-        return false;   // ResetTo が断った(原点の3面すら無い)。
-    }
+    if (!V2DocumentOpen::Adopt(*this, imported.Value().snapshot)) return false;
     documentPath_.clear();V2ToolSelection::Caption(*this,documentPath_);
     for (const auto& note : imported.Value().notes) {
         AddDiagnostic(QString::fromStdString(note.code + " " + note.summaryJa + " "
@@ -770,7 +766,7 @@ void V2MainWindow::RunFileCommand(std::string_view id)
 {
     using kachakacha::v2::io::DocumentFile;
     if (id == "file.new") {
-        AdoptDocument(kachakacha::v2::document::DocumentSnapshot{});
+        if (!V2DocumentOpen::Adopt(*this, kachakacha::v2::document::DocumentSnapshot{})) return;
         documentPath_.clear();V2ToolSelection::Caption(*this,documentPath_);
         viewport_->SetViewDirection(ViewDirection::Isometric);
         viewport_->FitToDocument();
@@ -1094,6 +1090,11 @@ void V2MainWindow::RunCommand(std::string_view id)
                 .arg(QString::fromUtf8(std::string(id).c_str())));
         return;
     }
+    // Keep the current tool until document adoption succeeds.
+    if (id.starts_with("file.")) {
+        if (!V2InstructionMode::Run(*this, id)) RunFileCommand(id);
+        return;
+    }
     if (gptFabrication_ != nullptr && gptFabrication_->Active() && id != "fabrication.gpt_create"
         && id.substr(0, 5) != "view.") { gptFabrication_->End(); }
     if (gptSurface_ != nullptr && gptSurface_->Active() && id != "surface.gpt_create"
@@ -1111,8 +1112,7 @@ void V2MainWindow::RunCommand(std::string_view id)
         return;
     }
     // 表示・検索・保存は入力を保ち、別の編集命令は構えを解く。
-    if (!id.starts_with("view.") && id != "tools.search"
-        && id != "file.save" && id != "file.save_as") ClearPendingCommand();
+    if (!id.starts_with("view.") && id != "tools.search") ClearPendingCommand();
     if (id == "edit.undo" || id == "edit.redo") {
         RunHistoryCommand(id == "edit.undo");
         return;
@@ -1124,10 +1124,6 @@ void V2MainWindow::RunCommand(std::string_view id)
     if (id == "view.fit_all") {
         viewport_->FitToDocument();
         SetStatus(QStringLiteral("全体を表示しました。"));
-        return;
-    }
-    if (id.rfind("file.", 0) == 0) {
-        RunFileCommand(id);
         return;
     }
     if (IsFabricationCommand(id)) {

@@ -148,6 +148,7 @@ private:
     };
 
     void RebuildFaceRows(const std::vector<V2LoopFaceRow>& faces);
+    void RefreshFaceRows(const std::vector<V2LoopFaceRow>& faces);
     void EnsureSelectionControls();
     void RebuildGapSection(const V2LoopFacesView& view);
     [[nodiscard]] FaceRowWidgets MakeFaceRow(const V2LoopFaceRow& face);

@@ -297,6 +297,7 @@ bool RealMinute(V2MainWindow& window)
     });
     heartbeat.start(100);
     const auto copy = WaitForNewCopy(controls, previous, 80000);
+    heartbeat.stop();
     longestGap = std::max(longestGap, elapsed.elapsed() - previousHeartbeat);
     Note(("real timer ms=" + std::to_string(elapsed.elapsed())
         + ", longest 100 ms heartbeat gap around publication=" + std::to_string(longestGap)).c_str());

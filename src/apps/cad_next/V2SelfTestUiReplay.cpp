@@ -19,6 +19,7 @@
 #include <QChar>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDialog>
@@ -63,6 +64,7 @@
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
 #include <QWidget>
+#include <QWheelEvent>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -467,7 +469,33 @@ struct Replay {
         std::cout<<"UI tree "<<Resolve(step["id"].toString()).toStdString()<<" row="<<row->text(0).toStdString()
             <<" pixel="<<point.x()<<","<<point.y()<<" viewport="<<tree->viewport()->width()<<","<<tree->viewport()->height()<<std::endl;
         const bool roleInput=w.Viewport().PickPending()||w.Viewport().ReferencePickPending();
-        if(!Mouse(*tree->viewport(),point,step["add"].toBool()?Qt::ControlModifier:Qt::NoModifier))return false;
+        if (step["context"].toBool()) {
+            bool opened=false;
+            QTimer closePopup;
+            closePopup.setInterval(1);
+            QObject::connect(&closePopup,&QTimer::timeout,&w,[&] {
+                if (auto* popup=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    closePopup.stop();
+                    opened=true;
+                    QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+                    QApplication::sendEvent(popup,&escape);
+                    if (popup->isVisible()) {
+                        opened=false;
+                        popup->close();
+                    }
+                }
+            });
+            closePopup.start();
+            const QPoint global=tree->viewport()->mapToGlobal(point);
+            QContextMenuEvent context(QContextMenuEvent::Mouse,point,global);
+            QApplication::sendEvent(tree->viewport(),&context);
+            QApplication::processEvents();
+            if (!opened || QApplication::activePopupWidget()) return false;
+        } else if(!Mouse(*tree->viewport(),point,step["add"].toBool()?Qt::ControlModifier:Qt::NoModifier)) {
+            return false;
+        }
+        if (step.contains("minimumSelection"))
+            return w.Viewport().Selection().entityIds.size() >= std::size_t(step["minimumSelection"].toInt());
         if(roleInput) {
             const bool pending=w.Viewport().PickPending()||w.Viewport().ReferencePickPending();
             return step["expect_rejected"].toBool()?pending:!pending;
@@ -480,6 +508,69 @@ struct Replay {
         if(group)return tree->FindKey("group:"+Resolve(step["id"].toString()))->isSelected();
         const auto& selected=w.Viewport().Selection().entityIds;
         return std::find(selected.begin(),selected.end(),*parsed)!=selected.end();
+    }
+
+    bool ViewportGesture(const QJsonObject& step)
+    {
+        auto& viewport=w.Viewport();
+        const auto count=std::clamp(step["moves"].toInt(1),1,120);
+        const auto kind=step["kind"].toString();
+        const auto revision=w.Session().GetDocument().Revision();
+        const auto selection=viewport.Selection().entityIds;
+        const auto orientation=viewport.Orientation();
+        const auto width=viewport.VisibleWidthMm();
+        const QPointF center(viewport.width()*step["x"].toDouble(.5),
+                             viewport.height()*step["y"].toDouble(.5));
+        const auto mouse=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,
+                             Qt::MouseButtons pressed,Qt::KeyboardModifiers modifiers) {
+            QMouseEvent event(type,at,QPointF(viewport.mapToGlobal(at.toPoint())),button,pressed,modifiers);
+            QApplication::sendEvent(&viewport,&event);
+            QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        };
+        const auto hover=[&](QPointF at) {
+            QElapsedTimer timer;timer.start();
+            mouse(QEvent::MouseMove,at,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+            std::cout<<"replay resume hover ms="<<timer.nsecsElapsed()/1e6<<std::endl;
+        };
+        if (kind=="navigator") {
+            const auto layout=viewport.ViewGadgets();
+            const auto button=std::find_if(layout.gadgets.begin(),layout.gadgets.end(),[](const auto& gadget){
+                return gadget.kind==view::ViewGadgetKind::Orbit && gadget.direction==view::ViewGadgetDirection::Right;
+            });
+            if (button==layout.gadgets.end() || !Mouse(viewport,{button->CenterXPx(),button->CenterYPx()})) return false;
+        } else if (kind=="wheel") {
+            QWheelEvent event(center,QPointF(viewport.mapToGlobal(center.toPoint())),{},QPoint(0,120),
+                Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(&viewport,&event);
+            QApplication::processEvents();
+        } else if (kind=="orbit" || kind=="pan" || kind=="box" || kind=="hover") {
+            const auto modifiers=kind=="orbit"?Qt::ShiftModifier:Qt::NoModifier;
+            const auto button=kind=="box"?Qt::LeftButton:kind=="hover"?Qt::NoButton:Qt::MiddleButton;
+            const auto shift=[&](QEvent::Type type) {
+                if (kind!="orbit") return;
+                QKeyEvent event(type,Qt::Key_Shift,type==QEvent::KeyPress?Qt::ShiftModifier:Qt::NoModifier);
+                QElapsedTimer timer;timer.start();
+                QApplication::sendEvent(&viewport,&event);
+                std::cout<<"replay orbit modifier ms="<<timer.nsecsElapsed()/1e6<<std::endl;
+            };
+            shift(QEvent::KeyPress);
+            if (button!=Qt::NoButton) mouse(QEvent::MouseButtonPress,center,button,button,modifiers);
+            QPointF end=center;
+            for (int i=1;i<=count;++i) {
+                end=center+QPointF(i*step["dx"].toDouble(3),i*step["dy"].toDouble(1));
+                mouse(QEvent::MouseMove,end,Qt::NoButton,button,modifiers);
+            }
+            if (button!=Qt::NoButton)
+                mouse(QEvent::MouseButtonRelease,end,button,Qt::NoButton,modifiers);
+            shift(QEvent::KeyRelease);
+            if (kind!="box") hover(end+QPointF(1,1));
+        } else return false;
+        if (kind=="navigator" || kind=="wheel") hover(center);
+        if (kind=="wheel" && viewport.VisibleWidthMm()==width) return false;
+        if ((kind=="orbit" || kind=="navigator") &&
+            geometry::Distance(view::ForwardOf(orientation),view::ForwardOf(viewport.Orientation()))<1e-9) return false;
+        return revision==w.Session().GetDocument().Revision() &&
+            (kind=="box" || selection==viewport.Selection().entityIds);
     }
 
     bool Combo(const QJsonObject& step)
@@ -589,6 +680,7 @@ struct Replay {
         if(op=="ray")return Ray(step);
         if(op=="point")return Point(step);
         if(op=="face")return Face(step);
+        if(op=="viewport_gesture")return ViewportGesture(step);
         if(op=="navigator_home") {
             QApplication::processEvents();
             auto& viewport=w.Viewport();const auto revision=w.Session().GetDocument().Revision();
@@ -623,7 +715,10 @@ struct Replay {
             return button->isChecked()==wanted;
         }
         if(op=="key"){
-            w.Viewport().setFocus();return Key(w.Viewport(),step["key"].toString());
+            auto& target=step["tree"].toBool() && w.EntityTree()
+                ? static_cast<QWidget&>(*w.EntityTree()) : static_cast<QWidget&>(w.Viewport());
+            target.setFocus();
+            return Key(target,step["key"].toString());
         }
         if(op=="remember"){
             const auto snapshot=w.Session().GetDocument().Snapshot();
@@ -730,7 +825,11 @@ struct Replay {
         if(auto* dock=w.findChild<QWidget*>("diagnosticDock"))
             for(auto* list:dock->findChildren<QListWidget*>())
                 for(int i=0;i<list->count();++i)notices.append(list->item(i)->text());
+        QJsonArray selection;
+        for (const auto& id : w.Viewport().Selection().entityIds)
+            selection.append(QString::fromStdString(id.ToString()));
         return Write(path,{{"entities",entities},{"shapes",shapes},{"groups",groups},{"fields",fields},{"notices",notices},
+            {"revision",double(w.Session().GetDocument().Revision())},{"selection",selection},
             {"inputRuntime",InputRuntime()},
             {"aliases",aliases},{"status",w.StatusText()}});
     }

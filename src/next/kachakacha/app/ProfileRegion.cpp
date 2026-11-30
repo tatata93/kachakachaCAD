@@ -1,6 +1,6 @@
 #include "kachakacha/app/ProfileRegion.h"
 #include "kachakacha/app/ProfileNetwork.h"
-#include "kachakacha/app/ProfileCurveBounds.h"
+#include "kachakacha/geometry/CurveControlBounds.h"
 
 #include "kachakacha/geometry/WireChain.h"
 #include "kachakacha/geometry/WireEdit.h"
@@ -184,11 +184,11 @@ bool InteractsWithOtherWires(const std::vector<SnapCurve>& component,
 {
     std::map<base::EntityId, bool> coincident;
     for (const auto& own : component) {
-        const auto ownBounds = detail::ProfileCurveBounds(own.segment);
+        const auto ownBounds = geometry::detail::CurveControlBounds(own.segment);
         for (std::size_t index = 0; index < curves.size(); ++index) {
             const auto& other = curves[index];
             if (own.entityId == other.entityId) continue;
-            if (!detail::ProfileBoundsTouch(ownBounds, bounds[index],
+            if (!geometry::detail::BoundsMayTouch(ownBounds, bounds[index],
                     tolerance.interactiveJoinMm)) continue;
             auto [at, inserted] = coincident.try_emplace(other.entityId, false);
             if (inserted) at->second = CoincidentWire(component, curves,
@@ -234,7 +234,7 @@ std::vector<FlatLoop> ClosedLoops(const modeling::SnapScene& scene,
     std::vector<FlatLoop> loops;
     std::vector<geometry::Bounds3> bounds;
     bounds.reserve(curves.size());
-    for (const auto& curve : curves) bounds.push_back(detail::ProfileCurveBounds(curve.segment));
+    for (const auto& curve : curves) bounds.push_back(geometry::detail::CurveControlBounds(curve.segment));
     std::vector<SnapCurve> remaining;
     std::vector<base::EntityId> entities;
     for (const auto& curve : curves) {

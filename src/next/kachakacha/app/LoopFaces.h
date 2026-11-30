@@ -48,6 +48,10 @@ enum class LoopFaceMethod {
 //! 角と見なす折れの角度(度)。これより小さい折れは同じ側とする(裾の直線 2 本など)。
 inline constexpr double kLoopSideCornerDeg = 35.0;
 
+namespace detail {
+inline constexpr std::size_t kLoopFaceMaximumWires = 24;
+}
+
 //! T 字で分けたあとの「片」。faces / gaps はこの番号を指す。
 //! 分けていない線は selections と同じ番号(piece i == selection i)。分けた線の片は後ろに足す。
 struct LoopPiece {

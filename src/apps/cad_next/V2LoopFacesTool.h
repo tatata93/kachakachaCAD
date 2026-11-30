@@ -68,6 +68,7 @@ public:
     [[nodiscard]] bool CycleContinuity(std::size_t face, std::size_t edge);
 
 private:
+    static constexpr std::size_t kMaximumContactIntervals = 128;
     void UseWholeWires();
     void DescribeSelection(V2LoopFacesView& view) const;
     void ApplyStyle(int face,int style,bool all);

@@ -2,27 +2,30 @@
 
 #include "kachakacha/geometry/CurveSegment.h"
 
-namespace kachakacha::v2::app::detail {
+namespace kachakacha::v2::geometry::detail {
 
 // Broad-phase rejection must enclose the entire curve, including extrema between
 // display samples. Polynomial Bezier/B-spline curves stay in their control hull;
 // a complete circle's sphere also conservatively encloses any circular arc.
-[[nodiscard]] inline geometry::Bounds3 ProfileCurveBounds(const geometry::CurveSegment& curve)
+[[nodiscard]] inline Bounds3 CurveControlBounds(const CurveSegment& curve)
 {
-    geometry::Bounds3 result;
-    if (curve.Kind() == geometry::CurveKind::CircularArc
-        || curve.Kind() == geometry::CurveKind::Circle) {
+    Bounds3 result;
+    if (curve.Kind() == CurveKind::CircularArc || curve.Kind() == CurveKind::Circle) {
         const double r = curve.Radius();
-        result.Add(curve.Center() - geometry::Vector3{r, r, r});
-        result.Add(curve.Center() + geometry::Vector3{r, r, r});
+        const auto u = curve.ReferenceDirection();
+        const auto v = Cross(curve.Normal(), u);
+        const Vector3 extent{r * std::hypot(u.x, v.x),
+                            r * std::hypot(u.y, v.y),
+                            r * std::hypot(u.z, v.z)};
+        result.Add(curve.Center() - extent);
+        result.Add(curve.Center() + extent);
     } else {
         for (const auto& point : curve.ControlPoints()) result.Add(point);
     }
     return result;
 }
 
-[[nodiscard]] inline bool ProfileBoundsTouch(const geometry::Bounds3& a,
-    const geometry::Bounds3& b, double tolerance)
+[[nodiscard]] inline bool BoundsMayTouch(const Bounds3& a, const Bounds3& b, double tolerance)
 {
     if (a.empty || b.empty) return true;
     return a.minimum.x <= b.maximum.x + tolerance && b.minimum.x <= a.maximum.x + tolerance
@@ -30,4 +33,4 @@ namespace kachakacha::v2::app::detail {
         && a.minimum.z <= b.maximum.z + tolerance && b.minimum.z <= a.maximum.z + tolerance;
 }
 
-} // namespace kachakacha::v2::app::detail
+} // namespace kachakacha::v2::geometry::detail

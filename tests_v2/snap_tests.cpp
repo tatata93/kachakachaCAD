@@ -140,6 +140,48 @@ struct SceneBuilder {
 
 } // namespace
 
+KACHA_V2_TEST(snap, automatic_snap_keeps_real_crossing_and_held_identity)
+{
+    SceneBuilder scene;
+    scene.AddLine({40,50,0},{62,50,0});
+    scene.AddLine({50,39,0},{50,63,0});
+    for (int layer=1; layer<=12; ++layer)
+        scene.AddLine({50,38,double(layer)},{50,64,double(layer)});
+    scene.EnablePlane();
+    const auto mapping=TopView();
+    const auto pointer=At(mapping,{50,50,0});
+    const auto tolerance=Tolerance();
+    SnapSettings settings;
+    const auto all=CollectSnapCandidates(scene.scene,mapping,pointer,settings,tolerance);
+    Require(HasKind(all,SnapKind::ScreenIntersection),"the full list retains crossings at different depths");
+    const auto expected=ChooseSnap(all,settings);
+    Require(expected && expected->kind==SnapKind::Intersection,"the real crossing is the automatic snap");
+    settings.includeScreenIntersections=false;
+    settings.heldSnap=expected;
+    const auto filtered=CollectSnapCandidates(scene.scene,mapping,pointer,settings,tolerance);
+    const auto chosen=ChooseSnap(filtered,settings);
+    Require(!HasKind(filtered,SnapKind::ScreenIntersection),"automatic snapping omits visual-only candidates");
+    Require(chosen && chosen->held && kachakacha::v2::modeling::SameSnapTarget(*chosen,*expected),
+        "the real crossing retains both source intervals and its held identity");
+}
+
+KACHA_V2_TEST(intersection, a_projected_point_or_line_has_no_hull_interior)
+{
+    const auto mapping=TopView();
+    const auto point=CurveSegment::MakeCubicBezier({{50,50,0},{50,50,1},{50,50,2},{50,50,3}});
+    Require(point.HasValue(),"a real spatial cubic has a point projection");
+    const auto near=ApproachToCurveOnScreen(point.Value(),mapping,{504,503},6);
+    Require(near.has_value(),"the collapsed projection remains pickable");
+    RequireNear(near->distancePx,5,1e-9,"distance to the projected point");
+    Require(!ApproachToCurveOnScreen(point.Value(),mapping,{504,503},4),"reject outside the radius");
+    const auto line=CurveSegment::MakeCubicBezier({{50,50,0},{50.1,50,1},{50.2,50,2},{50.3,50,0}});
+    Require(line.HasValue(),"a bent spatial input may project to a finite line");
+    const auto beyond=ApproachToCurveOnScreen(line.Value(),mapping,{507,500},6);
+    Require(beyond.has_value(),"the endpoint remains pickable along the projected line");
+    RequireNear(beyond->distancePx,4,1e-9,"distance to the finite projected line");
+    RequireNear(beyond->parameter,1,1e-9,"nearest endpoint parameter");
+}
+
 // ---------------------------------------------------------------- 画面への写し方
 KACHA_V2_TEST(screen, 平行投影で往復できる)
 {

@@ -469,21 +469,29 @@ std::vector<CurveIntersection> IntersectCurvesOnScreen(const CurveSegment& first
     const double sampling = SamplingToleranceMm(first, second, tolerance);
     const std::vector<CurvePoint> firstPoints = SampleCurve(first, sampling);
     const std::vector<CurvePoint> secondPoints = SampleCurve(second, sampling);
+    std::vector<std::optional<ScreenPoint>> secondScreen;
+    secondScreen.reserve(secondPoints.size());
+    for (const auto& point : secondPoints) secondScreen.push_back(mapping.Project(point.position));
     for (std::size_t a = 0; a + 1 < firstPoints.size(); ++a) {
         const auto a0 = mapping.Project(firstPoints[a].position);
         const auto a1 = mapping.Project(firstPoints[a + 1].position);
         if (!a0.has_value() || !a1.has_value()) {
             continue;
         }
+        const auto [left, right] = std::minmax(a0->x, a1->x);
+        const auto [top, bottom] = std::minmax(a0->y, a1->y);
+        const double d1x = a1->x - a0->x;
+        const double d1y = a1->y - a0->y;
         for (std::size_t b = 0; b + 1 < secondPoints.size(); ++b) {
-            const auto b0 = mapping.Project(secondPoints[b].position);
-            const auto b1 = mapping.Project(secondPoints[b + 1].position);
-            if (!b0.has_value() || !b1.has_value()) {
+            const auto& b0 = secondScreen[b];
+            const auto& b1 = secondScreen[b + 1];
+            if (!b0 || !b1 || std::max(b0->x, b1->x) + 1e-7 < left
+                || right + 1e-7 < std::min(b0->x, b1->x)
+                || std::max(b0->y, b1->y) + 1e-7 < top
+                || bottom + 1e-7 < std::min(b0->y, b1->y)) {
                 continue;
             }
             // 2つの線分が画面上で交わるか。
-            const double d1x = a1->x - a0->x;
-            const double d1y = a1->y - a0->y;
             const double d2x = b1->x - b0->x;
             const double d2y = b1->y - b0->y;
             const double denominator = d1x * d2y - d1y * d2x;
@@ -829,13 +837,17 @@ struct CurveHull {
 //! 画面へ写した凸包までの距離。凸包の中なら0。
 //! 平面の点集合の凸包は、その中の3点でできる三角形の和であり(カラテオドリ)、
 //! 外の点から凸包までの距離は、2点を結ぶ線分までの距離の最小に等しい。
-//! 3点が一直線に並ぶ三角形は、その直線上の点を中と見なす(下限としては安全側)。
+//! 一直線に並ぶ三角形は線分として扱う。
 [[nodiscard]] double DistanceToScreenHull(const std::array<ScreenPoint, 4>& points, int count,
     const ScreenPoint& pointer)
 {
     for (int i = 0; i < count; ++i) {
         for (int j = i + 1; j < count; ++j) {
             for (int k = j + 1; k < count; ++k) {
+                // Repeated or collinear projected points have no interior.
+                // Their signed edges alone can report zero at unrelated
+                // positions and force the search to its subdivision limit.
+                if (Cross2(points[i], points[j], points[k]) == 0.0) continue;
                 const double d1 = Cross2(points[i], points[j], pointer);
                 const double d2 = Cross2(points[j], points[k], pointer);
                 const double d3 = Cross2(points[k], points[i], pointer);
@@ -948,11 +960,14 @@ std::optional<CurveScreenApproach> ApproachToCurveOnScreen(const CurveSegment& s
             }
             screen[index] = *projected;
         }
+        // 凸包の一部がカメラの後ろにかかると下限を出せない。0 と見なして割り続ける。
+        const double lowerBound = bounded ? DistanceToScreenHull(screen, hull.count, pointer) : 0.0;
+        if (lowerBound > maximumDistancePx) {
+            return;   // この区間のどこも範囲の外
+        }
         const double width = t1 - t0;
         consider(t0, width);
         consider(t1, width);
-        // 凸包の一部がカメラの後ろにかかると下限を出せない。0 と見なして割り続ける。
-        double lowerBound = 0.0;
         if (bounded) {
             // 両端を結ぶ画面上の弦の最寄りを、奥行きで3D上の割合へ戻して試す。
             // 直線では弦が曲線そのものなので、これが正確な答えになる。
@@ -960,10 +975,6 @@ std::optional<CurveScreenApproach> ApproachToCurveOnScreen(const CurveSegment& s
             const double f = ApproachToScreenSegment(pointer, screen[0], screen[last]).fraction;
             const double s = f * w[0] / ((1.0 - f) * w[last] + f * w[0]);
             consider(t0 + width * s, width);
-            lowerBound = DistanceToScreenHull(screen, hull.count, pointer);
-        }
-        if (lowerBound > maximumDistancePx) {
-            return;   // この区間のどこも範囲の外
         }
         open.push_back(HullSpan{t0, t1, lowerBound, depth});
         std::push_heap(open.begin(), open.end(), later);
@@ -975,14 +986,14 @@ std::optional<CurveScreenApproach> ApproachToCurveOnScreen(const CurveSegment& s
     // 下限の小さい区間から割る。いちばん小さい下限が最良の実距離と許容差以内になれば、
     // それより近い点はどの区間にも残っていない。
     int splits = 0;
-    while (!open.empty()) {
+    while (!open.empty() && splits < kHullMaximumSplits) {
         std::pop_heap(open.begin(), open.end(), later);
         const HullSpan span = open.back();
         open.pop_back();
         if (span.lowerBoundPx + kCurveScreenApproachTolerancePx >= best.distancePx) {
             break;
         }
-        if (span.depth >= kHullMaximumDepth || splits >= kHullMaximumSplits) {
+        if (span.depth >= kHullMaximumDepth) {
             continue;
         }
         ++splits;

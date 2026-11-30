@@ -2,6 +2,7 @@
 
 #include "V2LoopFacesTool.h"
 
+#include "V2DocumentTiming.h"
 #include "V2LoopFacesDock.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
@@ -23,6 +24,7 @@
 #include <Qt>
 
 #include <algorithm>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <utility>
@@ -245,11 +247,27 @@ kachakacha::v2::geometry::GeometryTolerance V2LoopFacesTool::ToleranceNow() cons
 
 bool V2LoopFacesTool::Replan()
 {
+    namespace app = kachakacha::v2::app;
+    V2DocumentTiming timing("loop-face-selection");
+    timing.Mark("begin");
     ResetSurfacePreview();
     networkTables_.clear();
     networkUnusedJa_.clear();
-    if (TryNetworkPlan()) return true;
-    auto planned = kachakacha::v2::app::PlanLoopFaces(selections_, ToleranceNow(), Neighbors());
+    const bool exceedsWireLimit = selections_.size() > app::detail::kLoopFaceMaximumWires;
+    const auto intervalCount = std::accumulate(selections_.begin(), selections_.end(), std::size_t{0},
+        [](std::size_t count, const auto& wire) { return count + wire.segments.size(); });
+    // Keep the network route for compound boundaries. An oversized bulk
+    // selection already rejected by the loop planner should not start the
+    // contact solver on the UI thread.
+    const bool oversized = exceedsWireLimit && intervalCount > kMaximumContactIntervals;
+    if (!oversized && TryNetworkPlan()) {
+        timing.Mark("network");
+        return true;
+    }
+    timing.Mark(oversized ? "bulk-limit" : "network");
+    auto planned = app::PlanLoopFaces(selections_, ToleranceNow(),
+        exceedsWireLimit ? std::vector<app::LoopNeighborCurve>{} : Neighbors());
+    timing.Mark("loop-plan");
     if (!planned.HasValue()) {
         plan_.reset();
         window_.viewport_->HideToolPreview();

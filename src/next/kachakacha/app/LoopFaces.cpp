@@ -35,7 +35,6 @@ constexpr const char* kNoLoop = "UI-R011";
 constexpr const char* kTooMany = "UI-R012";
 constexpr const char* kNoInput = "UI-R004";
 constexpr const char* kSplitPending = "UI-R013";
-constexpr std::size_t kMaximumEdges = 24;
 
 //! ずれとして挙げる距離の上限。いちばん長い線の 1/4 か、許容差の 10 倍の大きいほう。
 //! 相手は行き止まりの端どうしに限るので、これくらい広くても別の端と取り違えにくい。
@@ -860,9 +859,9 @@ Result<LoopFacePlan> PlanLoopFaces(const std::vector<GuideTableSelection>& selec
     if (given == 0) {
         return Out::Failure(MakeError(kNoInput, "選んだ線がありません。", "線を選んでから押してください。"));
     }
-    if (given > kMaximumEdges) {
+    if (given > detail::kLoopFaceMaximumWires) {
         return Out::Failure(MakeError(kTooMany, "選んだ線が多すぎて、外周を決められません。",
-            std::to_string(given) + " 本(上限 " + std::to_string(kMaximumEdges)
+            std::to_string(given) + " 本(上限 " + std::to_string(detail::kLoopFaceMaximumWires)
                 + " 本)。面ごとに分けて選んでください。"));
     }
     LoopFacePlan plan;

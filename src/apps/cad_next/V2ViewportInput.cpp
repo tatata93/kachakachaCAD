@@ -168,9 +168,11 @@ void V2Viewport::SetAxisConstraintByKey(bool constrained)
         return;
     }
     axisConstrainedByKey_ = constrained;
-    // Camera drags keep tool input unchanged. Shift controls orbit there;
-    // repicking every edge at its transition causes a visible first-drag stall.
-    if(!panning_&&!gadgetDrag_&&!cubeDrag_.active)HoverAt(cursorPosition_);
+    // Axis constraint only affects a preview with an existing drawing point.
+    // Shift before an orbit in selection mode needs no geometry query.
+    if (session_->PlacedPointCount() > 0 && !panning_ && !gadgetDrag_ && !cubeDrag_.active) {
+        HoverAt(cursorPosition_);
+    }
 }
 
 //! 吸着のあとに点を寄せる(Shift の拘束と、直角スナップ)。当て方は core が決める。

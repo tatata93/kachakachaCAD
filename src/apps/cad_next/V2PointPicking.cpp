@@ -23,6 +23,7 @@ kachakacha::v2::app::HoverResult ReferencePointAt(const V2Viewport& view,
     std::erase_if(visible.curves,[&](const auto& item){return !view.EntityShown(item.entityId);});
     std::erase_if(visible.points,[&](const auto& item){return !view.EntityShown(item.entityId);});
     modeling::SnapSettings settings;settings.suppressed=suppressed;
+    settings.includeScreenIntersections=false;
     const geometry::ScreenPoint pointer{position.x(),position.y()};
     app::HoverResult result;
     const auto target=suppressed?std::nullopt:view.ExplicitPointTarget();

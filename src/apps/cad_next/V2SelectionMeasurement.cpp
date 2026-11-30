@@ -1,6 +1,6 @@
 #include "V2SelectionMeasurement.h"
 
-#include "kachakacha/app/ProfileCurveBounds.h"
+#include "kachakacha/geometry/CurveControlBounds.h"
 #include "kachakacha/geometry/CurveSampling.h"
 #include "kachakacha/geometry/Measurement.h"
 
@@ -140,7 +140,7 @@ WireApproach ClosestWires(const SelectedMeasureItem& first, const SelectedMeasur
     const auto boundsOf = [](const SelectedMeasureItem& item) {
         std::vector<geometry::Bounds3> bounds;
         bounds.reserve(item.curves.size());
-        for (const auto* segment : item.curves) bounds.push_back(app::detail::ProfileCurveBounds(*segment));
+        for (const auto* segment : item.curves) bounds.push_back(geometry::detail::CurveControlBounds(*segment));
         return bounds;
     };
     const auto firstBounds = boundsOf(first);

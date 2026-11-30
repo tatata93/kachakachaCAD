@@ -12,6 +12,7 @@
 #include "V2EditDock.h"
 #include "V2EntityTree.h"
 #include "V2FaceActions.h"
+#include "V2LoopFacesTool.h"
 #include "V2ShellSplitTool.h"
 #include "V2SurfaceEditTool.h"
 #include "V2Viewport.h"
@@ -251,9 +252,18 @@ void V2MainWindow::ShowExplorerMenu(const QPoint& at)
     QTreeWidgetItem* under = entityTree_->itemAt(at);
     if (under != nullptr && (under->flags() & Qt::ItemIsSelectable)) {
         const bool addingPart = entityTree_->ContextModifiers().testFlag(Qt::ControlModifier);
+        const auto key=V2EntityTree::KeyOf(under);
+        const bool selectLoopGroup=!addingPart && loopFaces_ && loopFaces_->Active()
+            && key.startsWith("group:") && viewport_
+            && (!under->isSelected() || viewport_->Selection().entityIds.empty());
         if (!under->isSelected() && !addingPart) entityTree_->setCurrentItem(under);
         else if (under != entityTree_->currentItem())
             entityTree_->setCurrentItem(under, 0, QItemSelectionModel::NoUpdate);
+        if (selectLoopGroup) {
+            entityTree_->setProperty("explicitPickKey",key);
+            AdoptTreeSelection();
+            entityTree_->setProperty("explicitPickKey",{});
+        }
     }
     if (under == nullptr) entityTree_->clearSelection();
     QMenu menu(this);

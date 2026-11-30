@@ -1,5 +1,5 @@
 #include "kachakacha/app/ProfileNetwork.h"
-#include "kachakacha/app/ProfileCurveBounds.h"
+#include "kachakacha/geometry/CurveControlBounds.h"
 #include "kachakacha/app/ProfilePlaneIndex.h"
 #include "kachakacha/app/LoopGraph.h"
 #include "kachakacha/geometry/CurveIntersection.h"
@@ -61,10 +61,10 @@ std::vector<SnapCurve> SplitNetwork(const std::vector<SnapCurve>& curves,
     const double eps = tolerance.interactiveJoinMm;
     std::vector<std::vector<double>> cuts(curves.size(), {0.0, 1.0});
     std::vector<geometry::Bounds3> bounds;
-    for (const auto& curve : curves) bounds.push_back(ProfileCurveBounds(curve.segment));
+    for (const auto& curve : curves) bounds.push_back(geometry::detail::CurveControlBounds(curve.segment));
     for (std::size_t a = 0; a < curves.size(); ++a) {
         for (std::size_t b = a + 1; b < curves.size(); ++b) {
-            if (!ProfileBoundsTouch(bounds[a], bounds[b], eps)) continue;
+            if (!geometry::detail::BoundsMayTouch(bounds[a], bounds[b], eps)) continue;
             EndpointCuts(curves[a].segment, curves[b].segment, cuts[a], eps);
             EndpointCuts(curves[b].segment, curves[a].segment, cuts[b], eps);
             for (const auto& hit : geometry::IntersectCurves(

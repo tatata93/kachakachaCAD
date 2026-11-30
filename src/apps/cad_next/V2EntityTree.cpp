@@ -17,6 +17,8 @@
 #include <QTimer>
 #include <QSignalBlocker>
 #include <QItemSelectionModel>
+#include <QKeyEvent>
+#include <QKeySequence>
 #include <QMouseEvent>
 #include <QStyleOptionViewItem>
 #include <QStyle>
@@ -182,6 +184,17 @@ void V2EntityTree::mouseDoubleClickEvent(QMouseEvent* event){
         mousePressEvent(event);return;
     }
     QTreeWidget::mouseDoubleClickEvent(event);
+}
+
+void V2EntityTree::keyPressEvent(QKeyEvent* event)
+{
+    if (!event->matches(QKeySequence::SelectAll)) {
+        QTreeWidget::keyPressEvent(event);
+        return;
+    }
+    setProperty("explicitBulkSelection",true);
+    QTreeWidget::keyPressEvent(event);
+    setProperty("explicitBulkSelection",{});
 }
 
 bool V2EntityTree::viewportEvent(QEvent* event)

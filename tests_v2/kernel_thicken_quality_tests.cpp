@@ -80,6 +80,28 @@ modeling::KernelShapeHandle Revolved(const std::vector<geometry::Vector3>& point
     Require(made.HasValue(),"revolved surface built");return made.Value().handle;
 }
 }
+KACHA_V2_TEST(thicken_quality, focal_inside_a_trim_corner_stops_the_normal_sweep)
+{
+    // x=.03u, z=u². Curvature for +Z exceeds 1/.01 near u=.03,
+    // and falls below it before the regular first sample at u=1/6.
+    NCollection_Array2<gp_Pnt> poles(1,3,1,2);
+    for(int j=1;j<=2;++j) {
+        poles(1,j)={0.,double(j-1),0.};
+        poles(2,j)={.015,double(j-1),0.};
+        poles(3,j)={.03,double(j-1),1.};
+    }
+    const occ::handle<Geom_Surface> surface=new Geom_BezierSurface(poles);
+    const auto face=BRepBuilderAPI_MakeFace(surface,1e-7).Face();
+    const auto source=kernel::StoreShape(face);
+    const auto old=kernel::CaptureOutputShape(source);
+    const auto solid=kernel::ThickenSurface(source,.01,fabrication::ThicknessPlacement::Outside,{});
+    if(solid.HasValue())kernel::ReleaseShape(solid.Value().handle);
+    const auto after=kernel::CaptureOutputShape(source);
+    kernel::ReleaseShape(source);
+    Require(!solid.HasValue()&&solid.FirstSummaryJa()=="この厚みでは選んだ側で曲面が折り返します。",
+        "stop a real focal reversal that lies between the trim corner and first regular sample");
+    Require(old.HasValue()&&after.HasValue()&&old.Value()==after.Value(),"refusal retains the exact source");
+}
 KACHA_V2_TEST(thicken_quality, dense_offset_integrates_native_spans_and_preserves_signed_volume_and_centroid)
 {
     const double pi=std::acos(-1.0),radius=12,height=30,thickness=.5;
@@ -493,6 +515,12 @@ KACHA_V2_TEST(thicken_quality, corrected_normal_does_not_bridge_a_folded_paramet
     const auto before=kernel::CaptureOutputShape(source);
     const auto wall=kernel::detail::CorrectedThicken(source,.5,fabrication::ThicknessPlacement::Inside,{});
     const bool refused=!wall.HasValue();if(wall.HasValue())kernel::ReleaseShape(wall.Value().handle);
+    for(bool correctOpposite:{false,true}) {
+        const auto asked=kernel::ThickenSurface(source,.01,fabrication::ThicknessPlacement::Inside,{},correctOpposite);
+        if(asked.HasValue())kernel::ReleaseShape(asked.Value().handle);
+        Require(!asked.HasValue()&&asked.FirstSummaryJa()=="元の面が折り返しているため、厚みを確定できません。",
+            "both routes check the folded source before trying an offset or adjusting the opposite skin");
+    }
     Require(kernel::CaptureOutputShape(source).Value()==before.Value(),"refused folded source remains unchanged");
     kernel::ReleaseShape(source);
     Require(refused&&kernel::CachedShapeCount()==baseline,"opposite normal limits cannot create a wall or leak a handle");

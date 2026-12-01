@@ -42,6 +42,8 @@ modeling::GuideTable V2LoopFacesTool::NetworkTable(std::size_t face) const
     auto table=networkTables_[face];
     if (MethodOf(face)==app::LoopFaceMethod::BoundaryFill)
         table.method=modeling::GuideSurfaceMethod::BoundaryFill;
+    if (OffersRefill(face) && !PreservesSource(face))
+        std::erase_if(table.rows, [](const auto& row) { return row.role == modeling::ChainRole::SourceSurface; });
     return table;
 }
 

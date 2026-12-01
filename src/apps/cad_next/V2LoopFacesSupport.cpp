@@ -12,8 +12,21 @@ using namespace kachakacha::v2;
 
 bool V2LoopFacesTool::PreservesSource(std::size_t face) const
 {
-    return face<networkTables_.size()&&std::any_of(networkTables_[face].rows.begin(),networkTables_[face].rows.end(),
+    if (face >= networkTables_.size()) return false;
+    if (face < methodOverride_.size() && methodOverride_[face] && OffersRefill(face)) return false;
+    return std::any_of(networkTables_[face].rows.begin(),networkTables_[face].rows.end(),
         [](const auto& row){return row.role==modeling::ChainRole::SourceSurface;});
+}
+
+bool V2LoopFacesTool::OffersRefill(std::size_t face) const
+{
+    if (face >= networkTables_.size()) return false;
+    const auto& rows = networkTables_[face].rows;
+    using modeling::ChainRole;
+    return std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.role == ChainRole::SourceSurface; })
+        && std::all_of(rows.begin(), rows.end(), [](const auto& row) {
+            return row.role == ChainRole::SourceSurface || row.role == ChainRole::BoundarySide;
+        });
 }
 
 void V2LoopFacesTool::AttachSourceSupports(modeling::GuideTable& table,bool opening)

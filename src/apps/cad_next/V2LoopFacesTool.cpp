@@ -107,6 +107,11 @@ V2LoopFacesTool::V2LoopFacesTool(V2MainWindow& window) : window_(window)
         if (!plan_.has_value() || face < 0 || static_cast<std::size_t>(face) >= plan_->faces.size()) {
             return;
         }
+        if (OffersRefill(face) && (methodIndex == 0 || methodIndex == 1)) {
+            methodOverride_[face] = methodIndex == 0 ? std::nullopt : std::optional{LoopFaceMethod::BoundaryFill};
+            ShowPreview();
+            return;
+        }
         const auto choices = MethodChoices(static_cast<std::size_t>(face));
         if (methodIndex >= 0 && static_cast<std::size_t>(methodIndex) < choices.size()) {
             methodOverride_[static_cast<std::size_t>(face)] = choices[static_cast<std::size_t>(methodIndex)];
@@ -576,13 +581,16 @@ void V2LoopFacesTool::ShowDock()
         const LoopFace& face = plan_->faces[at];
         V2LoopFaceRow row;
         row.number = static_cast<int>(at + 1);
-        const auto choices = MethodChoices(at);
         const LoopFaceMethod current = MethodOf(at);
-        for (std::size_t index = 0; index < choices.size(); ++index) {
-            row.methodChoicesJa.push_back(PreservesSource(at)?QStringLiteral("元の面から切り出す")
-                :Text(kachakacha::v2::app::LoopFaceMethodLabelJa(choices[index])));
-            if (choices[index] == current) {
-                row.methodIndex = static_cast<int>(index);
+        if (OffersRefill(at)) {
+            row.methodChoicesJa = {QStringLiteral("元の面から切り出す"), QStringLiteral("境界から新たに張る（近似）")};
+            row.methodIndex = PreservesSource(at) ? 0 : 1;
+        } else {
+            const auto choices = MethodChoices(at);
+            for (std::size_t index = 0; index < choices.size(); ++index) {
+                row.methodChoicesJa.push_back(PreservesSource(at) ? QStringLiteral("元の面から切り出す")
+                    : Text(kachakacha::v2::app::LoopFaceMethodLabelJa(choices[index])));
+                if (choices[index] == current) row.methodIndex = static_cast<int>(index);
             }
         }
         // 辺の数は「側」(角で区切った辺の束)。裾の直線 2 本は 1 辺と数える。線の本数が違えば括弧で言う。
@@ -594,8 +602,10 @@ void V2LoopFacesTool::ShowDock()
             : QStringLiteral("平面から %1 mm").arg(face.planeDeviationMm, 0, 'f', 3);
         if (at < previewFaceStatus_.size()) row.statusJa = previewFaceStatus_[at];
         else row.statusJa = QStringLiteral("輪郭検出（面未計算）");
-        if (!PreservesSource(at)&&(current==LoopFaceMethod::FourEdge||(current==LoopFaceMethod::BoundaryFill
-            &&(face.selections.size()>=4||(!networkTables_.empty()&&networkTables_[at].rows.size()>=4)))))
+        row.styleEnabled = !PreservesSource(at);
+        if (OffersRefill(at) || (row.styleEnabled && (current == LoopFaceMethod::FourEdge
+            || (current == LoopFaceMethod::BoundaryFill
+                && (face.selections.size() >= 4 || (!networkTables_.empty() && networkTables_[at].rows.size() >= 4))))))
             row.styleIndex=static_cast<int>(styles_[at]);
         row.make = make_[at];
         const bool allowed = !PreservesSource(at)&&(current == LoopFaceMethod::FourEdge || current == LoopFaceMethod::BoundaryFill);

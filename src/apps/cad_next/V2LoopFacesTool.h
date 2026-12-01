@@ -76,6 +76,7 @@ private:
     [[nodiscard]] bool TryNetworkPlan();
     void AttachSourceSupports(kachakacha::v2::modeling::GuideTable& table,bool opening);
     [[nodiscard]] bool PreservesSource(std::size_t face) const;
+    [[nodiscard]] bool OffersRefill(std::size_t face) const;
     void ShowPreview();
     void ScheduleSurfacePreview();
     void BuildSurfacePreview();

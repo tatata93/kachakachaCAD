@@ -237,11 +237,12 @@ V2LoopFacesDock::FaceRowWidgets V2LoopFacesDock::MakeFaceRow(const V2LoopFaceRow
         widgets.style->addItem(QStringLiteral("丸み優先"));
         widgets.style->addItem(QStringLiteral("滑らかなドーム（近似）"));
         widgets.style->setCurrentIndex(face.styleIndex);
+        widgets.style->setEnabled(face.styleEnabled);
         widgets.style->setToolTip(QStringLiteral("同じ境界を保って比較します。滑らかなドームは断面の丸みを広げる近似です。内部ガイド・支持面G1/G2は標準などを選んでください。不要な区画は「作る」を外します。"));
         styleLine->addWidget(widgets.style,1);
         widgets.column->addWidget(styleGroup);
         widgets.applyStyle=new QPushButton(QStringLiteral("この張り方を作る曲面すべてに適用"),widgets.row);
-        widgets.applyStyle->setEnabled(face.make);
+        widgets.applyStyle->setEnabled(face.make && face.styleEnabled);
         widgets.applyStyle->setToolTip(QStringLiteral("張り方は区画ごとの設定です。「作る」が有効な四辺面・境界面に適用します。平面・ロフトや「作る」を外した区画は変更しません。"));
         widgets.column->addWidget(widgets.applyStyle);
         widgets.applyStyle->setVisible(detailsToggle_->isChecked());
@@ -383,7 +384,8 @@ void V2LoopFacesDock::RefreshFaceRows(const std::vector<V2LoopFaceRow>& faces)
             : QStringLiteral("辺 %1").arg(face.edgeCount));
         if (row.style) {
             row.style->setCurrentIndex(face.styleIndex);
-            row.applyStyle->setEnabled(face.make);
+            row.style->setEnabled(face.styleEnabled);
+            row.applyStyle->setEnabled(face.make && face.styleEnabled);
         }
         for (std::size_t edge = 0; edge < face.edges.size(); ++edge)
             UpdateEdgeButton(*row.edgeButtons[edge].second, face.edges[edge]);

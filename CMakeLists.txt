@@ -785,6 +785,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctSurfaceRegion.cpp
     src/next_occt/kachakacha/kernel/OcctCurvedEmboss.cpp
     src/next_occt/kachakacha/kernel/OcctExtrudeToFace.cpp
+    src/next_occt/kachakacha/kernel/OcctContactStop.cpp
     src/next_occt/kachakacha/kernel/OcctPlanarExtrudeClosure.cpp
     src/next_occt/kachakacha/kernel/OcctFaceAdjacency.cpp
     src/next_occt/kachakacha/kernel/OcctFaceQuery.cpp
@@ -1215,6 +1216,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2SurfaceExtrude.cpp
         src/apps/cad_next/V2SurfaceExtrudeSource.cpp
         src/apps/cad_next/V2ExtrudeReferences.cpp
+        src/apps/cad_next/V2ContactStopInput.cpp
+        src/apps/cad_next/V2ContactStopExtrude.cpp
         src/apps/cad_next/V2ArrayCommands.cpp
         src/apps/cad_next/V2ArrayDock.cpp
         src/apps/cad_next/V2ArrayDock.h

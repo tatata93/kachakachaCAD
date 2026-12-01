@@ -1,6 +1,7 @@
 #include "V2NumericSpinBox.h"
 #include "V2MainWindow.h"
 #include "V2ExtrudeDock.h"
+#include "V2ContactStopInput.h"
 #include "V2PanelFrame.h"
 
 #include "kachakacha/app/ExtrudeOptions.h"
@@ -130,6 +131,7 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
     }
     form_->addRow(QStringLiteral("範囲"), extent_);
     form_->addRow(QStringLiteral("距離"), distance_);
+    BuildContactStopRow();
     secondDistance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ExtrudeLength);
     secondDistance_->setObjectName(QStringLiteral("extrudeSecondDistance"));
     secondDistance_->setRange(0.0, 100000.0);
@@ -1015,6 +1017,15 @@ void V2ExtrudeDock::SetReversed(bool reversed)
 {
     reversed_ = reversed;
     reverse_->setChecked(reversed);
+}
+
+void V2ExtrudeDock::BuildContactStopRow()
+{
+    if (auto* window = dynamic_cast<V2MainWindow*>(parentWidget())) {
+        contactStop_ = new V2ContactStopInput(*window, body_, "extrudeContactStop");
+        contactStop_->changed = [this] { if (!loading_ && optionHandler_) optionHandler_(); };
+        form_->addRow(contactStop_);
+    }
 }
 
 void V2ExtrudeDock::BuildStopRows()

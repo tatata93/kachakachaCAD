@@ -138,6 +138,7 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> V2MainW
 bool V2MainWindow::HandleTargetExtrude(bool confirm)
 {
     using namespace kachakacha::v2;
+    if (HandleContactStopExtrude(confirm)) return true;
     if (!extrudeSnapshot_.has_value() || !viewport_->ExtrudeHandleShown()
         || (extrudeDock_->ExtentMode() != modeling::ExtrudeExtentMode::ToTarget && !extrudeDock_->EndCap().Planar())) return false;
     const auto plan = extrudeSnapshot_->plan;
@@ -178,7 +179,6 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
     auto built = SurfaceExtrudePreview(choice, {}, choice.distanceMm, choice.secondDistanceMm);
     if (!built.HasValue()) { refuse(QString::fromStdString(built.FirstSummaryJa())); return true; }
     const auto retainedPreview = extrudeSnapshot_->nativePreview;
-    // Boolean output is separately owned; the unmodified preview remains cached.
     auto temporary = std::shared_ptr<std::vector<modeling::KernelShapeHandle>>(
         new std::vector<modeling::KernelShapeHandle>, [this](auto* handles) {
             for (const auto& handle : *handles) {

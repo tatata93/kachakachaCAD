@@ -85,7 +85,7 @@ enum class UiTheme {
 
 class V2MainWindow final : public QMainWindow {
     friend class V2DocumentOpen; friend class V2EvaluationCache;
-    friend class V2EndCapInput;
+    friend class V2EndCapInput; friend class V2ContactStopInput;
     friend class V2SurfaceEditTool;       // 面の編集の道具(状態と手順は向こうが持つ)
     friend class V2SurfaceAnalysisTool;   // 面の解析の道具(同じ)
     friend class V2SolidTool;             // 立体を作る(回転体・ロフト立体・スイープ。同じ)
@@ -1273,9 +1273,8 @@ public:
         const kachakacha::v2::fabrication::BandValueRemap& carried);
     //! いま決まっている、展開の基準にする辺。試験から見る。
     [[nodiscard]] int UnfoldBaseRailNow() const;
-    //! いまの製作モデルの部材の数。
     [[nodiscard]] std::size_t FabricationPanelCount() const;
-    using PartNumberSelection = V2PartNumberSelection;   // 形と説明は V2MainWindowTypes.h
+    using PartNumberSelection = V2PartNumberSelection;
     [[nodiscard]] PartNumberSelection ReadPartNumbers() const;
     [[nodiscard]] std::vector<std::size_t> SelectedPartNumbers() const;
     bool HandleSurfaceExtrude(bool confirm);
@@ -1283,6 +1282,8 @@ public:
     kachakacha::v2::base::EntityId CommitSurfaceExtrudeFace();
     kachakacha::v2::base::EntityId AddFrozenToolFace(std::string brep, const char* name);
     void BeginExtrudeStopPick();
+    bool HandleContactStopExtrude(bool confirm, kachakacha::v2::modeling::KernelShapeHandle source = {});
+    bool CommitContactStopExtrude(const kachakacha::v2::kernel::ExtrudeBuildResult& built, bool makeSolid, bool makeWires);
     kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> SurfaceExtrudePreview(const kachakacha::v2::app::ExtrudeChoice& choice,
         kachakacha::v2::modeling::KernelShapeHandle source, double start, double end);
     bool HandleTargetExtrude(bool confirm);
@@ -1495,6 +1496,5 @@ private:
     QComboBox* groupCombo_ = nullptr;
     std::vector<std::optional<kachakacha::v2::base::GroupId>> groupComboIds_;
     bool refreshingGroupCombo_ = false;
-    //! 台帳のIDから作った QAction。並びは台帳と同じ。
     std::vector<std::pair<std::string_view, QAction*>> commandActions_;
 };

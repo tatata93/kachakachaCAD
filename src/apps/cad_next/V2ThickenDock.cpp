@@ -1,5 +1,7 @@
 #include "V2NumericSpinBox.h"
 #include "V2ThickenDock.h"
+#include "V2ContactStopInput.h"
+#include "V2MainWindow.h"
 #include "V2PanelFrame.h"
 
 #include <QComboBox>
@@ -85,6 +87,10 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     target_->setObjectName(QStringLiteral("thickenTarget"));
     form->addRow(targetLabel_, target_);
     layout->addLayout(form);
+    if (auto* window = dynamic_cast<V2MainWindow*>(parentWidget())) {
+        contactStop_ = new V2ContactStopInput(*window, body, "thickenContactStop");
+        layout->addWidget(contactStop_);
+    }
     stopRole_ = new V2RoleInput(body, QStringLiteral("② 終端の面"));
     stopRole_->list->hide(); stopRole_->remove->hide();
     layout->addWidget(stopRole_);
@@ -112,7 +118,6 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
         targetHandler_(targets_[static_cast<std::size_t>(index)].entityId);
     });
 
-    // 4. 状態。
     layout->addWidget(MakePanelSectionTitle(body, QStringLiteral("生成対象")));
     output_ = new V2SolidOutputSelector(body, "thickenOutput");
     layout->addWidget(output_);
@@ -248,6 +253,7 @@ bool V2ThickenDock::ClickCorrection(bool corrected)
 void V2ThickenDock::ShowInput(const kachakacha::v2::app::ThickenInputState& state,
     const QString& surfaceNameJa, const std::vector<QString>& statusLinesJa, bool canConfirm)
 {
+    if (contactStop_) contactStop_->SetAvailable(!state.toPlane);
     loading_ = true;
     surfaceValue_->setText(state.surfaces.empty() ? QStringLiteral("(選んでいません)")
                                                    : surfaceNameJa);

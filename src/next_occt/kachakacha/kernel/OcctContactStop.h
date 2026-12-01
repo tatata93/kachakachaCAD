@@ -1,0 +1,24 @@
+#pragma once
+
+#include "kachakacha/kernel/OcctThicken.h"
+#include "kachakacha/kernel/OcctExtrude.h"
+
+namespace kachakacha::v2::kernel {
+
+struct ContactStopTarget {
+    modeling::KernelShapeHandle shape;
+    std::optional<std::size_t> face;
+};
+
+//! Clip each sweep line at its first contact with the trimmed target geometry.
+//! The result owns new handles. Input handles remain owned by the caller.
+[[nodiscard]] base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(
+    const ExtrudeBuildResult& nominal, const geometry::Vector3& direction, double travelMm,
+    const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance);
+
+[[nodiscard]] base::Result<ThickenedSolid> ThickenUntilContact(
+    modeling::KernelShapeHandle source, double thicknessMm, fabrication::ThicknessPlacement placement,
+    const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
+    bool correctOpposite);
+
+} // namespace kachakacha::v2::kernel

@@ -4,6 +4,7 @@
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/modeling/ShapeMesh.h"
 #include "kachakacha/geometry/CurveSegment.h"
+#include <cstdint>
 #include <vector>
 #include <map>
 #include <optional>
@@ -45,5 +46,6 @@ struct V2ThickenPreviewState {
     bool mirroring = false;
     bool refreshing = false;
     bool refreshPending = false;
+    std::uint64_t previewRevision = 0;
 };
 

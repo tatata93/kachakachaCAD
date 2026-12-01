@@ -32,10 +32,12 @@ class QPushButton;
 class QDoubleSpinBox;
 class QComboBox;
 class QVBoxLayout;
+class V2ContactStopInput;
 
 class V2ThickenDock final : public QDockWidget {
 public:
     explicit V2ThickenDock(QWidget* parent);
+    V2ContactStopInput* ContactStop() const { return contactStop_; }
     std::function<void()> armSurface, armStop;
     std::function<void(int)> removeSurface;
     std::function<void(double)> changeOffset;
@@ -99,6 +101,7 @@ private:
 
     V2RoleInput* surfaceRole_ = nullptr;
     V2RoleInput* stopRole_ = nullptr;
+    V2ContactStopInput* contactStop_ = nullptr;
     QDoubleSpinBox* offset_ = nullptr;
     QLabel* surfaceValue_ = nullptr;
     QPushButton* reselect_ = nullptr;

@@ -10,6 +10,7 @@
 
 #include "V2MainWindow.h"
 #include "V2ThickenPreviewState.h"
+#include "V2ContactStopInput.h"
 #include "V2GeometryJob.h"
 #include "V2Calculation.h"
 #include "V2SolidOutputPreview.h"
@@ -106,6 +107,17 @@ void AddThickenMeasurements(kachakacha::v2::app::ThickenPreviewOutcome& outcome,
     outcome.normalThicknessMaxMm=std::max(outcome.normalThicknessMaxMm,built.normalThicknessMaxMm);
     outcome.maxOffsetDeviationMm=std::max(outcome.maxOffsetDeviationMm,built.maxOffsetDeviationMm);
     outcome.rmsOffsetDeviationMm=std::max(outcome.rmsOffsetDeviationMm,built.rmsOffsetDeviationMm);
+}
+
+auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
+    const kachakacha::v2::app::ThickenInputState& input, KernelShapeHandle source,
+    ThicknessPlacement placement, const kachakacha::v2::geometry::GeometryTolerance& tolerance)
+{
+    using namespace kachakacha::v2;
+    const auto targets = contact.Resolve(input.surfaces);
+    if (!targets.HasValue()) return base::Result<kernel::ThickenedSolid>::Failure(targets.Diagnostics());
+    return V2Calculation::Call(&window, "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
+        source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
 }
 }
 
@@ -262,9 +274,7 @@ void V2MainWindow::RefreshThickenPreview()
     thicken_->builtThickness.clear();
     thicken_->builtMesh = {};
     viewport_->HideToolPreview();
-    if (!kachakacha::v2::app::ThickenReadyToBuild(thicken_->input)) {
-        return;
-    }
+    if (!kachakacha::v2::app::ThickenReadyToBuild(thicken_->input)) return;
     thicken_->outcome.evaluated = true;
     const auto tolerance = session_->GetDocument().Snapshot().settings.tolerance;
     const auto revision = session_->GetDocument().Revision();
@@ -297,11 +307,15 @@ void V2MainWindow::RefreshThickenPreview()
         }
         kachakacha::v2::modeling::ShapeMesh preparedMesh;
         std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>> preparedWires;
-        const auto built = input.toPlane ? V2Calculation::Call(this,"終端の面まで計算しています…",
+        auto* contact = thickenDock_->ContactStop();
+        const bool stopped = !input.toPlane && contact && contact->Active();
+        const auto placement = EffectivePlacement(input.placement, reversed);
+        const auto built = stopped ? BuildStoppedThickness(*this, *contact, input, source.handle, placement, tolerance)
+            : input.toPlane ? V2Calculation::Call(this,"終端の面まで計算しています…",
             [](const auto&... args){return kachakacha::v2::kernel::ThickenSurfaceToFace(args...);},
             source.handle,stop.handle,frame,input.targetOffsetMm,tolerance)
-            : V2GeometryJob::Thicken(this,source.handle,input.thicknessMm,
-                EffectivePlacement(input.placement,reversed),frame,tolerance,true,input.correctOpposite,&preparedMesh,false,&preparedWires);
+            : V2GeometryJob::Thicken(this,source.handle,input.thicknessMm,placement,frame,tolerance,
+                true,input.correctOpposite,&preparedMesh,false,&preparedWires);
         if(thicken_->refreshPending||!thicken_->shelfShown||input.surfaces!=thicken_->input.surfaces
             ||input.thicknessMm!=thicken_->input.thicknessMm||input.placement!=thicken_->input.placement
             ||input.correctOpposite!=thicken_->input.correctOpposite
@@ -332,7 +346,7 @@ void V2MainWindow::RefreshThickenPreview()
         thicken_->built.push_back(built.Value().handle);
         thicken_->builtEdges.push_back(built.Value().edges);
         thicken_->builtThickness.push_back(built.Value().thicknessMm);
-        if(!input.toPlane)thicken_->builtWires.emplace(built.Value().handle.value,std::move(preparedWires));
+        if(!input.toPlane && !stopped)thicken_->builtWires.emplace(built.Value().handle.value,std::move(preparedWires));
         auto mesh = preparedMesh.Empty()?kachakacha::v2::kernel::BuildShapeMesh(built.Value().handle)
             :kachakacha::v2::base::Result<kachakacha::v2::modeling::ShapeMesh>::Success(std::move(preparedMesh));
         if (mesh.HasValue()) {
@@ -344,6 +358,7 @@ void V2MainWindow::RefreshThickenPreview()
     }
     thicken_->outcome.available = true;
     thicken_->outcome.count = thicken_->built.size();
+    thicken_->previewRevision = revision;
     if (!lines.empty()) {
         thicken_->builtMesh.edges = std::move(lines);
         ShowSolidOutputPreview(*viewport_, thicken_->builtMesh, thickenDock_->OutputMode());
@@ -494,6 +509,7 @@ void V2MainWindow::EndThicken(bool keepTool)
     thicken_->shelfShown = keepTool;
     viewport_->CancelReferencePick();
     if (!keepTool) {
+        if (thickenDock_ && thickenDock_->ContactStop()) thickenDock_->ContactStop()->Reset();
         thicken_->fromExtrude = false;
         thicken_->reverseNormal = false;
         thicken_->linearSelection = {};
@@ -553,7 +569,13 @@ void V2MainWindow::ConfirmThicken()
         return;
     }
     const bool toPlane = thicken_->input.toPlane;
-    const char* label = toPlane ? "面を平面まで" : "面に厚み";
+    auto* contact = thickenDock_->ContactStop();
+    const bool stopped = !toPlane && contact && contact->Active();
+    if (stopped && thicken_->previewRevision != session_->GetDocument().Revision()) {
+        RefreshThickenAll();
+        return;
+    }
+    const char* label = stopped ? "厚み（接触停止）" : (toPlane ? "面を平面まで" : "面に厚み");
     const auto outcome = thicken_->outcome;
     const auto surfaces = thicken_->input.surfaces;
     const auto built = thicken_->built;
@@ -561,7 +583,7 @@ void V2MainWindow::ConfirmThicken()
     const auto thickness = thicken_->builtThickness;
     const auto outputMode = thickenDock_->OutputMode();
     const auto* choice=findChild<QCheckBox*>(QStringLiteral("thickenIndependent"));
-    const bool independent=choice&&choice->isChecked();
+    const bool independent=stopped || (choice&&choice->isChecked());
     const bool makeSolid=kachakacha::v2::app::IncludesSolid(outputMode);
     std::vector<std::string> stagedParts;
     auto cleanup=qScopeGuard([&]{
@@ -582,19 +604,10 @@ void V2MainWindow::ConfirmThicken()
             for(const auto& wire:wires.Value())if(!boundaries.Add(AddPlainWire(wire,"厚みの境界")))return;
         }
         if(makeSolid&&independent) {
-            using namespace kachakacha::v2;
-            const auto brep=kernel::CaptureOutputShape(built[index]);
-            if(!brep.HasValue()){ReportDiagnostics(brep.Diagnostics());return;}
-            domain::Feature feature;feature.id=ids_->NextTyped<base::IdKind::Feature>();feature.type=domain::FeatureType::FreezeDerived;
-            domain::FreezeDerivedDefinition frozen;frozen.frozenBrep=brep.Value();feature.definition=std::move(frozen);feature.displayName=std::string(label)+"（独立）";
-            domain::Entity entity;entity.id=ids_->NextTyped<base::IdKind::Entity>();entity.createdBy=feature.id;
-            entity.kind=domain::EntityKind::Part;entity.editPolicy=domain::EditPolicy::Frozen;
-            entity.displayName=app::UniqueDisplayName(session_->GetDocument().Snapshot(),entity.kind,feature.displayName);
-            feature.outputs.push_back({"part",entity.id,entity.kind});
-            const auto added=session_->GetDocument().Run(document::AddFeatureCommand(feature,{entity},label));
-            if(!added.committed){ReportDiagnostics(added.diagnostics);return;}
-            part=entity.id;
-            const auto key=entity.id.ToString();
+            const auto fixedName = stopped ? std::string(label) : std::string(label)+"（独立）";
+            part = contact->AddFixedPart(built[index], fixedName.c_str());
+            if (part.IsNil()) return;
+            const auto key=part.ToString();
             partShapes_[key]=built[index];
             partEdges_[key]=edges[index];
         } else if(makeSolid) {

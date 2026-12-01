@@ -227,7 +227,7 @@ bool CaseOwnerDome(V2MainWindow& window) { return CaseDome(window,false); }
 bool CaseOwnerDomeBoth(V2MainWindow& window) { return CaseDome(window,true); }
 
 QJsonObject InspectDomeSections(V2MainWindow& window, const QJsonArray& ids,
-    const QJsonArray& sections, const QJsonArray& offsets)
+    const QJsonArray& sections, const QJsonArray& offsets, const QJsonArray& wires)
 {
     QJsonObject out;
 #ifdef KACHACAD_V2_WITH_OCCT
@@ -261,8 +261,7 @@ QJsonObject InspectDomeSections(V2MainWindow& window, const QJsonArray& ids,
         residuals.append(built.Value().maximumDeviationMm);
     }
     QJsonArray samples;
-    for(const auto& section:sections)for(const auto& offset:offsets) {
-        const double y=section.toDouble(),x=offset.toDouble();
+    const auto probe = [&](double x, double y) -> QJsonArray {
         const occ::handle<Geom_Curve> ray=new Geom_Line(gp_Lin(gp_Pnt(x,y,0),gp_Dir(0,0,1)));
         QJsonArray hits;
         for(const auto& surface:surfaces) {
@@ -282,11 +281,31 @@ QJsonObject InspectDomeSections(V2MainWindow& window, const QJsonArray& ids,
             }
             hits.append(values);
         }
+        return hits;
+    };
+    for(const auto& section:sections)for(const auto& offset:offsets) {
+        const double y=section.toDouble(),x=offset.toDouble();
+        const auto hits=probe(x,y);
+        if(hits.isEmpty())return {};
         samples.append(QJsonObject{{"x",x},{"y",y},{"hits",hits}});
     }
-    out={{"boundaryDeviationMm",residuals},{"sections",samples}};
+    QJsonArray openingSamples;
+    for(const auto& key:wires) {
+        const auto id=base::EntityId::Parse(key.toString().toStdString());
+        if(!id)return {};
+        for(const auto& curve:session.Scene().curves)if(curve.entityId==*id) {
+            for(int i=0;i<=12;++i) {
+                const auto point=curve.segment.Evaluate(i/12.);
+                const auto hits=probe(point.x,point.y);
+                if(hits.isEmpty())return {};
+                openingSamples.append(QJsonObject{{"wire",key},{"x",point.x},{"y",point.y},
+                    {"originalZ",point.z},{"hits",hits}});
+            }
+        }
+    }
+    out={{"boundaryDeviationMm",residuals},{"sections",samples},{"wireSamples",openingSamples}};
 #else
-    (void)window;(void)ids;(void)sections;(void)offsets;
+    (void)window;(void)ids;(void)sections;(void)offsets;(void)wires;
 #endif
     return out;
 }

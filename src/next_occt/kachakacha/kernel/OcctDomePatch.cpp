@@ -1,5 +1,6 @@
 #include "kachakacha/kernel/OcctDomePatch.h"
 #ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/geometry/GeometryTolerance.h"
 #include <gp_XYZ.hxx>
 #include <algorithm>
 #include <array>
@@ -79,7 +80,13 @@ std::vector<double> Blend(const Coefficients& coefficients, double firstEnergy, 
     return out;
 }
 
-std::optional<gp_XYZ> SkirtPlaneNormal(const Geom_BSplineSurface& base)
+struct SkirtFrame {
+    gp_XYZ normal;
+    gp_XYZ across;
+    int centerSide;
+};
+
+std::optional<SkirtFrame> FindSkirtFrame(const Geom_BSplineSurface& base)
 {
     const int nu = base.NbUPoles(), nv = base.NbVPoles();
     const std::array<std::vector<gp_XYZ>, 4> sides = [&] {
@@ -94,7 +101,7 @@ std::optional<gp_XYZ> SkirtPlaneNormal(const Geom_BSplineSurface& base)
         }
         return edges;
     }();
-    constexpr double planeTolerance = 1e-6;
+    const double planeTolerance = geometry::GeometryTolerance::Default().modelLinearMm;
     const auto inPlane = [&](const auto& edge, const gp_XYZ& point, const gp_XYZ& normal) {
         return std::all_of(edge.begin(), edge.end(), [&](const gp_XYZ& pole) {
             return std::abs((pole - point).Dot(normal)) <= planeTolerance;
@@ -102,7 +109,7 @@ std::optional<gp_XYZ> SkirtPlaneNormal(const Geom_BSplineSurface& base)
     };
     // A curved skirt and the center profile meet at the tip. The other two
     // edges form one transverse profile, even if built from different curves.
-    std::optional<gp_XYZ> best;
+    std::optional<SkirtFrame> best;
     double bestRatio = 0;
     bool ambiguous = false;
     for (int i = 0; i < 4; ++i) {
@@ -117,7 +124,8 @@ std::optional<gp_XYZ> SkirtPlaneNormal(const Geom_BSplineSurface& base)
         normal.Normalize();
         if (!inPlane(skirt, skirt.front(), normal)) continue;
         for (int direction : {-1, 1}) {
-            const auto& center = sides[(i + direction + 4) % 4];
+            const int centerSide = (i + direction + 4) % 4;
+            const auto& center = sides[centerSide];
             const auto& topA = sides[(i - direction + 4) % 4];
             const auto& topB = sides[(i + 2) % 4];
             const auto& tip = direction > 0 ? skirt.back() : skirt.front();
@@ -137,16 +145,55 @@ std::optional<gp_XYZ> SkirtPlaneNormal(const Geom_BSplineSurface& base)
             // plane identifies the skirt independently of edge order.
             const double ratio = width / std::abs(height);
             if (ratio > bestRatio + planeTolerance) {
-                best = normal;
+                best = SkirtFrame{normal, across, centerSide};
                 bestRatio = ratio;
                 ambiguous = false;
             } else if (best && std::abs(ratio - bestRatio) <= planeTolerance
-                && std::abs(best->Dot(normal)) < 1 - planeTolerance) {
+                && std::abs(best->normal.Dot(normal)) < 1 - planeTolerance) {
                 ambiguous = true;
             }
         }
     }
     return ambiguous ? std::nullopt : best;
+}
+
+void AlignCrownTangent(Geom_BSplineSurface& surface, const SkirtFrame& frame)
+{
+    const int nu = surface.NbUPoles(), nv = surface.NbVPoles();
+    const int count = frame.centerSide % 2 == 0 ? nu : nv;
+    const int acrossCount = frame.centerSide % 2 == 0 ? nv : nu;
+    const auto index = [&](int along, int inward) -> std::array<int, 2> {
+        switch (frame.centerSide) {
+        case 0: return {along, 1 + inward};
+        case 1: return {nu - inward, along};
+        case 2: return {along, nv - inward};
+        default: return {1 + inward, along};
+        }
+    };
+    const auto pole = [&](int along, int inward) {
+        const auto [u, v] = index(along, inward);
+        return surface.Pole(u, v).XYZ();
+    };
+    const auto acrossOnly = [&](const gp_XYZ& delta) {
+        return frame.across * delta.Dot(frame.across);
+    };
+    const double tolerance = geometry::GeometryTolerance::Default().modelLinearMm;
+    for (const int end : {1, count}) {
+        int inward = 1;
+        const auto origin = pole(end, 0);
+        auto delta = pole(end, inward) - origin;
+        while (delta.Modulus() <= tolerance && ++inward < acrossCount)
+            delta = pole(end, inward) - origin;
+        if (delta.Modulus() <= tolerance || (delta - acrossOnly(delta)).Modulus() > tolerance) return;
+    }
+    // The two end differences are fixed by the transverse boundaries. When
+    // they agree, constrain the whole adjacent row so its difference spline
+    // runs across the section plane. All four boundary rows stay untouched.
+    for (int along = 2; along < count; ++along) {
+        const auto center = pole(along, 0);
+        const auto [u, v] = index(along, 1);
+        surface.SetPole(u, v, gp_Pnt(center + acrossOnly(pole(along, 1) - center)));
+    }
 }
 
 bool Regular(const Geom_BSplineSurface& surface, const Geom_BSplineSurface& base)
@@ -196,7 +243,7 @@ base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_
     const int nu = base->NbUPoles(), nv = base->NbVPoles();
     const auto p00=base->Pole(1,1).XYZ(), p10=base->Pole(nu,1).XYZ();
     const auto p01=base->Pole(1,nv).XYZ(), p11=base->Pole(nu,nv).XYZ();
-    const auto skirtNormal = SkirtPlaneNormal(*base);
+    const auto frame = FindSkirtFrame(*base);
     for (int i = 2; i < nu; ++i) for (int j = 2; j < nv; ++j) {
         const double s=u.linear[i-1], t=v.linear[j-1], a=f[i-1], b=g[j-1];
         const auto left = base->Pole(1,j).XYZ() - p00*(1-t) - p01*t;
@@ -205,13 +252,14 @@ base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_
         const auto top = base->Pole(i,nv).XYZ() - p01*(1-s) - p11*s;
         const auto bilinear = p00*((1-s)*(1-t)) + p10*(s*(1-t)) + p01*((1-s)*t) + p11*(s*t);
         auto target = bilinear+left*(1-a)+right*a+bottom*(1-b)+top*b;
-        if (skirtNormal) {
+        if (frame) {
             // Keep the same projected footprint as the base dome, and modify only its height.
             const auto original = base->Pole(i,j).XYZ();
-            target = original + *skirtNormal * (target - original).Dot(*skirtNormal);
+            target = original + frame->normal * (target - original).Dot(frame->normal);
         }
         surface->SetPole(i,j,gp_Pnt(target));
     }
+    if (frame) AlignCrownTangent(*surface, *frame);
     if (!Regular(*surface,*base)) return fail("面の内側が折り返すか潰れます。境界を見直すか、標準など別の張り方を選んでください。");
     return Out::Success(surface);
 }

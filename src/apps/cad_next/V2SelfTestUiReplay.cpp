@@ -78,7 +78,7 @@
 
 namespace kachakacha::v2::selftest {
 QJsonObject InspectDomeSections(V2MainWindow&, const QJsonArray& ids,
-    const QJsonArray& sections, const QJsonArray& offsets);
+    const QJsonArray& sections, const QJsonArray& offsets, const QJsonArray& wires);
 
 namespace {
 using base::EntityId;
@@ -818,7 +818,7 @@ struct Replay {
         if(op=="tree_rows")return TreeRows(Path(step));
         if(op=="dome_sections") {
             const auto sections=InspectDomeSections(w,step["ids"].toArray(),
-                step["sections"].toArray(),step["offsets"].toArray());
+                step["sections"].toArray(),step["offsets"].toArray(),step["wires"].toArray());
             return !sections.isEmpty()&&Write(Path(step),sections);
         }
         if(op=="mesh_points") {

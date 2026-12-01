@@ -21,7 +21,8 @@ void V2MainWindow::ShowThickenDirectionLabels()
     const auto& scene=viewport_->ShapeViews();
     const auto tolerance=session_->GetDocument().Snapshot().settings.tolerance;
     std::vector<V2Viewport::PlacedRoleLabel> arrows;
-    for (const auto id:input.surfaces) {
+    for (std::size_t i=0;i<input.surfaces.size();++i) {
+        const auto id=input.surfaces[i];
         const auto shape=std::find_if(scene.begin(),scene.end(),[&](const auto& view){return view.entityId==id;});
         if (shape==scene.end()) continue;
         const auto face=thicken_->faces.find(id);
@@ -32,7 +33,9 @@ void V2MainWindow::ShowThickenDirectionLabels()
         const auto samplePoint=index ? face->second.ref.hitPoint : (shape->mesh.minimum+shape->mesh.maximum)*0.5;
         const auto pose=kernel::FacePoseNear(handle->second,index.value_or(0),samplePoint,tolerance);
         if (!pose.HasValue()) continue;
-        arrows.push_back({pose.Value().point,QStringLiteral("材料が増える側"),
+        const auto label=input.surfaces.size()==1?QStringLiteral("SURFACE")
+            :QStringLiteral("SURFACE %1").arg(i+1);
+        arrows.push_back({pose.Value().point,label,
             QColor(25,103,173),pose.Value().point+pose.Value().normal*sign,true});
     }
     if (!arrows.empty()) viewport_->ShowToolRoleLabels(std::move(arrows));

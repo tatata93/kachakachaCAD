@@ -177,12 +177,16 @@ bool CaseDeleteWithGeneratedBoundaries(V2MainWindow& w)
         return false;
     }
     bool sawSurface = false;
+    bool sawDirection = false;
     for (const auto& label : window.Viewport().ToolRoleLabels()) {
         sawSurface = sawSurface || label.text == QStringLiteral("SURFACE");
+        sawDirection = sawDirection || label.arrowToward.has_value();
     }
     if (!Explain("3D に SURFACE の札が出る", sawSurface)) {
         return false;
     }
+    if (!Explain("初期設定の内側に厚み方向の矢印が出る",
+        window.ThickenInput().placement == ThicknessPlacement::Inside && sawDirection)) return false;
     if (!Explain("「内側」のカードを押せる",
             window.ThickenDock().ClickPlacementCard(ThicknessPlacement::Inside))
         || !Explain("作り方が内側になる、平面までではない",

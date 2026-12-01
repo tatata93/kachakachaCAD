@@ -452,7 +452,8 @@ void V2MainWindow::ReselectThicken()
 //! 作り方のカード(外側・中央・内側)。「平面まで」は解いて、指定の作り方にする。
 void V2MainWindow::ChooseThickenPlacement(ThicknessPlacement value)
 {
-    if(thicken_->input.placement==value&&!thicken_->input.toPlane)return;
+    if(thicken_->input.placement==value&&!thicken_->input.toPlane
+        && (thicken_->outcome.available || thicken_->refreshing || thicken_->input.surfaces.empty())) return;
     thicken_->input.placement = value;
     thicken_->input.toPlane = false;
     thicknessPlacement_ = value;   // 部品の棚の組み合わせ欄とも値をそろえる(RefreshPartDock)。

@@ -507,7 +507,7 @@ gp_Vec EndpointTangent(const Geom_BSplineCurve& curve, bool atEnd, double epsilo
 occ::handle<Geom_BSplineCurve> UndoPolynomialSubdivision(const occ::handle<Geom_BSplineCurve>& first,
     const occ::handle<Geom_BSplineCurve>& second, const GeometryTolerance& tolerance)
 {
-    if (first->NbKnots() != 2 || second->NbKnots() != 2 || first->Degree() != second->Degree()
+    if (first->NbKnots() != 2 || second->NbKnots() != 2 || first->Degree() != 3 || second->Degree() != 3
         || first->IsRational() || second->IsRational()) return {};
     GeomConvert_CompCurveToBSplineCurve concat(first);
     const double mm = std::max(tolerance.modelLinearMm, Precision::Confusion());
@@ -795,7 +795,7 @@ Result<TopoDS_Face> CoonsFromRing(const GuideSurfaceRequest& request, const std:
             return Out::Success(TopoDS_Face());
         }
         if (request.fourEdgeStyle == modeling::FourEdgeStyle::Dome) {
-            const auto dome = DomePatch(surface);
+            const auto dome = DomePatch(surface, true);
             if (!dome.HasValue()) return Out::Failure(dome.Diagnostics());
             surface = dome.Value();
         }

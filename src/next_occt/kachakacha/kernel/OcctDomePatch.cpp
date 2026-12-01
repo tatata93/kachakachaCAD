@@ -157,7 +157,7 @@ std::optional<SkirtFrame> FindSkirtFrame(const Geom_BSplineSurface& base)
     return ambiguous ? std::nullopt : best;
 }
 
-void AlignCrownTangent(Geom_BSplineSurface& surface, const SkirtFrame& frame)
+bool AlignCrownTangent(Geom_BSplineSurface& surface, const SkirtFrame& frame)
 {
     const int nu = surface.NbUPoles(), nv = surface.NbVPoles();
     const int count = frame.centerSide % 2 == 0 ? nu : nv;
@@ -184,7 +184,7 @@ void AlignCrownTangent(Geom_BSplineSurface& surface, const SkirtFrame& frame)
         auto delta = pole(end, inward) - origin;
         while (delta.Modulus() <= tolerance && ++inward < acrossCount)
             delta = pole(end, inward) - origin;
-        if (delta.Modulus() <= tolerance || (delta - acrossOnly(delta)).Modulus() > tolerance) return;
+        if (delta.Modulus() <= tolerance || (delta - acrossOnly(delta)).Modulus() > tolerance) return false;
     }
     // The two end differences are fixed by the transverse boundaries. When
     // they agree, constrain the whole adjacent row so its difference spline
@@ -194,9 +194,11 @@ void AlignCrownTangent(Geom_BSplineSurface& surface, const SkirtFrame& frame)
         const auto [u, v] = index(along, 1);
         surface.SetPole(u, v, gp_Pnt(center + acrossOnly(pole(along, 1) - center)));
     }
+    return true;
 }
 
-bool Regular(const Geom_BSplineSurface& surface, const Geom_BSplineSurface& base)
+bool Regular(const Geom_BSplineSurface& surface, const Geom_BSplineSurface& base,
+    const gp_XYZ* projectionNormal = nullptr)
 {
     double u0,u1,v0,v1; surface.Bounds(u0,u1,v0,v1);
     for (int i = 1; i < 32; ++i) for (int j = 1; j < 32; ++j) {
@@ -214,12 +216,15 @@ bool Regular(const Geom_BSplineSurface& surface, const Geom_BSplineSurface& base
         }
         if (!std::isfinite(n.SquareMagnitude()) || n.SquareMagnitude() < 1.0e-24) return false;
         if (reference.SquareMagnitude() > 1.0e-24 && n.Dot(reference) <= 0) return false;
+        if (projectionNormal && n.XYZ().Dot(*projectionNormal) * reference.XYZ().Dot(*projectionNormal) <= 0)
+            return false;
     }
     return true;
 }
 } // namespace
 
-base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_BSplineSurface>& base)
+base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_BSplineSurface>& base,
+    bool alignSectionTangent)
 {
     using Out = base::Result<occ::handle<Geom_BSplineSurface>>;
     const auto fail = [](const char* reason) { return Out::Failure(base::MakeError("KER-S006",
@@ -259,8 +264,9 @@ base::Result<occ::handle<Geom_BSplineSurface>> DomePatch(const occ::handle<Geom_
         }
         surface->SetPole(i,j,gp_Pnt(target));
     }
-    if (frame) AlignCrownTangent(*surface, *frame);
-    if (!Regular(*surface,*base)) return fail("面の内側が折り返すか潰れます。境界を見直すか、標準など別の張り方を選んでください。");
+    const bool aligned = alignSectionTangent && frame && AlignCrownTangent(*surface, *frame);
+    if (!Regular(*surface, *base, aligned ? &frame->normal : nullptr))
+        return fail("面の内側が折り返すか潰れます。境界を見直すか、標準など別の張り方を選んでください。");
     return Out::Success(surface);
 }
 } // namespace kachakacha::v2::kernel::detail

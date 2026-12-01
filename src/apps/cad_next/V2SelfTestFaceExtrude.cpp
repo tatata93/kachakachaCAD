@@ -70,17 +70,22 @@ bool ImportCurvedPart(V2MainWindow& window) {
     if (!io::WriteFileAtomically(path.toStdString(), archive.Value()).HasValue()) return false;
     return window.OpenDocumentFile(path);
 }
-bool PickCurvedFace(V2MainWindow& window) {
+bool PickCurvedFace(V2MainWindow& window, bool requireChangingNormals = false) {
     auto& viewport = window.Viewport(); viewport.SetViewDirection(ViewDirection::Isometric);
     viewport.SetViewCenter({7, 7, 10}); viewport.SetVisibleWidthMm(50);
     window.RunCommand("part.extrude");
     const auto views = viewport.ShapeViews();
     for (const auto& view : views) for (const auto& triangle : view.mesh.triangles) {
+        if (requireChangingNormals && std::ranges::none_of(triangle.vertexNormals, [&](const auto& normal) {
+            return geometry::Cross(triangle.normal, normal).LengthSquared() > 1e-8;
+        })) continue;
         const auto center = (triangle.points[0] + triangle.points[1] + triangle.points[2]) * (1.0 / 3);
         const auto screen = viewport.Mapping().Project(center); if (!screen) continue;
         viewport.SelectAt(QPointF(screen->x, screen->y), Qt::NoModifier);
-        if (viewport.ExtrudeHandleShown() && window.ExtrudeDock().ProfileTextJa().contains(QStringLiteral("曲面フェイス試験")))
-            return true;
+        if (viewport.ExtrudeHandleShown() && window.ExtrudeDock().ProfileTextJa().contains(QStringLiteral("曲面フェイス試験"))) {
+            const auto& picked = viewport.Selection().ordered;
+            if (!requireChangingNormals || (!picked.empty() && picked.front().pickedFaceIndex == triangle.faceIndex)) return true;
+        }
         window.HandleToolKey(Qt::Key_Escape, nullptr);
     }
     return false;
@@ -249,7 +254,9 @@ bool CaseExtrudeFaceDirectionPick(V2MainWindow& window) {
     if (!ImportCurvedPart(window)) return false;
     const auto line = geometry::CurveSegment::MakeLine({20,20,0}, {25,25,5});
     if (!line.HasValue() || !window.Session().AddWire({line.Value()}, false, "斜め方向").committed
-        || !PickCurvedFace(window)) return false;
+        // The prism also has planar end faces. A direction tangent to those
+        // faces cannot produce material, so pick the cylinder itself.
+        || !PickCurvedFace(window, true)) return false;
     auto& viewport = window.Viewport(); auto& dock = window.ExtrudeDock();
     const auto source = viewport.Selection();
     dock.TypeDistanceMm(0.125);

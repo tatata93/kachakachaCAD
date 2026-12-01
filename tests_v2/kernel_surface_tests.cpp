@@ -213,6 +213,39 @@ KACHA_V2_TEST(kernel_curve, 直線は直線のまま戻る)
     RequireRoundTripKind(Line({0, 0, 0}, {10, 3, 2}), CurveKind::Line, "直線");
 }
 
+KACHA_V2_TEST(kernel_surface, four_edge_creation_refuses_a_fold_and_preserves_the_saved_rebuild)
+{
+    namespace kernel=kachakacha::v2::kernel;
+    namespace modeling=kachakacha::v2::modeling;
+    const auto lower=CurveSegment::MakeCubicBezier({{0.,0.,0.},{1.,0.,0.},{2.,0.,.5},{3.,0.,1.5}}).Value();
+    const auto upper=CurveSegment::MakeCubicBezier({{3.,2.,1.5},{2.,-.5,.5},{1.,-.5,0.},{0.,2.,0.}}).Value();
+    GuideSurfaceRequest request;
+    request.method=GuideSurfaceMethod::FourEdgePatch;
+    for(const auto& segment:{lower,Line(lower.EndPoint(),upper.StartPoint()),upper,
+            Line(upper.EndPoint(),lower.StartPoint())}) {
+        GuideChain chain;
+        chain.role=ChainRole::BoundarySide;
+        chain.index=static_cast<int>(request.chains.size())+1;
+        chain.segments={segment};
+        request.chains.push_back(std::move(chain));
+    }
+    const auto plan=AnalyzeGuideSurfaceRequest(request,Tolerance());
+    Require(plan.HasValue(),"all four original guide endpoints close");
+    const auto retained=BuildGuideSurface(request,plan.Value(),Tolerance());
+    Require(retained.HasValue(),"saved geometry can still be reproduced");
+    const auto count=CachedShapeCount();
+    const auto refused=kernel::BuildGuideSurfaceForCreation(request,plan.Value(),Tolerance());
+    if(refused.HasValue())ReleaseShape(refused.Value().handle);
+    Require(!refused.HasValue()&&refused.FirstSummaryJa().find("法線が反転")!=std::string::npos,
+        "the ordinary creation path cannot adopt a folded face");
+    Require(CachedShapeCount()==count,"rejected preview releases the unadopted face");
+    request.fourEdgeStyle=modeling::FourEdgeStyle::Stretch;
+    const auto made=kernel::BuildGuideSurfaceForCreation(request,plan.Value(),Tolerance());
+    Require(made.HasValue()&&made.Value().maximumDeviationMm<1e-6,"Stretch makes a regular face from the same guides");
+    ReleaseShape(made.Value().handle);
+    ReleaseShape(retained.Value().handle);
+}
+
 KACHA_V2_TEST(kernel_curve, 円は円のまま戻る)
 {
     const auto made = CurveSegment::MakeCircle({1, 2, 3}, {0, 0, 1}, {1, 0, 0}, 7.5);

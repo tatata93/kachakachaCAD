@@ -185,7 +185,7 @@ V2MainWindow::RevolveAxisFromInput() const
 }
 
 std::optional<kachakacha::v2::modeling::GuideSurfaceResult> V2MainWindow::BuildSurfaceFromTable(
-    const GuideTable& table, bool report)
+    const GuideTable& table, bool report, bool restoreSaved)
 {
     const auto& tolerance = session_->GetDocument().Snapshot().settings.tolerance;
     auto request = kachakacha::v2::modeling::ToGuideSurfaceRequest(table, tolerance);
@@ -250,7 +250,10 @@ std::optional<kachakacha::v2::modeling::GuideSurfaceResult> V2MainWindow::BuildS
         }
     }
     const auto built = V2Calculation::Call(nullptr, "面を生成しています…",
-        [](const auto&... values) { return kachakacha::v2::kernel::BuildGuideSurface(values...); }, request.Value(),
+        [restoreSaved](const auto&... values) {
+            return restoreSaved ? kachakacha::v2::kernel::BuildGuideSurface(values...)
+                : kachakacha::v2::kernel::BuildGuideSurfaceForCreation(values...);
+        }, request.Value(),
         analysis.Value(), tolerance, source);
     if (!built.HasValue()) {
         if (report) {
@@ -415,7 +418,7 @@ bool V2MainWindow::RebuildGuideSurfaceShape(const kachakacha::v2::domain::Featur
         ReportDiagnostics(table.Diagnostics());
         return false;
     }
-    const auto built = BuildSurfaceFromTable(table.Value(), true);
+    const auto built = BuildSurfaceFromTable(table.Value(), true, true);
     if (!built.has_value()) {
         return false;
     }

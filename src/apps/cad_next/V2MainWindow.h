@@ -718,7 +718,7 @@ public:
     //! 表 → 要求 → 検査 → kernel。作るときも開き直すときも同じ道を通す。
     //! 離した面のときは、表が指す元の面の handle を渡す。
     [[nodiscard]] std::optional<kachakacha::v2::modeling::GuideSurfaceResult>
-    BuildSurfaceFromTable(const kachakacha::v2::modeling::GuideTable& table, bool report);
+    BuildSurfaceFromTable(const kachakacha::v2::modeling::GuideTable& table, bool report, bool restoreSaved = false);
     //! 作った面を文書へ足し、形を覚える。足せたら面の EntityId、だめなら空。
     kachakacha::v2::base::EntityId AdoptGuideSurface(
         const kachakacha::v2::modeling::GuideTable& table,

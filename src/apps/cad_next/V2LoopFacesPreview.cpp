@@ -126,7 +126,8 @@ void V2LoopFacesTool::BuildSurfacePreview()
                 error=analysis.FirstSummaryJa();
                 if (analysis.HasValue()) {
                     const auto built=V2Calculation::Call(nullptr, "面を生成しています…",
-        [](const auto&... values) { return kachakacha::v2::kernel::BuildGuideSurface(values...); }, filled,analysis.Value(),ToleranceNow());
+                        [](const auto&... values) { return kernel::BuildGuideSurfaceForCreation(values...); },
+                        filled,analysis.Value(),ToleranceNow());
                     if (built.HasValue()) temporary.handles.push_back(built.Value().handle);
                     if(epoch!=previewEpoch_||revision!=window_.Session().GetDocument().Revision()||!plan_)return;
                     error=built.FirstSummaryJa();

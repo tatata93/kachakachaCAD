@@ -30,6 +30,8 @@
 #include <gp_Pln.hxx>
 #include <gp_Cylinder.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <GeomConvert.hxx>
 #include <NCollection_Array2.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TopoDS_Wire.hxx>
@@ -1118,6 +1120,56 @@ KACHA_V2_TEST(kernel_extrude, ContactStopCanTrimCurvedThicknessWithSeparatingFac
     const auto stepped = ThickenUntilContact(source,2,ThicknessPlacement::Outside,{{partial,{}}},Tolerance(),false);
     Require(stepped.HasValue(),stepped.HasValue() ? "" : "partial: "+stepped.FirstSummaryJa()+" "+stepped.Diagnostics().front().detailsJa);
     RequireNear(stepped.Value().volumeMm3,52.5,1e-5,"Only the angular range covered by the cylinder stops");
+    const auto seamSource = cylinder(5,5.8,6.5,0,10);
+    const auto seamStop = cylinder(6,6.0,6.34,-1,11);
+    const auto seam = ThickenUntilContact(seamSource,2,ThicknessPlacement::Outside,{{seamStop,{}}},Tolerance(),false);
+    Require(seam.HasValue(),seam.HasValue() ? "" : seam.FirstSummaryJa()+" "+seam.Diagnostics().front().detailsJa);
+    RequireNear(seam.Value().volumeMm3,61.9,1e-5,"The partial stop follows the periodic face across its seam");
+    ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_extrude, ContactStopFollowsFiniteCompoundCurvedBSpline)
+{
+    using namespace kachakacha::v2::kernel;
+    const auto source = StoreShape(BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(),gp_Dir(0,0,1)),0,10,0,10).Face());
+    const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,10,Tolerance());
+    Require(nominal.HasValue(), nominal.FirstSummaryJa());
+
+    // Linear plan coordinates and a non-separable cubic height give an
+    // asymmetric surface with a curvature sign change and a mixed derivative.
+    const double heights[4][4] = {
+        {3.0,4.0,2.0,4.0}, {5.8,5.0,3.0,2.0}, {1.3,3.4,5.6,3.6}, {5.0,3.2,3.1,6.0}};
+    NCollection_Array2<gp_Pnt> poles(1,4,1,4);
+    for (int u=0; u<4; ++u) for (int v=0; v<4; ++v)
+        poles.SetValue(u+1,v+1,gp_Pnt(1+5*u/3.,10*v/3.,heights[u][v]));
+    const Handle(Geom_BezierSurface) bezier = new Geom_BezierSurface(poles);
+    const auto spline = GeomConvert::SurfaceToBSplineSurface(bezier);
+    const double u0=.07, u1=.93, v0=.04, v1=.96;
+    const auto stop = StoreShape(BRepBuilderAPI_MakeFace(spline,u0,u1,v0,v1,1e-7).Face());
+    const auto clipped = StopExtrusionAtContacts(nominal.Value(),{0,0,1},10,{{stop,{}}},Tolerance());
+    Require(clipped.HasValue(),clipped.HasValue() ? "" : clipped.FirstSummaryJa()+" "+clipped.Diagnostics().front().detailsJa);
+    Require(clipped.Value().parts.size() == 1, "A partial finite barrier leaves one connected part");
+    double average = 0;
+    for (double i : {-1.,1.}) for (double j : {-1.,1.}) {
+        const double u = .5*(u0+u1+i*(u1-u0)/std::sqrt(3.));
+        const double v = .5*(v0+v1+j*(v1-v0)/std::sqrt(3.));
+        average += spline->Value(u,v).Z()/4.; // exact Gauss integral for a bicubic
+    }
+    const auto& part = clipped.Value().parts.front();
+    const double area = 50*(u1-u0)*(v1-v0);
+    // A linear model tolerance across the cut and its swept sides is a
+    // volume error, so use the swept surface area to bound the comparison.
+    const double volumeTolerance = (area + 2*(5*(u1-u0)+10*(v1-v0))*10)*Tolerance().modelLinearMm;
+    RequireNear(part.volumeMm3,1000-area*(10-average),volumeTolerance,
+        "Integrated volume respects the finite spline trim");
+    for (double u : {.15,.37,.58,.81}) for (double v : {.2,.45,.68,.84}) {
+        const auto point = spline->Value(u,v);
+        RequireNear(DistanceToShapeSurface(part.handle,{point.X(),point.Y(),point.Z()}).Value(),0,1e-6,
+            "The cap lies on the curved stop");
+    }
+    RequireNear(DistanceToShapeSurface(part.handle,{8,5,10}).Value(),0,1e-6,
+        "Uncovered material reaches the nominal end");
     ClearShapeCache();
 }
 
@@ -1130,17 +1182,21 @@ KACHA_V2_TEST(kernel_extrude, ContactStopDoesNotExtendOverAHoleAndSupportsRevers
     hole.Add(gp_Pnt(4,4,-3)); hole.Add(gp_Pnt(4,6,-3));
     hole.Add(gp_Pnt(6,6,-3)); hole.Add(gp_Pnt(6,4,-3)); hole.Close();
     stop.Add(hole.Wire());
+    BRepBuilderAPI_MakePolygon small;
+    small.Add(gp_Pnt(6.15,4.75,-3)); small.Add(gp_Pnt(6.15,5.25,-3));
+    small.Add(gp_Pnt(6.65,5.25,-3)); small.Add(gp_Pnt(6.65,4.75,-3)); small.Close();
+    stop.Add(small.Wire());
     const auto source = StoreShape(start.Face());
     const auto target = StoreShape(stop.Face());
     const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,-10,Tolerance());
     Require(nominal.HasValue(),nominal.FirstSummaryJa());
     const auto clipped = StopExtrusionAtContacts(nominal.Value(),{0,0,1},-10,{{target,{}}},Tolerance());
     Require(clipped.HasValue(),clipped.HasValue() ? "" : clipped.FirstSummaryJa()+" "+clipped.Diagnostics().front().detailsJa);
-    RequireNear(clipped.Value().totalVolumeMm3,328,1e-5,"Reversed extrusion goes through the hole");
+    RequireNear(clipped.Value().totalVolumeMm3,329.75,1e-5,"Reversed extrusion goes through both holes");
     const auto centered = ThickenUntilContact(source,10,kachakacha::v2::fabrication::ThicknessPlacement::Centered,
         {{target,{}}},Tolerance(),false);
     Require(centered.HasValue(),centered.FirstSummaryJa());
-    RequireNear(centered.Value().volumeMm3,808,1e-5,"Thickness stops on the affected side of a centered part");
+    RequireNear(centered.Value().volumeMm3,808.5,1e-5,"Thickness stops on the affected side of a centered part");
     ClearShapeCache();
 }
 

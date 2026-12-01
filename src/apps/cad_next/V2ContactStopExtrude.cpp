@@ -1,5 +1,6 @@
 #include "V2Calculation.h"
 #include "V2ContactStopInput.h"
+#include "V2DocumentTiming.h"
 #include "V2ExtrudeDock.h"
 #include "V2GeneratedBoundaryLinks.h"
 #include "V2GeneratedBoundaryOutput.h"
@@ -7,11 +8,13 @@
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
+#include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 
 #include <QScopeGuard>
 #include <QString>
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 
@@ -22,17 +25,21 @@ using Result = base::Result<kernel::ExtrudeBuildResult>;
 Result BuildStoppedExtrusion(modeling::KernelShapeHandle source, const modeling::ExtrudeRequest& request,
     const V2ContactStopInput::Targets& targets, const geometry::GeometryTolerance& tolerance)
 {
+    V2DocumentTiming timing("contact-extrude-kernel");
     const auto nominal = [&] {
         if (source.Valid()) return kernel::BuildSurfaceExtrude(source, request.customDirection, 0.0, request.distanceMm, tolerance);
         const auto analysis = modeling::AnalyzeExtrudeRequest(request, tolerance);
         if (!analysis.HasValue()) return Result::Failure(analysis.Diagnostics());
         return kernel::BuildExtrude(request, analysis.Value(), tolerance);
     }();
+    timing.Mark("nominal");
     if (!nominal.HasValue() || targets.empty()) return nominal;
     const auto handles = qScopeGuard([&] {
         for (const auto& part : nominal.Value().parts) kernel::ReleaseShape(part.handle);
     });
-    return kernel::StopExtrusionAtContacts(nominal.Value(), request.customDirection, request.distanceMm, targets, tolerance);
+    auto stopped = kernel::StopExtrusionAtContacts(nominal.Value(), request.customDirection, request.distanceMm, targets, tolerance);
+    timing.Mark("contact");
+    return stopped;
 }
 
 std::string PreviewKey(modeling::KernelShapeHandle source, std::uint64_t revision,
@@ -81,7 +88,16 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
     const auto key = PreviewKey(source, revision, handle, targets.Value());
     auto& snapshot = *extrudeSnapshot_;
     const bool confirmedPreview = snapshot.nativePreview && snapshot.nativePreviewKey == key;
-    if (!snapshot.nativePreview || snapshot.nativePreviewKey != key) {
+    // A matching preview needs no additional tessellation or viewport update.
+    if (confirm && confirmedPreview && std::all_of(snapshot.nativePreview->parts.begin(),
+        snapshot.nativePreview->parts.end(), [&](const auto& part) {
+            return snapshot.nativePreviewMeshes.contains(part.handle.value);
+        })) {
+        CommitContactStopExtrude(output.body, wires);
+        return true;
+    }
+    V2DocumentTiming timing("contact-extrude-preview");
+    if (!confirmedPreview) {
         auto choice = extrudeChoice_;
         choice.extent = modeling::ExtrudeExtentMode::Distance;
         choice.direction = modeling::ExtrudeDirectionMode::CustomXYZ;
@@ -93,6 +109,7 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
         const auto tolerance = session_->GetDocument().Snapshot().settings.tolerance;
         const auto built = V2Calculation::Call(this, "接触停止を計算しています…", BuildStoppedExtrusion,
             source, request, targets.Value(), tolerance);
+        timing.Mark("build");
         if (built.HasValue()) {
             auto prepared = std::shared_ptr<kernel::ExtrudeBuildResult>(new kernel::ExtrudeBuildResult(built.Value()),
                 [](auto* data) { for (const auto& part : data->parts) kernel::ReleaseShape(part.handle); delete data; });
@@ -112,29 +129,33 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
         auto& cache = extrudeSnapshot_->nativePreviewMeshes;
         auto mesh = cache.find(part.handle.value);
         if (mesh == cache.end()) {
-            const auto built = kernel::BuildShapeMesh(part.handle);
+            auto built = kernel::BuildShapeMesh(part.handle);
             if (!built.HasValue()) { refuse(QString::fromStdString(built.FirstSummaryJa())); return true; }
-            mesh = cache.emplace(part.handle.value, built.Value()).first;
+            mesh = cache.emplace(part.handle.value, std::move(built.Value())).first;
         }
         edges.insert(edges.end(), mesh->second.edges.begin(), mesh->second.edges.end());
         if (output.body) for (const auto& t : mesh->second.triangles)
             faces.push_back({t.points[0], t.points[1], t.points[2]});
     }
+    timing.Mark("mesh");
     viewport_->ShowExtrudeHandle(handle, std::move(edges));
     viewport_->SetExtrudePreviewFaces(std::move(faces));
     extrudeDock_->ShowStatusLines({QStringLiteral("接触停止の下見：%1 mm³。ワイヤー出力は出来上がりの境界です。")
         .arg(result->totalVolumeMm3, 0, 'f', 3)}, true);
-    if (confirm && confirmedPreview) CommitContactStopExtrude(*result, output.body, wires);
+    timing.Mark("show");
+    if (confirm && confirmedPreview) CommitContactStopExtrude(output.body, wires);
     return true;
 }
 
-bool V2MainWindow::CommitContactStopExtrude(const kernel::ExtrudeBuildResult& built,
-    bool makeSolid, bool makeWires)
+bool V2MainWindow::CommitContactStopExtrude(bool makeSolid, bool makeWires)
 {
+    V2DocumentTiming timing("contact-extrude-commit");
+    auto& preview = *extrudeSnapshot_->nativePreview;
+    std::vector<base::EntityId> addedParts;
     const auto tolerance = session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm;
     document::Document::Transaction transaction(session_->GetDocument(), "接触停止の押し出し");
     auto* contact = extrudeDock_->ContactStop();
-    for (const auto& output : built.parts) {
+    for (const auto& output : preview.parts) {
         v2ui::BoundaryLinks boundaries;
         if (makeWires) {
             const auto wires = V2GeneratedShapeBoundaries(output.handle, tolerance);
@@ -143,11 +164,27 @@ bool V2MainWindow::CommitContactStopExtrude(const kernel::ExtrudeBuildResult& bu
         }
         const auto part = makeSolid ? contact->AddFixedPart(output.handle, "押し出し（接触停止）") : base::EntityId{};
         if ((makeSolid && part.IsNil()) || !boundaries.Attach(session_->GetDocument(), part)) return false;
+        if (makeSolid) addedParts.push_back(part);
     }
     if (!transaction.Commit()) return false;
+    timing.Mark("document");
+    // Transfer ownership only after the entire document edit succeeds. The
+    // preview still owns shapes when saving fails or only wires are requested.
+    for (std::size_t i = 0; i < addedParts.size(); ++i) {
+        auto& handle = preview.parts[i].handle;
+        const auto key = addedParts[i].ToString();
+        auto edges = kernel::OutputEdges(handle, tolerance);
+        if (edges.HasValue()) partEdges_[key] = std::move(edges.Value());
+        else ReportDiagnostics(edges.Diagnostics());
+        auto mesh = extrudeSnapshot_->nativePreviewMeshes.extract(handle.value);
+        if (!mesh.empty()) shapeMeshes_.insert(std::move(mesh));
+        partShapes_[key] = handle;
+    }
+    if (makeSolid) preview.parts.clear();
+    timing.Mark("transfer");
     EndExtrudePreview(true);
     AdoptCurrentDocument();
-    RebuildKernelShapes();
+    timing.Mark("scene");
     SetStatus(QStringLiteral("接触停止の押し出しを確定しました。"));
     return true;
 }

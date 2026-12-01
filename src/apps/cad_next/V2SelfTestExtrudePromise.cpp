@@ -18,6 +18,7 @@
 #include "kachakacha/modeling/ToolController.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QKeyEvent>
@@ -635,6 +636,46 @@ namespace {
             && window.ExtrudeChoice().direction == ExtrudeDirectionMode::CustomXYZ);
 }
 
+[[nodiscard]] bool CaseContactExtrudeAdoptsPartImmediately(V2MainWindow& window)
+{
+    using modeling::ExtrudeBooleanMode;
+    using modeling::ExtrudeDirectionMode;
+    window.RunCommand("file.new");
+    if (!DrawClosedRectangle(window)) return false;
+    const auto source = window.Viewport().Selection().entityIds.front();
+    window.RunCommand("part.extrude");
+    if (!window.ExtrudeDock().PickDirection(ExtrudeDirectionMode::WorldZ)) return false;
+    window.ExtrudeDock().TypeDistanceMm(3.0);
+    window.ConfirmExtrude();
+    if (!Explain("対照の部品を作成", CountParts(window) == 1)) return false;
+    app::ExtrudePlan target;
+    for (const auto& entity : window.Session().GetDocument().Snapshot().entities)
+        if (entity.kind == domain::EntityKind::Part) target.targetSolid = entity.id;
+    app::ExtrudeChoice cut;
+    cut.booleanMode = ExtrudeBooleanMode::AddToPart;
+    const auto existing = window.BooleanTargetShapeFor(cut, target);
+    if (!existing || !existing->Valid()) return false;
+    window.RunCommand("selection.activate");
+    if (!window.SelectTreeRowForEntity(source)) return false;
+    window.RunCommand("part.extrude");
+    if (!window.ExtrudeDock().PickDirection(ExtrudeDirectionMode::WorldZ)) return false;
+    window.ExtrudeDock().TypeDistanceMm(-4.0);
+    auto* stop = window.findChild<QComboBox*>("extrudeContactStop");
+    if (!stop || !stop->isVisible()) return false;
+    stop->setCurrentIndex(2);
+    if (!Explain("下見中は部品を増やさない", CountParts(window) == 1)) return false;
+    window.ConfirmExtrude();
+    const auto retained = window.BooleanTargetShapeFor(cut, target);
+    if (!Explain("既存部品の形を再構築せず、確定した立体を描画",
+        CountParts(window) == 2 && window.KernelShapeCount() == 2
+            && window.Viewport().ShapeViewCount() == 2
+            && retained && retained->value == existing->value)) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("一度で元に戻る", CountParts(window) == 1)) return false;
+    window.RunCommand("edit.redo");
+    return Explain("保存した結果からやり直せる", CountParts(window) == 2 && window.KernelShapeCount() == 2);
+}
+
 } // namespace
 
 std::vector<SelfTestCase> ExtrudePromiseCases()
@@ -651,6 +692,8 @@ std::vector<SelfTestCase> ExtrudePromiseCases()
         {"押し出しの小数9桁の距離を確定と保存で保つ", CasePreciseDistanceSurvivesSaveAndReopen},
         {"詳細の窓で選んだ向きが矢印と確定と次回まで通る",
             CaseDialogDirectionReachesTheShape},
+        {"接触停止の確定直後に立体が見え既存部品が再構築されない",
+            CaseContactExtrudeAdoptsPartImmediately},
     };
 }
 

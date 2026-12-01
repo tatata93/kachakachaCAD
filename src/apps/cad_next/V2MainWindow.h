@@ -1283,7 +1283,7 @@ public:
     kachakacha::v2::base::EntityId AddFrozenToolFace(std::string brep, const char* name);
     void BeginExtrudeStopPick();
     bool HandleContactStopExtrude(bool confirm, kachakacha::v2::modeling::KernelShapeHandle source = {});
-    bool CommitContactStopExtrude(const kachakacha::v2::kernel::ExtrudeBuildResult& built, bool makeSolid, bool makeWires);
+    bool CommitContactStopExtrude(bool makeSolid, bool makeWires);
     kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> SurfaceExtrudePreview(const kachakacha::v2::app::ExtrudeChoice& choice,
         kachakacha::v2::modeling::KernelShapeHandle source, double start, double end);
     bool HandleTargetExtrude(bool confirm);

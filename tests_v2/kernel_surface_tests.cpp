@@ -9,6 +9,7 @@
 #include "kachakacha/modeling/GuideSurfaceInput.h"
 #include "kachakacha/app/SurfaceNetwork.h"
 #include "kachakacha/geometry/WireEdit.h"
+#include "kachakacha/geometry/CurveRange.h"
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctCurveConversion.h"
@@ -1222,20 +1223,32 @@ KACHA_V2_TEST(kernel_fill, rounded_skirt_aligns_the_crown_without_moving_boundar
         {{16,14,0},{16,14,4},{13,14,5},{11,14,5.8}},
         {{11,14,5.8},{8,14,7},{4,14,8},{0,14,8}},
         {{0,14,8},{0,0,8},{0,0,0},{0,0,0}}};
-    const auto buildSide = [&](int sign) {
+    const auto buildSide = [&](int sign, bool splitCrown) {
         GuideSurfaceRequest request;
         request.method = GuideSurfaceMethod::BoundaryFill;
         request.fourEdgeStyle = FourEdgeStyle::Dome;
+        const auto appendSide = [&](const CurveSegment& curve) {
+            GuideChain chain;
+            chain.index = static_cast<int>(request.chains.size() + 1);
+            chain.role = ChainRole::BoundarySide;
+            chain.segments = {curve};
+            request.chains.push_back(std::move(chain));
+        };
         auto side = controls;
         if (sign < 0) std::reverse(side.begin(), side.end());
         for (auto points : side) {
             for (auto& point : points) point.x *= sign;
             if (sign < 0) std::reverse(points.begin(), points.end());
-            GuideChain chain;
-            chain.index = static_cast<int>(request.chains.size() + 1);
-            chain.role = ChainRole::BoundarySide;
-            chain.segments = {CurveSegment::MakeCubicBezier(points).Value()};
-            request.chains.push_back(std::move(chain));
+            const auto curve = CurveSegment::MakeCubicBezier(points).Value();
+            if (splitCrown && std::all_of(points.begin(), points.end(), [](const auto& p) { return p.x == 0; })) {
+                for (const auto& [start, end] : {std::pair{0.,.25}, std::pair{.25,.7}, std::pair{.7,1.}}) {
+                    const auto piece = kachakacha::v2::geometry::ExtractCurveRange(curve, start, end);
+                    Require(piece.HasValue() && piece.Value().size() == 1, "subdivision produces one exact piece");
+                    appendSide(piece.Value().front());
+                }
+            } else {
+                appendSide(curve);
+            }
         }
         const auto made = Build(request);
         Require(made.HasValue(), "each selected region yields one dome face");
@@ -1251,7 +1264,6 @@ KACHA_V2_TEST(kernel_fill, rounded_skirt_aligns_the_crown_without_moving_boundar
         Require(!faces.More(), "no tessellated patches were added");
         return surface;
     };
-    const auto left = buildSide(-1), right = buildSide(1);
     const auto intersect = [](const auto& surface, double x, double y) {
         const occ::handle<Geom_Curve> ray = new Geom_Line(gp_Lin(gp_Pnt(x,y,0),gp_Dir(0,0,1)));
         GeomAPI_IntCS hit(ray, surface);
@@ -1261,16 +1273,22 @@ KACHA_V2_TEST(kernel_fill, rounded_skirt_aligns_the_crown_without_moving_boundar
         const auto normal = du.Crossed(dv).Normalized();
         return std::pair{point.Z(), std::abs(normal.X())};
     };
-    for (double y : {2.,4.,6.,10.,12.}) {
-        const auto [leftCrown, leftTangent] = intersect(left, 0, y);
-        const auto [rightCrown, rightTangent] = intersect(right, 0, y);
-        RequireNear(leftCrown, rightCrown, 1e-7, "both regions share the actual crown");
-        RequireNear(leftTangent, 0, 1e-7, "left tangent plane contains the transverse axis");
-        RequireNear(rightTangent, 0, 1e-7, "reversed right and left normals align at the crown");
-        const auto leftHeight = intersect(left, -3, y).first;
-        const auto rightHeight = intersect(right, 3, y).first;
-        RequireNear(leftHeight, rightHeight, 1e-7, "symmetric input stays symmetric after direction reversal");
-        Require(rightHeight < rightCrown, "section falls away from the crown");
+    const auto uncut = buildSide(1, false);
+    for (const bool split : {false, true}) {
+        const auto left = buildSide(-1, split), right = split ? buildSide(1, true) : uncut;
+        for (double y : {2.,4.,6.,10.,12.}) {
+            const auto [leftCrown, leftTangent] = intersect(left, 0, y);
+            const auto [rightCrown, rightTangent] = intersect(right, 0, y);
+            RequireNear(leftCrown, rightCrown, 1e-7, "both regions share the actual crown");
+            RequireNear(leftTangent, 0, 1e-7, "left tangent plane contains the transverse axis");
+            RequireNear(rightTangent, 0, 1e-7, "reversed right and left normals align at the crown");
+            const auto leftHeight = intersect(left, -3, y).first;
+            const auto rightHeight = intersect(right, 3, y).first;
+            RequireNear(leftHeight, rightHeight, 1e-7, "symmetric input stays symmetric after direction reversal");
+            Require(rightHeight < rightCrown, "section falls away from the crown");
+            RequireNear(rightHeight, intersect(uncut, 3, y).first, Tolerance().modelLinearMm,
+                "exactly subdividing a boundary does not change the interior");
+        }
     }
 }
 

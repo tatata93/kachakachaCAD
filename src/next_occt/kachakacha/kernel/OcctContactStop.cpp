@@ -210,6 +210,44 @@ bool RemoveShadow(TopoDS_Shape& result, const TopoDS_Shape& patch, const SweepDi
     return true;
 }
 
+bool TryPlanarShadow(TopoDS_Shape& shape, const TopoDS_Face& face, const gp_Vec& travel, double tolerance)
+{
+    try {
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() != GeomAbs_Plane) return false;
+        const auto plane = surface.Plane();
+        auto forward = gp_Vec(plane.Axis().Direction());
+        const double advance = travel.Dot(forward);
+        if (advance < 0) forward.Reverse();
+
+        Bnd_Box bounds;
+        BRepBndLib::AddOptimal(shape, bounds, false, true);
+        if (bounds.IsVoid() || bounds.IsOpen()) return false;
+        double x0, y0, z0, x1, y1, z1;
+        bounds.Get(x0, y0, z0, x1, y1, z1);
+        const gp_Pnt furthest(forward.X() >= 0 ? x1 : x0,
+            forward.Y() >= 0 ? y1 : y0, forward.Z() >= 0 ? z1 : z0);
+        // Each starting point sweeps the full vector. Subtract its signed
+        // advance from the stock's upper bound to bound the starting profile.
+        // If it all starts behind the plane, a ray reaching the shadow has
+        // crossed that plane inside the stock. The original trimmed face then
+        // gives the same cut, including holes, without coincident stock edges
+        // on the sides of a cutter made from the intersection patch.
+        const double upper = gp_Vec(plane.Location(), furthest).Dot(forward);
+        if (!(upper + tolerance < std::abs(advance))) return false;
+
+        auto cut = shape;
+        if (!RemoveShadow(cut, face, SweepDirection{travel}, tolerance)) return false;
+        const ShapeGuard guard{StoreShape(cut)};
+        const auto check = CheckSolidForExport(guard.handle, tolerance);
+        if (!check.HasValue() || !check.Value().Ok()) return false;
+        shape = std::move(cut);
+        return true;
+    } catch (const Standard_Failure&) {
+        return false;
+    }
+}
+
 bool KeepSourceSide(TopoDS_Shape& result, const TopoDS_Shape& source,
     const std::vector<TopoDS_Face>& separators, double areaLimit)
 {
@@ -293,7 +331,9 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
                 continue;
             }
             auto cutResult = result.shape;
-            bool stopped = makesShadow && RemoveShadow(cutResult, patch, sweep, tolerance);
+            const bool singleFaceStop = travel && targets.size() == 1 && (target.face || faces.Extent() == 1);
+            bool stopped = singleFaceStop && TryPlanarShadow(cutResult, face, *travel, tolerance);
+            if (!stopped) stopped = RemoveShadow(cutResult, patch, sweep, tolerance);
             if (!stopped && !travel) {
                 cutResult = result.shape;
                 stopped = KeepSourceSide(cutResult, source, {face}, tolerance * tolerance);

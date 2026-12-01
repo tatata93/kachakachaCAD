@@ -1200,6 +1200,31 @@ KACHA_V2_TEST(kernel_extrude, ContactStopDoesNotExtendOverAHoleAndSupportsRevers
     ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_extrude, ContactStopPlaneCrossingTheStartKeepsMaterialBehindItsTrim)
+{
+    using namespace kachakacha::v2::kernel;
+    const auto source = StoreShape(BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(),gp_Dir(0,0,1)),0,10,0,10).Face());
+    const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,10,Tolerance());
+    Require(nominal.HasValue(),nominal.FirstSummaryJa());
+
+    BRepBuilderAPI_MakePolygon wire;
+    for (const auto& point : {gp_Pnt(0,0,3), gp_Pnt(10,0,-2), gp_Pnt(10,4,-2), gp_Pnt(0,4,3)})
+        wire.Add(point);
+    wire.Close();
+    const auto stop = StoreShape(BRepBuilderAPI_MakeFace(wire.Wire()).Face());
+    const auto clipped = StopExtrusionAtContacts(nominal.Value(),{0,0,1},10,{{stop,{}}},Tolerance());
+    Require(clipped.HasValue(),clipped.HasValue() ? "" : clipped.FirstSummaryJa()+" "+clipped.Diagnostics().front().detailsJa);
+    const auto& part = clipped.Value().parts.front();
+    RequireNear(part.volumeMm3,796,1e-5,"Only the plane area reached after the start stops the sweep");
+    RequireNear(DistanceToShapeSurface(part.handle,{2,2,2}).Value(),0,1e-6,"Slanted cap meets the trim");
+    RequireNear(DistanceToShapeSurface(part.handle,{9,2,10}).Value(),0,1e-6,
+        "Material which starts past the stop extends to the nominal end");
+    RequireNear(DistanceToShapeSurface(part.handle,{2,7,10}).Value(),0,1e-6,
+        "Material alongside the trimmed footprint extends to the nominal end");
+    ClearShapeCache();
+}
+
 #endif // KACHACAD_V2_WITH_OCCT
 
 KACHA_V2_TEST_MAIN("kernel_extrude_tests")

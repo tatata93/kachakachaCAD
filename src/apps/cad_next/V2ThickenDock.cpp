@@ -58,11 +58,8 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     auto* layout = new QVBoxLayout(body);
     layout->setContentsMargins(6, 6, 6, 6);
     layout->setSpacing(4);
+    BuildDirectionControls(layout);
 
-    // 1. 作り方(正本の順: 見出し → 作り方 → 入力 → 設定 → 状態 → キャンセル・確定、C-10)。
-
-    // 2. 入力。面は何枚でも入る欄なので、「選び直す」だけでよい
-    // (2つ以上の欄がある足す・引くと違い、次のクリックの行き先で迷う余地がない)。
     layout->addWidget(MakePanelSectionTitle(body, QStringLiteral("入力")));
     surfaceRole_ = new V2RoleInput(body, QStringLiteral("① 厚みを付ける面"));
     surfaceValue_ = surfaceRole_->value; reselect_ = surfaceRole_->clear;
@@ -72,9 +69,9 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     surfaceRole_->removeItem = [this](int i) { if (removeSurface) removeSurface(i); };
 
     BuildPlacementCards(layout);
+    layout->addWidget(reverseNormal_);
     BuildCorrectionCards(layout);
 
-    // 3. 厚み。「平面まで」の間は相手の作業平面の欄に差し替わる。
     auto* form = new QFormLayout();
     thicknessLabel_ = MakePanelSectionTitle(body, QStringLiteral("厚み"));
     thickness_ = new V2NumericSpinBox(body);
@@ -152,6 +149,34 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     PinToolActions(this, cancel_, confirm_);
 }
 
+void V2ThickenDock::BuildDirectionControls(QVBoxLayout* layout)
+{
+    linearExtrusion_ = new QPushButton(QStringLiteral("一定方向の押し出し"), widget());
+    linearExtrusion_->setObjectName(QStringLiteral("extrudeLinear"));
+    linearExtrusion_->hide();
+    layout->addWidget(linearExtrusion_);
+    QObject::connect(linearExtrusion_, &QPushButton::clicked, this, [this] {
+        if (chooseLinearExtrusion) chooseLinearExtrusion();
+    });
+    reverseNormal_ = new QPushButton(QStringLiteral("厚みが増える向きを反転"), widget());
+    reverseNormal_->setObjectName(QStringLiteral("thickenReverseNormal"));
+    reverseNormal_->setCheckable(true);
+    reverseNormal_->setToolTip(QStringLiteral("面が持つ法線を外側の基準にします。法線が意図する内側を向く場合は反転します。"));
+    QObject::connect(reverseNormal_, &QPushButton::toggled, this, [this](bool reversed) {
+        if (!loading_ && changeNormalDirection) changeNormalDirection(reversed);
+    });
+}
+
+void V2ThickenDock::SetExtrusionMode(bool active, bool reversed)
+{
+    linearExtrusion_->setVisible(active);
+    reverseNormal_->setEnabled(!toPlaneCard_->isChecked() && !centeredCard_->isChecked());
+    const bool wasLoading = loading_;
+    loading_ = true;
+    reverseNormal_->setChecked(reversed);
+    loading_ = wasLoading;
+}
+
 void V2ThickenDock::BuildPlacementCards(QVBoxLayout* layout)
 {
     // 1. 作り方。外側・中央・内側・平面まで。押して切り替える(押された形がいまの作り方)。
@@ -160,9 +185,9 @@ void V2ThickenDock::BuildPlacementCards(QVBoxLayout* layout)
     outsideCard_ = new QPushButton(QStringLiteral("外側"), widget());
     centeredCard_ = new QPushButton(QStringLiteral("中央"), widget());
     insideCard_ = new QPushButton(QStringLiteral("内側"), widget());
-    outsideCard_->setToolTip(QStringLiteral("元の面を内面として保ち、外へ厚みを付けます。半径5 mmに厚み1 mmなら外面は6 mm。"));
+    outsideCard_->setToolTip(QStringLiteral("元の面を内面に固定します。矢印の側に材料を作ります。"));
     centeredCard_->setToolTip(QStringLiteral("元の面を中央として、両側へ厚みの半分ずつ付けます。"));
-    insideCard_->setToolTip(QStringLiteral("元の面を外面として保ち、内へ厚みを付けます。半径5 mmに厚み1 mmなら内面は4 mm。"));
+    insideCard_->setToolTip(QStringLiteral("元の面を外面に固定します。矢印の側に材料を作ります。"));
     toPlaneCard_ = new QPushButton(QStringLiteral("面まで"), widget());
     for (QPushButton* card : {outsideCard_, centeredCard_, insideCard_, toPlaneCard_}) {
         card->setCheckable(true);

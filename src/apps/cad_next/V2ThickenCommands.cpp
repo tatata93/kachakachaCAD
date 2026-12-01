@@ -48,6 +48,36 @@ using kachakacha::v2::domain::EntityKind;
 using kachakacha::v2::fabrication::ThicknessPlacement;
 
 namespace {
+using kachakacha::v2::modeling::KernelShapeHandle;
+
+class ThickenSourceShape {
+public:
+    ThickenSourceShape(KernelShapeHandle original, const std::string* brep) : handle(original)
+    {
+        if (!brep) return;
+        const auto restored = kachakacha::v2::kernel::RestoreOutputShape(*brep);
+        if (restored.HasValue()) {
+            handle = restored.Value();
+            owned_ = true;
+        } else {
+            error = restored.FirstSummaryJa();
+        }
+    }
+    ~ThickenSourceShape() { if (owned_) kachakacha::v2::kernel::ReleaseShape(handle); }
+    ThickenSourceShape(const ThickenSourceShape&) = delete;
+    ThickenSourceShape& operator=(const ThickenSourceShape&) = delete;
+    KernelShapeHandle handle;
+    std::string error;
+private:
+    bool owned_ = false;
+};
+
+ThicknessPlacement EffectivePlacement(ThicknessPlacement placement, bool reversed)
+{
+    if (!reversed || placement == ThicknessPlacement::Centered) return placement;
+    return placement == ThicknessPlacement::Outside ? ThicknessPlacement::Inside : ThicknessPlacement::Outside;
+}
+
 void ReleaseThickenPreview(V2ThickenPreviewState& state)
 {
     for(const auto handle:state.built)kachakacha::v2::kernel::ReleaseShape(handle);
@@ -81,14 +111,21 @@ void AddThickenMeasurements(kachakacha::v2::app::ThickenPreviewOutcome& outcome,
 
 //! 「厚み」を押す。構えていなければ構え、構えていれば何もしない
 //! (足す・引くと違い、操作の切り替えが無いので2度目に意味が無い)。
-void V2MainWindow::RunThickenTool(bool toPlane)
+void V2MainWindow::RunThickenTool(bool toPlane, bool fromExtrude)
 {
     if (thicken_->shelfShown) {
         // 構えている間の2度目は確定(回転体・足す引くと同じ文法)。
         ConfirmThicken();
         return;
     }
+    auto draft = fromExtrude ? std::move(thicken_->extrusionDraft) : std::nullopt;
+    const auto linearSelection = fromExtrude ? viewport_->Selection() : kachakacha::v2::app::SelectionSet{};
     EndArmedTools();
+    thicken_->fromExtrude = fromExtrude;
+    thicken_->linearSelection = linearSelection;
+    thicken_->reverseNormal = draft && draft->reverseNormal;
+    thicken_->faces.clear();
+    thicken_->sourceHint.clear();
     // 選んであった形状ガイドの面は、そのまま欄へ入れる(選んでから押す道も残す)。
     thicken_->input = kachakacha::v2::app::ThickenInputState{};
     thicken_->input.toPlane = toPlane;
@@ -102,13 +139,47 @@ void V2MainWindow::RunThickenTool(bool toPlane)
         }
         if(toPlane && entity && entity->kind==EntityKind::WorkPlane)thicken_->input.targetPlane=id;
     }
+    if (draft) {
+        thicken_->input = std::move(draft->input);
+        thicken_->faces = std::move(draft->faces);
+        thicken_->sourceHint = std::move(draft->sourceHint);
+    } else {
+        for (const auto& ref : viewport_->Selection().ordered) AddThickenFace(ref);
+        if (fromExtrude && thicken_->input.surfaces.empty()) PrepareThickenProfile();
+    }
     thicken_->shelfShown = true;
     RefreshRightShelves();
     viewport_->SetToolPickActive(true);
     viewport_->SetToolPickToggle(true);
+    viewport_->SetToolCandidateFilter([this](const auto& pick) {
+        const auto* entity = session_->GetDocument().FindEntity(pick.entityId);
+        return entity && (entity->kind == EntityKind::GuideSurface
+            || (entity->kind == EntityKind::Part && pick.pickedFaceIndex.has_value()));
+    });
     MirrorThickenToSelection();
-    BindThickenInputs();
     RefreshThickenAll();
+}
+
+bool V2MainWindow::ExtrusionThicknessShown() const
+{
+    return thicken_->shelfShown && thicken_->fromExtrude;
+}
+
+void V2MainWindow::SwitchExtrusionDirectionMode()
+{
+    if (thicken_->refreshing || V2GeometryJob::Active()) return;
+    if (!ExtrusionThicknessShown()) {
+        RunThickenTool(false, true);
+        return;
+    }
+    const auto selection = thicken_->linearSelection;
+    auto draft = V2ThickenDraft{thicken_->input,thicken_->faces,thicken_->sourceHint,thicken_->reverseNormal};
+    EndArmedTools();
+    thicken_->extrusionDraft = std::move(draft);
+    EndExtrudePreview(true);
+    // Rebuild the regular preview from its own selection, with the existing dock settings.
+    viewport_->SetSelection(selection);
+    RefreshPendingCommand(false);
 }
 
 //! 3D の選択の印を、面の欄に合わせる。欄が正本。
@@ -118,6 +189,11 @@ void V2MainWindow::MirrorThickenToSelection()
     kachakacha::v2::app::SelectionSet mirrored;
     for (const EntityId& id : thicken_->mirror) {
         mirrored.entityIds.push_back(id);
+        const auto face = thicken_->faces.find(id);
+        if (face != thicken_->faces.end()) {
+            mirrored.ordered.push_back(face->second.ref);
+            continue;
+        }
         kachakacha::v2::app::SelectionRef ref;
         ref.entityId = id;
         mirrored.ordered.push_back(ref);
@@ -148,8 +224,15 @@ void V2MainWindow::RefreshThickenForSelectionChange()
     for (const EntityId& id : thicken_->mirror) {
         if (std::find(now.begin(), now.end(), id) == now.end()) {
             thicken_->input = kachakacha::v2::app::WithoutThickenSurface(thicken_->input, id);
+            thicken_->faces.erase(id);
             changed = true;
         }
+    }
+    for (const auto& ref : viewport_->Selection().ordered) {
+        if (!ref.pickedFaceIndex || !partShapes_.contains(ref.entityId.ToString())) continue;
+        const auto previous = thicken_->faces.find(ref.entityId);
+        if (previous == thicken_->faces.end() || previous->second.ref.pickedFaceIndex != ref.pickedFaceIndex)
+            changed = AddThickenFace(ref) || changed;
     }
     const auto& document = session_->GetDocument();
     for (const EntityId& id : now) {
@@ -172,6 +255,7 @@ void V2MainWindow::RefreshThickenForSelectionChange()
 void V2MainWindow::RefreshThickenPreview()
 {
     const auto input=thicken_->input;
+    const bool reversed = thicken_->reverseNormal;
     thicken_->outcome = kachakacha::v2::app::ThickenPreviewOutcome{};
     ReleaseThickenPreview(*thicken_);
     thicken_->builtEdges.clear();
@@ -192,37 +276,36 @@ void V2MainWindow::RefreshThickenPreview()
             return;
         }
     }
-    // 面ごとに実際に厚みを付ける。1 枚でも付けられなければ、どれも作らない(半分だけ
-    // 作れたことにしない)。
     RefreshThickenDock();
-    std::vector<std::vector<kachakacha::v2::geometry::Vector3>> lines;
+    using namespace kachakacha::v2;
+    const auto end=guideShapes_.find(input.targetPlane.ToString());
+    const ThickenSourceShape stop(end==guideShapes_.end()?KernelShapeHandle{}:end->second,
+        input.toPlane&&!input.targetFaceBrep.empty()?&input.targetFaceBrep:nullptr);
+    if (!stop.error.empty()) { thicken_->outcome.refusalJa=stop.error; return; }
+    std::vector<std::vector<geometry::Vector3>> lines;
     for (const EntityId& id : input.surfaces) {
         const auto found = guideShapes_.find(id.ToString());
+        const auto face = thicken_->faces.find(id);
+        const ThickenSourceShape source(found==guideShapes_.end()?KernelShapeHandle{}:found->second,
+            face==thicken_->faces.end()?nullptr:&face->second.brep);
         const auto* entity = session_->GetDocument().FindEntity(id);
         const std::string name = entity != nullptr ? entity->displayName : std::string("面");
-        if (found == guideShapes_.end()) {
-            thicken_->outcome.refusalJa = name + ": 面の形がまだありません";
+        if (!source.error.empty() || source.handle.value == 0) {
+            thicken_->outcome.refusalJa = name + ": " + (source.error.empty()?"面の形がまだありません":source.error);
             ReleaseThickenPreview(*thicken_);
             return;
         }
-        kachakacha::v2::modeling::KernelShapeHandle stop;
-        const bool snapshot = !input.targetFaceBrep.empty();
-        if (snapshot) {
-            const auto restored = kachakacha::v2::kernel::RestoreOutputShape(input.targetFaceBrep);
-            if (!restored.HasValue()) { thicken_->outcome.refusalJa=restored.FirstSummaryJa(); return; }
-            stop=restored.Value();
-        } else if (const auto end=guideShapes_.find(input.targetPlane.ToString());end!=guideShapes_.end()) stop=end->second;
         kachakacha::v2::modeling::ShapeMesh preparedMesh;
         std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>> preparedWires;
         const auto built = input.toPlane ? V2Calculation::Call(this,"終端の面まで計算しています…",
             [](const auto&... args){return kachakacha::v2::kernel::ThickenSurfaceToFace(args...);},
-            found->second,stop,frame,input.targetOffsetMm,tolerance)
-            : V2GeometryJob::Thicken(this,found->second,input.thicknessMm,
-                input.placement,frame,tolerance,true,input.correctOpposite,&preparedMesh,false,&preparedWires);
-        if(snapshot)kachakacha::v2::kernel::ReleaseShape(stop);
+            source.handle,stop.handle,frame,input.targetOffsetMm,tolerance)
+            : V2GeometryJob::Thicken(this,source.handle,input.thicknessMm,
+                EffectivePlacement(input.placement,reversed),frame,tolerance,true,input.correctOpposite,&preparedMesh,false,&preparedWires);
         if(thicken_->refreshPending||!thicken_->shelfShown||input.surfaces!=thicken_->input.surfaces
             ||input.thicknessMm!=thicken_->input.thicknessMm||input.placement!=thicken_->input.placement
             ||input.correctOpposite!=thicken_->input.correctOpposite
+            ||reversed!=thicken_->reverseNormal
             ||input.toPlane!=thicken_->input.toPlane||input.targetPlane!=thicken_->input.targetPlane
             ||input.targetOffsetMm!=thicken_->input.targetOffsetMm||input.targetFaceBrep!=thicken_->input.targetFaceBrep) {
             if(built.HasValue())kachakacha::v2::kernel::ReleaseShape(built.Value().handle);
@@ -250,7 +333,6 @@ void V2MainWindow::RefreshThickenPreview()
         thicken_->builtEdges.push_back(built.Value().edges);
         thicken_->builtThickness.push_back(built.Value().thicknessMm);
         if(!input.toPlane)thicken_->builtWires.emplace(built.Value().handle.value,std::move(preparedWires));
-        // 出来上がりの稜線。画面に出すのは、確定で文書へ入るその形。
         auto mesh = preparedMesh.Empty()?kachakacha::v2::kernel::BuildShapeMesh(built.Value().handle)
             :kachakacha::v2::base::Result<kachakacha::v2::modeling::ShapeMesh>::Success(std::move(preparedMesh));
         if (mesh.HasValue()) {
@@ -291,6 +373,8 @@ void V2MainWindow::RefreshThickenDock()
         lines.push_back(QString::fromStdString(line));
     }
     if(calculating)lines.front()=QStringLiteral("計算中です。3D表示と設定は操作できます。設定を変えると計算し直します。");
+    else if (thicken_->input.surfaces.empty()&&!thicken_->sourceHint.empty())
+        lines.front()=QString::fromStdString(thicken_->sourceHint);
     else if(!thicken_->input.surfaces.empty()&&!kachakacha::v2::app::ThickenReadyToBuild(thicken_->input))
         lines.front()=thicken_->input.toPlane?QStringLiteral("相手の作業平面を選んでください。")
             :QStringLiteral("厚みを0より大きくしてください。");
@@ -305,6 +389,11 @@ void V2MainWindow::RefreshThickenDock()
         ? QStringLiteral("境界ワイヤーを生成します。ソリッドは保存しません。")
         : thickenDock_->OutputMode()==kachakacha::v2::app::SolidOutputMode::Both
         ? QStringLiteral("ソリッドと独立した境界ワイヤーを生成します。") : QStringLiteral("ソリッドのみを生成します。"));
+    if (!thicken_->input.toPlane) lines.push_back(thicken_->input.placement == ThicknessPlacement::Inside
+        ? QStringLiteral("元の面を外面に固定します。矢印は材料が増える側を示します。")
+        : thicken_->input.placement == ThicknessPlacement::Outside
+        ? QStringLiteral("元の面を内面に固定します。矢印は材料が増える側を示します。")
+        : QStringLiteral("元の面を中央として両側に材料を作ります。"));
     // 面の名前を並べる(何枚でも)。
     std::string names;
     for (const EntityId& id : thicken_->input.surfaces) {
@@ -317,6 +406,7 @@ void V2MainWindow::RefreshThickenDock()
     thickenDock_->ShowInput(thicken_->input, QString::fromStdString(names), lines,
         thicken_->outcome.available&&boundariesReady&&!thicken_->refreshPending&&!V2GeometryJob::Active()
             &&!thicken_->built.empty()&&thicken_->built.size()==thicken_->input.surfaces.size());
+    thickenDock_->SetExtrusionMode(thicken_->fromExtrude, thicken_->reverseNormal);
     if(thicken_->shelfShown&&!lines.empty())SetStatus(QStringLiteral("厚み: ")+lines.front());
     ShowToolFooter(thicken_->shelfShown
             ? QString::fromStdString(kachakacha::v2::app::ThickenFooterLine(thicken_->input,
@@ -329,6 +419,7 @@ void V2MainWindow::RefreshThickenDock()
                 : "SURFACE " + std::to_string(index + 1)});
     }
     ShowRoleLabels(labels);
+    ShowThickenDirectionLabels();
 }
 
 void V2MainWindow::RefreshThickenAll()
@@ -352,6 +443,8 @@ void V2MainWindow::RefreshThickenAll()
 void V2MainWindow::ReselectThicken()
 {
     thicken_->input.surfaces.clear();
+    thicken_->faces.clear();
+    thicken_->sourceHint.clear();
     MirrorThickenToSelection();
     RefreshThickenAll();
 }
@@ -398,6 +491,16 @@ void V2MainWindow::EndThicken(bool keepTool)
 {
     V2GeometryJob::CancelPreview(this);
     thicken_->shelfShown = keepTool;
+    viewport_->CancelReferencePick();
+    if (!keepTool) {
+        thicken_->fromExtrude = false;
+        thicken_->reverseNormal = false;
+        thicken_->linearSelection = {};
+        thicken_->extrusionDraft.reset();
+        viewport_->SetToolCandidateFilter({});
+    }
+    thicken_->faces.clear();
+    thicken_->sourceHint.clear();
     if (keepTool) { thicken_->input.surfaces.clear(); thicken_->input.targetPlane = {}; thicken_->input.targetFaceBrep.clear(); }
     ReleaseThickenPreview(*thicken_);
     thicken_->builtEdges.clear();
@@ -422,7 +525,7 @@ void V2MainWindow::EndThicken(bool keepTool)
 
 namespace {
 kachakacha::v2::domain::ThickenSurfaceDefinition SavedThickness(
-    const kachakacha::v2::app::ThickenInputState& input,EntityId surface,double thickness)
+    const kachakacha::v2::app::ThickenInputState& input,EntityId surface,double thickness,bool reversed)
 {
     using namespace kachakacha::v2;
     domain::ThickenSurfaceDefinition definition;
@@ -434,7 +537,7 @@ kachakacha::v2::domain::ThickenSurfaceDefinition SavedThickness(
         definition.targetPlane=input.targetPlane;
         definition.targetOffsetMm=input.targetOffsetMm;
         definition.targetFaceBrep=input.targetFaceBrep;
-    } else definition.placement=static_cast<int>(input.placement);
+    } else definition.placement=static_cast<int>(EffectivePlacement(input.placement,reversed));
     return definition;
 }
 }
@@ -444,8 +547,7 @@ void V2MainWindow::ConfirmThicken()
 {
     if(thicken_->refreshing||V2GeometryJob::Active())return;
     if (thicken_->built.empty() || thicken_->built.size() != thicken_->input.surfaces.size()) {
-        SetStatus(QStringLiteral(
-            "厚み: まだ作れません。面と作り方(平面までなら相手も)を入れてください。"));
+        SetStatus(QStringLiteral("厚み: まだ作れません。面と作り方を確認してください。"));
         RefreshThickenDock();
         return;
     }
@@ -471,7 +573,7 @@ void V2MainWindow::ConfirmThicken()
     for (std::size_t index = 0; index < surfaces.size(); ++index) {
         v2ui::BoundaryLinks boundaries;
         EntityId part;
-        auto definition=SavedThickness(thicken_->input,surfaces[index],thickness[index]);
+        auto definition=SavedThickness(thicken_->input,surfaces[index],thickness[index],thicken_->reverseNormal);
         if(kachakacha::v2::app::IncludesWires(outputMode)) {
             const auto wires=BoundaryWiresFor(*thicken_,built[index],
                 session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm);
@@ -486,7 +588,6 @@ void V2MainWindow::ConfirmThicken()
             domain::FreezeDerivedDefinition frozen;frozen.frozenBrep=brep.Value();feature.definition=std::move(frozen);feature.displayName=std::string(label)+"（独立）";
             domain::Entity entity;entity.id=ids_->NextTyped<base::IdKind::Entity>();entity.createdBy=feature.id;
             entity.kind=domain::EntityKind::Part;entity.editPolicy=domain::EditPolicy::Frozen;
-            entity.groupId=session_->GetDocument().Snapshot().settings.activeGroupId;
             entity.displayName=app::UniqueDisplayName(session_->GetDocument().Snapshot(),entity.kind,feature.displayName);
             feature.outputs.push_back({"part",entity.id,entity.kind});
             const auto added=session_->GetDocument().Run(document::AddFeatureCommand(feature,{entity},label));
@@ -496,7 +597,13 @@ void V2MainWindow::ConfirmThicken()
             partShapes_[key]=built[index];
             partEdges_[key]=edges[index];
         } else if(makeSolid) {
-            std::vector<EntityId> inputs{surfaces[index]};
+            const auto face = thicken_->faces.find(surfaces[index]);
+            if (face != thicken_->faces.end()) {
+                definition.surface = AddFrozenToolFace(face->second.brep,
+                    face->second.ref.pickedFaceIndex ? "厚み元フェイス" : "厚み元の平面輪郭");
+                if (definition.surface.IsNil()) return;
+            }
+            std::vector<EntityId> inputs{definition.surface};
             if(toPlane)inputs.push_back(thicken_->input.targetPlane);
             part = AddPartFeature(kachakacha::v2::domain::FeatureType::ThickenSurface,
                 std::move(definition), built[index], edges[index], label, inputs,
@@ -511,7 +618,6 @@ void V2MainWindow::ConfirmThicken()
         return;
     }
     cleanup.dismiss();
-    // Transfer the preview only after the parts and boundary links have committed.
     if(makeSolid) {
         for(const auto handle:built) {
             const auto mesh=thicken_->builtMeshes.find(handle.value);

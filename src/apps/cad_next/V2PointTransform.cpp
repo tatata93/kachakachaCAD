@@ -78,6 +78,7 @@ document::CommandResult TransformDrawingPoint(document::Document& document, base
     copy.visibility = domain::Visibility::Visible;
     copy.revision = 0;
     copy.generatedFrom.reset();
+    copy.groupId.reset();
     feature.outputs.push_back({"point", copy.id, copy.kind});
     return document.Run(document::AddFeatureCommand(feature, {copy}, label));
 }

@@ -56,6 +56,7 @@ public:
     std::optional<bool> activeInput;
     std::function<void(bool)> armInput;
     std::function<void(int)> removeProfile;
+    std::function<void()> chooseSurfaceThickness;
 
     //! CADが選択をどう読んだかを映す。読み方が変わるたびに呼ぶ。
     void ShowPlan(const kachakacha::v2::app::ExtrudePlan& plan, const QString& targetNameJa,

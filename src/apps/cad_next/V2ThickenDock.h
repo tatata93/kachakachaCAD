@@ -39,6 +39,9 @@ public:
     std::function<void()> armSurface, armStop;
     std::function<void(int)> removeSurface;
     std::function<void(double)> changeOffset;
+    std::function<void()> chooseLinearExtrusion;
+    std::function<void(bool)> changeNormalDirection;
+    void SetExtrusionMode(bool active, bool reversed);
     void SetSurfaceItems(const QStringList& names) { surfaceRole_->SetItems(names); }
     void ShowStop(const QString& name) { stopRole_->value->setText(name); }
     void SetPickingStop(bool active) { stopRole_->arm->setChecked(active); surfaceRole_->arm->setChecked(!active); }
@@ -92,6 +95,7 @@ public:
 private:
     void BuildPlacementCards(QVBoxLayout* layout);
     void BuildCorrectionCards(QVBoxLayout* layout);
+    void BuildDirectionControls(QVBoxLayout* layout);
 
     V2RoleInput* surfaceRole_ = nullptr;
     V2RoleInput* stopRole_ = nullptr;
@@ -114,6 +118,8 @@ private:
     V2SolidOutputSelector* output_ = nullptr;
     QPushButton* cancel_ = nullptr;
     QPushButton* confirm_ = nullptr;
+    QPushButton* linearExtrusion_ = nullptr;
+    QPushButton* reverseNormal_ = nullptr;
     bool loading_ = false;
 
     std::function<void()> reselectHandler_;

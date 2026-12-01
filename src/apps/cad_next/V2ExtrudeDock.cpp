@@ -62,6 +62,12 @@ void V2ExtrudeDock::BuildHeaderAndInputRows(QVBoxLayout* layout)
     state_ = new QLabel(body_);
     state_->setWordWrap(true);
     layout->addWidget(state_);
+    auto* surfaceThickness = new QPushButton(QStringLiteral("面に沿う厚み"), body_);
+    surfaceThickness->setObjectName(QStringLiteral("extrudeSurfaceThickness"));
+    layout->addWidget(surfaceThickness);
+    QObject::connect(surfaceThickness, &QPushButton::clicked, this, [this] {
+        if (chooseSurfaceThickness) chooseSurfaceThickness();
+    });
     auto* note = new QLabel(QStringLiteral(
         "押す面・閉じた輪郭を選び、方向と距離を設定します。線上のクリックで1本ずつ追加・解除、内側のクリックで領域を選べます。"),
         body_);

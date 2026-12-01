@@ -425,6 +425,7 @@ void V2MainWindow::EndExtrudePreview(bool keepTool)
 //! 押し出しの棚を出して、読み取りを映す。
 void V2MainWindow::ShowExtrudeShelf(const kachakacha::v2::app::ExtrudePlan& plan)
 {
+    extrudeDock_->chooseSurfaceThickness = [this] { SwitchExtrusionDirectionMode(); };
     viewport_->setProperty("explicitProfilePicking",extrudeDock_->activeInput.has_value()&&!*extrudeDock_->activeInput);
     extrudeDock_->armInput = [this](bool target) {
         viewport_->setProperty("explicitProfilePicking",!target);

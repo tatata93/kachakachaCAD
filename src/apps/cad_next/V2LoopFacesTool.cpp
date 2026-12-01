@@ -927,7 +927,8 @@ std::vector<EntityId> V2LoopFacesTool::ReplaceWire(std::size_t selection,
         entity.construction = construction;
         entity.createdBy = feature.id;
         feature.outputs.push_back(FeatureOutput{"wire", entity.id, EntityKind::Wire});
-        const auto added = document.Run(AddFeatureCommand(feature, {entity}, label));
+        const auto added = document.Run(AddFeatureCommand(feature, {entity}, label,
+            kachakacha::v2::document::OutputGroup::PreserveExplicit));
         if (!added.committed) {
             window_.ReportDiagnostics(added.diagnostics);
             return {};

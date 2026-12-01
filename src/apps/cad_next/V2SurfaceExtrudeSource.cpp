@@ -94,19 +94,24 @@ kachakacha::v2::base::EntityId V2MainWindow::CommitSurfaceExtrudeFace() {
     if (shape == guideShapes_.end()) return {};
     const auto brep = kernel::CaptureOutputShape(shape->second);
     if (!brep.HasValue()) { ReportDiagnostics(brep.Diagnostics()); return {}; }
+    return AddFrozenToolFace(brep.Value(), "押し出し元フェイス");
+}
+
+kachakacha::v2::base::EntityId V2MainWindow::AddFrozenToolFace(std::string brep, const char* name) {
+    using namespace kachakacha::v2;
     domain::Feature feature;
     feature.id = ids_->NextTyped<base::IdKind::Feature>();
     feature.type = domain::FeatureType::FreezeDerived;
-    feature.displayName = "押し出し元フェイス";
+    feature.displayName = name;
     domain::FreezeDerivedDefinition definition;
-    definition.frozenBrep = brep.Value(); feature.definition = definition;
+    definition.frozenBrep = std::move(brep); feature.definition = std::move(definition);
     domain::Entity entity;
     entity.id = ids_->NextTyped<base::IdKind::Entity>(); entity.createdBy = feature.id;
     entity.kind = domain::EntityKind::GuideSurface; entity.displayName = feature.displayName;
     entity.editPolicy = domain::EditPolicy::Frozen;
     entity.visibility = domain::Visibility::Hidden;
     feature.outputs.push_back({"face", entity.id, entity.kind});
-    const auto added = session_->GetDocument().Run(document::AddFeatureCommand(feature, {entity}, "押し出し元の面"));
+    const auto added = session_->GetDocument().Run(document::AddFeatureCommand(feature, {entity}, name));
     if (!added.committed) { ReportDiagnostics(added.diagnostics); return {}; }
     return entity.id;
 }

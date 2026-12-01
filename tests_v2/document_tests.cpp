@@ -18,10 +18,12 @@ using kachakacha::v2::document::Document;
 using kachakacha::v2::document::DocumentSnapshot;
 using kachakacha::v2::document::Group;
 using kachakacha::v2::document::MoveEntitiesToGroupCommand;
+using kachakacha::v2::document::OutputGroup;
 using kachakacha::v2::document::RemoveFeatureCommand;
 using kachakacha::v2::document::RemoveGroupCommand;
 using kachakacha::v2::document::RemovePolicy;
 using kachakacha::v2::document::RenameEntityCommand;
+using kachakacha::v2::document::SetActiveGroupCommand;
 using kachakacha::v2::document::SetFeatureEnabledCommand;
 using kachakacha::v2::document::SetVisibilityCommand;
 using kachakacha::v2::document::UpdateFeatureDefinitionCommand;
@@ -330,6 +332,30 @@ KACHA_V2_TEST(document, editing_a_definition_keeps_the_output_id)
 }
 
 // ---- グループ ----
+
+KACHA_V2_TEST(document, generated_output_uses_active_group_and_replacement_stays_at_root)
+{
+    DeterministicIdGenerator ids(177);
+    Document document = NewDocument(ids);
+    Maker maker;
+    const Group parent{ids.NextTyped<IdKind::Group>(), "作業先", std::nullopt};
+    const Group child{ids.NextTyped<IdKind::Group>(), "作業先", parent.id};
+    Require(document.Run(AddGroupCommand(parent)).committed, "parent group added");
+    Require(document.Run(AddGroupCommand(child)).committed, "child group added");
+    const auto original=maker.MakePoint("元");
+    Require(document.Run(AddFeatureCommand(original.feature,{original.entity},"元")).committed,"root source added");
+    Require(document.Run(SetActiveGroupCommand(child.id)).committed,"nested destination activated by ID");
+    const auto replacement=maker.MakePoint("置換");
+    Require(document.Run(AddFeatureCommand(replacement.feature,{replacement.entity},"置換",
+        OutputGroup::PreserveExplicit)).committed,"replacement added");
+    const auto copy=maker.MakePoint("複製",{original.entity.id});
+    Require(document.Run(AddFeatureCommand(copy.feature,{copy.entity},"複製")).committed,"generated copy added");
+    Require(!document.FindEntity(original.entity.id)->groupId.has_value(),"original remains at root");
+    Require(!document.FindEntity(replacement.entity.id)->groupId.has_value(),"replacement remains at root");
+    Require(document.FindEntity(copy.entity.id)->groupId==child.id,"copy uses active group ID");
+    Require(document.FindFeature(copy.feature.id)->inputEntityIds==std::vector{original.entity.id},
+        "input provenance still refers to original");
+}
 
 KACHA_V2_TEST(document, removing_a_group_moves_its_contents_to_the_parent)
 {

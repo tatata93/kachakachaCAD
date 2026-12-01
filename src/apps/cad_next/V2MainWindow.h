@@ -530,11 +530,9 @@ public:
         const QString& labelJa, bool consumesFirstOnly, bool consumesInputs = true, bool perWire = false);
     void RunWireTransformEach(const kachakacha::v2::domain::TransformWireDefinition& definition,
         const QString& labelJa, bool consumesInputs);
-    //! 変換を線1本へ当てて、新しいワイヤーを1本作る。作れたら true。
     [[nodiscard]] bool TransformOneWire(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
-        kachakacha::v2::base::EntityId entityId, const QString& labelJa);
-    //! 部品 1 つに同じ変換を掛けた新しい部品を作る(P-18、V2PartPlaceCommands.cpp)。
+        kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource);
     [[nodiscard]] bool TransformOnePart(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         const kachakacha::v2::base::EntityId& partId, const QString& labelJa, bool replacesSource);
@@ -606,7 +604,7 @@ public:
         const kachakacha::v2::app::SurfaceJigPlan& plan);
     //! 厚みをどちらへ付けるか。外側・中央・内側。
     kachakacha::v2::fabrication::ThicknessPlacement thicknessPlacement_ =
-        kachakacha::v2::fabrication::ThicknessPlacement::Centered;
+        kachakacha::v2::fabrication::ThicknessPlacement::Inside;
     //! 作業平面の作り方を選ばせる。差し替えると、棚を開く代わりに答えを聞く(試験用)。
     void SetWorkPlaneChooser(
         std::function<std::optional<WorkPlaneChoice>(const WorkPlaneChoice&,
@@ -877,8 +875,13 @@ private:
     std::optional<kachakacha::v2::kernel::ContactResult> contactBase_;
     std::optional<kachakacha::v2::kernel::ContactResult> contactBuilt_;
     QString contactPreviewKey_;
-    //! 「厚み」の道具(指示書 matrix P-10、V2ThickenCommands.cpp)。
-    void RunThickenTool(bool toPlane = false);
+    void RunThickenTool(bool toPlane = false, bool fromExtrude = false);
+    void SwitchExtrusionDirectionMode();
+    [[nodiscard]] bool ExtrusionThicknessShown() const;
+    bool AddThickenFace(const kachakacha::v2::app::SelectionRef& ref);
+    void BeginThickenSourcePick();
+    void PrepareThickenProfile();
+    void ShowThickenDirectionLabels();
     void MirrorThickenToSelection();
     void RefreshThickenForSelectionChange();
     void RefreshThickenPreview();
@@ -893,7 +896,6 @@ private:
     void ApplyThickenThicknessMm(double value);
     void EndThicken(bool keepTool = false);
     void ConfirmThicken();
-    // ---- 「近似」を道具から始める(引継ぎ 2026-09-17 の 3)。V2ApproxCommands.cpp が持つ。
     [[nodiscard]] kachakacha::v2::domain::CreateFabricationModelDefinition
     ApproxBaseDefinition() const;
     void EvaluateApproxCandidates();
@@ -903,7 +905,6 @@ private:
     void MirrorApproxSourcesToSelection();
     void RefreshApproxForSelectionChange();
     void ChooseApproxCandidate(int candidate);
-    //! 作り方のカード(標準/少部品優先/精度優先/手動条件)。既定の候補を替える。
     void ChooseApproxPolicy(int policy);
     void ClearApproxSources();
     void EndApprox(bool keepTool = false);
@@ -1276,11 +1277,11 @@ public:
     [[nodiscard]] std::size_t FabricationPanelCount() const;
     using PartNumberSelection = V2PartNumberSelection;   // 形と説明は V2MainWindowTypes.h
     [[nodiscard]] PartNumberSelection ReadPartNumbers() const;
-    //! 棚の「曲げる部材」に書いた番号。0 起点。
     [[nodiscard]] std::vector<std::size_t> SelectedPartNumbers() const;
     bool HandleSurfaceExtrude(bool confirm);
     bool PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan& plan);
     kachakacha::v2::base::EntityId CommitSurfaceExtrudeFace();
+    kachakacha::v2::base::EntityId AddFrozenToolFace(std::string brep, const char* name);
     void BeginExtrudeStopPick();
     kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> SurfaceExtrudePreview(const kachakacha::v2::app::ExtrudeChoice& choice,
         kachakacha::v2::modeling::KernelShapeHandle source, double start, double end);
@@ -1294,7 +1295,6 @@ public:
         const kachakacha::v2::base::EntityId& id, const kachakacha::v2::geometry::Vector3& direction, double parameter) const;
     bool RebuildSurfaceExtrude(const kachakacha::v2::domain::ExtrudeDefinition& definition,
         const kachakacha::v2::base::EntityId& output, std::size_t ordinal);
-    //! 押し出す向き。矢印・下見・確定形状はすべてここから取る。
     [[nodiscard]] kachakacha::v2::geometry::Vector3 ExtrudeDirectionNow() const;
     //! 反転を掛ける前の押し出しの向き。反転は棚が持つので二重に掛けない。
     [[nodiscard]] kachakacha::v2::geometry::Vector3 ExtrudeBaseDirectionNow() const;

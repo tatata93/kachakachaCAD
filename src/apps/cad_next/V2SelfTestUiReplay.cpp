@@ -597,7 +597,8 @@ struct Replay {
     bool FileDialog(const QJsonObject& step)
     {
         const auto command=step["command"].toString();
-        if (command!="file.open" && command!="file.save_as" && command!="file.save") return false;
+        const bool exportConfirm=command=="export.confirm";
+        if (!exportConfirm && command!="file.open" && command!="file.save_as" && command!="file.save") return false;
         const bool cancel=step["cancel"].toBool();
         bool handled=false;
         QTimer watch;
@@ -620,7 +621,29 @@ struct Replay {
             if (cancel) handled=!dialog->isVisible();
         });
         watch.start();
-        return MenuCommand(w,command) && handled;
+        if (!exportConfirm) return MenuCommand(w,command) && handled;
+        auto* button=w.findChild<QPushButton*>("outputConfirm");
+        return button&&button->isVisible()&&Mouse(*button,button->rect().center())&&handled;
+    }
+
+    bool OutputOrbit(const QJsonObject& step)
+    {
+        auto* target=w.findChild<QWidget*>("outputPreview3d");
+        if (!target || !target->isVisible()) return false;
+        const QPointF start=target->rect().center();
+        const QPointF finish=start+QPointF(step["dx"].toDouble(),step["dy"].toDouble());
+        const auto send=[&](QEvent::Type type,QPointF point,Qt::MouseButton button,Qt::MouseButtons buttons){
+            QMouseEvent event(type,point,QPointF(target->mapToGlobal(point.toPoint())),button,buttons,Qt::NoModifier);
+            QApplication::sendEvent(target,&event);
+        };
+        const auto revision=w.Session().GetDocument().Revision();
+        send(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
+        for (int i=1;i<=8;++i) {
+            send(QEvent::MouseMove,start+(finish-start)*(i/8.),Qt::NoButton,Qt::LeftButton);
+            QApplication::processEvents();
+        }
+        send(QEvent::MouseButtonRelease,finish,Qt::LeftButton,Qt::NoButton);
+        return revision==w.Session().GetDocument().Revision();
     }
 
     bool Combo(const QJsonObject& step)
@@ -732,6 +755,7 @@ struct Replay {
         if(op=="point")return Point(step);
         if(op=="face")return Face(step);
         if(op=="viewport_gesture")return ViewportGesture(step);
+        if(op=="output_orbit")return OutputOrbit(step);
         if(op=="file_dialog")return FileDialog(step);
         if(op=="viewport_click"){
             auto& view=w.Viewport();

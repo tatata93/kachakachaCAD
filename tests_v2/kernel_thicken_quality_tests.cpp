@@ -963,7 +963,7 @@ KACHA_V2_TEST(thicken_quality, cubic_source_fold_is_localized_within_the_selecte
     for (bool transpose : {false, true}) {
         if (transpose) spline->ExchangeUV();
         const auto face = BRepBuilderAPI_MakeFace(spline, 1e-7).Face();
-        const auto found = kernel::detail::FindThickenSourceFold(face);
+        const auto found = kernel::detail::FindSourceSurfaceFold(face);
         Require(found.has_value(), "a rank loss with reversed normals is inside the selected trim");
         const double v = (1. - std::sqrt(1. - 8./11.)) * .5;
         const auto expected = spline->Value(transpose ? v : 1./6, transpose ? 1./6 : v);
@@ -973,7 +973,7 @@ KACHA_V2_TEST(thicken_quality, cubic_source_fold_is_localized_within_the_selecte
             "the reported point is on an analytic fold, in either parameter direction");
         const auto regular = BRepBuilderAPI_MakeFace(spline, 0., transpose ? .1 : 1.,
             0., transpose ? 1. : .1, 1e-7).Face();
-        Require(!kernel::detail::FindThickenSourceFold(regular),
+        Require(!kernel::detail::FindSourceSurfaceFold(regular),
             "folds outside the trimmed domain are not diagnosed");
     }
 }

@@ -13,6 +13,6 @@ namespace kachakacha::v2::kernel::detail {
 [[nodiscard]] bool ThickeningContainsSourceBounds(const TopoDS_Shape& source,
     const TopoDS_Shape& wall, double tolerance);
 // Diagnose an interior reversal of the source, independently of offset amount.
-[[nodiscard]] std::optional<gp_Pnt> FindThickenSourceFold(const TopoDS_Shape& source);
+[[nodiscard]] std::optional<gp_Pnt> FindSourceSurfaceFold(const TopoDS_Shape& source);
 }
 #endif

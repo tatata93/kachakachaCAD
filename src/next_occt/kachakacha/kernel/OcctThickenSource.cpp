@@ -201,13 +201,13 @@ bool ThickeningContainsSourceBounds(const TopoDS_Shape& source, const TopoDS_Sha
     } catch(const Standard_Failure&) { return false; }
 }
 
-std::optional<gp_Pnt> FindThickenSourceFold(const TopoDS_Shape& source)
+std::optional<gp_Pnt> FindSourceSurfaceFold(const TopoDS_Shape& source)
 {
     try {
         for (TopExp_Explorer e(source, TopAbs_FACE); e.More(); e.Next()) {
             const auto face = TopoDS::Face(e.Current());
             const BRepAdaptor_Surface surface(face, true);
-            if (surface.GetType() != GeomAbs_BSplineSurface) continue;
+            if (surface.GetType() != GeomAbs_BSplineSurface && surface.GetType() != GeomAbs_BezierSurface) continue;
             const bool cubicU = surface.UDegree() == 3 && !surface.IsURational();
             const bool cubicV = surface.VDegree() == 3 && !surface.IsVRational();
             if (!cubicU && !cubicV) continue;

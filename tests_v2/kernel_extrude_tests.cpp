@@ -16,6 +16,7 @@
 #include <TopExp_Explorer.hxx>
 #endif
 #include "kachakacha/kernel/OcctGuideSurface.h"
+#include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
 #include "kachakacha/kernel/OcctThicken.h"
@@ -26,6 +27,7 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <gp_Pln.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <NCollection_Array2.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopoDS_Face.hxx>
@@ -1031,6 +1033,35 @@ KACHA_V2_TEST(kernel_extrude, NativeCapWiresMatchSolidAndPreserveClosedLoops)
             Require(std::max(c.StartPoint().z,c.EndPoint().z)>9,"Side reaches actual stop");
         }
         ClearShapeCache();
+    }
+}
+
+KACHA_V2_TEST(kernel_extrude, CurvedPrismRejectsFoldedSourceAndKeepsMonotoneSource)
+{
+    using namespace kachakacha::v2::kernel;
+    for (bool folded : {false, true}) {
+        NCollection_Array2<gp_Pnt> poles(1, 3, 1, 4);
+        const double foldingY[] = {0., 4., -3., 1.};
+        for (int u = 1; u <= 3; ++u)
+            for (int v = 1; v <= 4; ++v)
+                poles.SetValue(u, v, gp_Pnt(u == 2 ? 1. : 0.,
+                    folded ? foldingY[v-1] : (v-1)/3., (u-1)*2.));
+        const occ::handle<Geom_BezierSurface> support = new Geom_BezierSurface(poles);
+        const auto source = StoreShape(BRepBuilderAPI_MakeFace(support, 1e-7).Face());
+        const auto before = CaptureOutputShape(source);
+        Require(before.HasValue(), "source captured");
+        const auto cached = CachedShapeCount();
+        const auto made = BuildSurfaceExtrude(source, {1,0,0}, 0., .3, Tolerance());
+        if (folded) {
+            Require(!made.HasValue(), "closed-looking prism with a folded section is refused");
+            Require(CachedShapeCount() == cached, "failed prism releases all transient solids");
+        } else {
+            Require(made.HasValue(), made.FirstSummaryJa());
+            RequireNear(made.Value().totalVolumeMm3, 1.2, 1e-8, "monotone curved prism is accepted");
+            for (const auto& part : made.Value().parts) ReleaseShape(part.handle);
+        }
+        Require(before.Value() == CaptureOutputShape(source).Value(), "source cap is retained");
+        ReleaseShape(source);
     }
 }
 

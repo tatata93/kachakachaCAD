@@ -244,7 +244,7 @@ std::string FocalPointDetail(const OffsetFocalPoint& point) {
 
 base::Diagnostic ThickenFailure(const TopoDS_Shape& source, std::string summary, std::string details)
 {
-    if (const auto fold = detail::FindThickenSourceFold(source)) {
+    if (const auto fold = detail::FindSourceSurfaceFold(source)) {
         std::ostringstream text;
         text << std::setprecision(8) << "元の面の内部 (" << fold->X() << ", " << fold->Y()
              << ", " << fold->Z() << ") mm で接線が止まり、面の法線が反転します。"

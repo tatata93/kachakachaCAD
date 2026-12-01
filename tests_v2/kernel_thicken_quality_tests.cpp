@@ -188,7 +188,13 @@ KACHA_V2_TEST(thicken_quality, focal_fold_rejection_respects_placement_and_rever
             if(made.HasValue()) {
                 test::RequireNear(made.Value().volumeMm3,pi*.25*(25-4)*height,1e-7,"outward wall analytic volume");
                 kernel::ReleaseShape(made.Value().handle);
-            } else Require(made.FirstSummaryJa()=="この厚みでは曲面の内側が折り返します。","focal fold has specific actionable reason");
+            } else {
+                Require(made.FirstSummaryJa()=="この厚みでは選んだ側で曲面が折り返します。",
+                    "focal fold has specific actionable reason");
+                const auto& detail=made.Diagnostics().front().detailsJa;
+                Require(detail.find(reversed ? "折返し距離 2 mm" : "折返し距離 -2 mm")!=std::string::npos,
+                    "focal diagnostic gives a distance signed in the source face orientation");
+            }
             Require(kernel::CachedShapeCount()==count,"placement check releases all temporary results");
         }
         const auto after=kernel::CaptureOutputShape(source);

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
 
 #ifdef KACHACAD_V2_WITH_OCCT
 
@@ -197,7 +199,14 @@ bool PlanarSheetWithCreases(const TopoDS_Shape& shape){
 } // namespace
 
 namespace {
-bool OffsetCrossesFocalPoint(const TopoDS_Shape& shape,double first,double last) {
+struct OffsetFocalPoint {
+    gp_Pnt position;
+    gp_Vec normal;
+    double offset;
+};
+
+std::optional<OffsetFocalPoint> FindOffsetFocalPoint(const TopoDS_Shape& shape,double first,double last) {
+    std::optional<OffsetFocalPoint> closest;
     for(TopExp_Explorer e(shape,TopAbs_FACE);e.More();e.Next()) {
         const auto face=TopoDS::Face(e.Current());BRepAdaptor_Surface surface(face,true);
         const int nu=surface.NbUIntervals(GeomAbs_CN),nv=surface.NbVIntervals(GeomAbs_CN);
@@ -215,10 +224,22 @@ bool OffsetCrossesFocalPoint(const TopoDS_Shape& shape,double first,double last)
             const double mean=(l*G-2*m*F+n*E)/(2*area),gaussian=(l*n-m*m)/area;
             const double delta=std::sqrt(std::max(0.0,mean*mean-gaussian));
             for(double k:{mean-delta,mean+delta})for(double distance:{first,last})
-                if(std::isfinite(k)&&1-distance*k<=1e-9)return true;
+                if(std::isfinite(k)&&1-distance*k<=1e-9
+                    &&(!closest||std::abs(k*closest->offset)>1))
+                    closest=OffsetFocalPoint{p,normal,1/k};
         }
     }
-    return false;
+    return closest;
+}
+
+std::string FocalPointDetail(const OffsetFocalPoint& point) {
+    std::ostringstream text;
+    text << std::setprecision(8) << "局所的な曲率半径を超える厚みです。"
+         << "折り返す位置 (" << point.position.X() << ", " << point.position.Y() << ", "
+         << point.position.Z() << ") mm、面の法線 (" << point.normal.X() << ", "
+         << point.normal.Y() << ", " << point.normal.Z() << ")、"
+         << "法線に沿った折返し距離 " << point.offset << " mm。厚みを小さくするか面を見直してください。";
+    return text.str();
 }
 }
 
@@ -267,9 +288,8 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     try {
         const double endOffset=placement==fabrication::ThicknessPlacement::Inside?-thicknessMm:
             placement==fabrication::ThicknessPlacement::Centered?thicknessMm*.5:thicknessMm;
-        if(OffsetCrossesFocalPoint(face,startOffset,endOffset))return Out::Failure(MakeError(kThickenFailed,
-            "この厚みでは曲面の内側が折り返します。",
-            "局所的な曲率半径を超える厚みです。厚みを小さくするか、外側付けへ切り替えてください。元の面は変更していません。"));
+        if(const auto focal=FindOffsetFocalPoint(face,startOffset,endOffset))return Out::Failure(MakeError(kThickenFailed,
+            "この厚みでは選んだ側で曲面が折り返します。", FocalPointDetail(*focal)));
     } catch(const Standard_Failure&) {
         // A preliminary differential check is optional; the authoritative
         // construction and validity checks below retain their existing refusal.

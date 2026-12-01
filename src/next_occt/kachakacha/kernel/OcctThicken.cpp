@@ -241,6 +241,18 @@ std::string FocalPointDetail(const OffsetFocalPoint& point) {
          << "法線に沿った折返し距離 " << point.offset << " mm。厚みを小さくするか面を見直してください。";
     return text.str();
 }
+
+base::Diagnostic ThickenFailure(const TopoDS_Shape& source, std::string summary, std::string details)
+{
+    if (const auto fold = detail::FindThickenSourceFold(source)) {
+        std::ostringstream text;
+        text << std::setprecision(8) << "元の面の内部 (" << fold->X() << ", " << fold->Y()
+             << ", " << fold->Z() << ") mm で接線が止まり、面の法線が反転します。"
+             << "折り返さない面を指定するか、元の輪郭から面を作り直してください。";
+        return MakeError(kThickenFailed, "元の面が折り返しているため、厚みを確定できません。", text.str());
+    }
+    return MakeError(kThickenFailed, std::move(summary), std::move(details));
+}
 }
 
 Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
@@ -318,6 +330,10 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     const double signedThickness=placement==fabrication::ThicknessPlacement::Inside ? -thicknessMm : thicknessMm;
     const auto built = folded ? *folded : ThickSolid(base, signedThickness,tolerance);
     if (!built.HasValue()) {
+        if (!built.Diagnostics().empty() && built.Diagnostics().front().code == kThickenFailed) {
+            return Out::Failure(ThickenFailure(face,
+                built.FirstSummaryJa(), built.Diagnostics().front().detailsJa));
+        }
         return Out::Failure(built.Diagnostics());
     }
     ThickenedSolid made;
@@ -387,7 +403,7 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     }catch(const Standard_Failure&){} // Preserve the refusal when native union cannot make one safe solid.
     if (!checked.HasValue() || !checked.Value().Ok()) {
         ReleaseShape(made.handle);
-        if(!checked.HasValue())return Out::Failure(MakeError(kThickenFailed,
+        if(!checked.HasValue())return Out::Failure(ThickenFailure(face,
             "厚みを付けた形の安全性を確認できませんでした。",
             checked.FirstSummaryJa()+(checked.Diagnostics().empty()?std::string():
                 "\n"+checked.Diagnostics().front().detailsJa)));
@@ -396,7 +412,7 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
             : !checked.Value().selfIntersectionFree
                 ? "厚み面の接続・境界の整合性または自己交差の検査に失敗しました。"
                 : "閉じた形の体積または内外の向きが不正です。";
-        return Out::Failure(MakeError(kThickenFailed,
+        return Out::Failure(ThickenFailure(face,
             "厚みを付けた形の安全検査に失敗したため、部品を作りませんでした。",
             std::string(reason)+"厚みを小さくするか、急な折れや巻き縁を別部品にしてください。"));
     }

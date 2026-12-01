@@ -11,6 +11,7 @@
 #include "kachakacha/kernel/OcctIntersectionPartition.h"
 #include "kachakacha/kernel/OcctBoundaryCurves.h"
 #include "kachakacha/kernel/OcctSpanThicken.h"
+#include "kachakacha/kernel/OcctThickenSource.h"
 #include "kachakacha/kernel/OcctPlanarSplineThicken.h"
 #include "kachakacha/kernel/OcctBilinearSupport.h"
 #include <cmath>
@@ -948,6 +949,32 @@ KACHA_V2_TEST(thicken_quality, open_spline_panel_with_notch_and_diagonal_hole_ha
         GProp_GProps result;kernel::detail::VolumeProperties(solid,result,true);
         test::RequireNear(result.Mass(),reverse?-expected:expected,expected*1e-8,"native trimmed spline analytic prism volume");
         test::RequireNear(result.CentreOfMass().Distance(center),0,1e-8,"native trimmed spline polynomial analytic centroid");solid.Reverse();
+    }
+}
+
+KACHA_V2_TEST(thicken_quality, cubic_source_fold_is_localized_within_the_selected_trim)
+{
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 4);
+    const std::array heights{0., 4., -3., 1.};
+    for (int u = 1; u <= 3; ++u) for (int v = 1; v <= 4; ++v)
+        poles.SetValue(u, v, gp_Pnt((u-1)*4., heights[v-1], u == 2 ? 2. : 0.));
+    const occ::handle<Geom_Surface> bezier = new Geom_BezierSurface(poles);
+    const auto spline = GeomConvert::SurfaceToBSplineSurface(bezier);
+    for (bool transpose : {false, true}) {
+        if (transpose) spline->ExchangeUV();
+        const auto face = BRepBuilderAPI_MakeFace(spline, 1e-7).Face();
+        const auto found = kernel::detail::FindThickenSourceFold(face);
+        Require(found.has_value(), "a rank loss with reversed normals is inside the selected trim");
+        const double v = (1. - std::sqrt(1. - 8./11.)) * .5;
+        const auto expected = spline->Value(transpose ? v : 1./6, transpose ? 1./6 : v);
+        // The algorithm may report either of the two interior reversals.
+        const auto other = spline->Value(transpose ? 1.-v : 1./6, transpose ? 1./6 : 1.-v);
+        Require(std::min(found->Distance(expected), found->Distance(other)) < 1e-7,
+            "the reported point is on an analytic fold, in either parameter direction");
+        const auto regular = BRepBuilderAPI_MakeFace(spline, 0., transpose ? .1 : 1.,
+            0., transpose ? 1. : .1, 1e-7).Face();
+        Require(!kernel::detail::FindThickenSourceFold(regular),
+            "folds outside the trimmed domain are not diagnosed");
     }
 }
 

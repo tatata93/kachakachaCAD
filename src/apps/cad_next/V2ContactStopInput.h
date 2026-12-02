@@ -19,6 +19,8 @@ public:
     using Targets = std::vector<kachakacha::v2::kernel::ContactStopTarget>;
     [[nodiscard]] kachakacha::v2::base::Result<Targets> Resolve(
         const std::vector<kachakacha::v2::base::EntityId>& sources) const;
+    void RememberPreviewTargets(const Targets& targets);
+    [[nodiscard]] bool PreviewTargetsMatch(const std::vector<kachakacha::v2::base::EntityId>& sources) const;
     [[nodiscard]] kachakacha::v2::base::EntityId AddFixedPart(
         kachakacha::v2::modeling::KernelShapeHandle handle, const char* name);
 
@@ -39,6 +41,7 @@ private:
     QComboBox* mode_ = nullptr;
     V2RoleInput* role_ = nullptr;
     std::vector<Pick> picks_;
+    Targets previewTargets_;
     bool available_ = true;
     bool armed_ = false;
     bool hasFaceColors_ = false;

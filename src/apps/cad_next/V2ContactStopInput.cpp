@@ -68,6 +68,7 @@ void V2ContactStopInput::Reset()
     const QSignalBlocker blocked(mode_);
     mode_->setCurrentIndex(0);
     picks_.clear();
+    previewTargets_.clear();
     Refresh();
 }
 
@@ -170,6 +171,20 @@ base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(
         }
     }
     return Result::Success(std::move(result));
+}
+
+void V2ContactStopInput::RememberPreviewTargets(const Targets& targets)
+{
+    previewTargets_ = targets;
+}
+
+bool V2ContactStopInput::PreviewTargetsMatch(const std::vector<base::EntityId>& sources) const
+{
+    const auto current = Resolve(sources);
+    return current.HasValue() && std::equal(previewTargets_.begin(),previewTargets_.end(),
+        current.Value().begin(),current.Value().end(),[](const auto& a,const auto& b) {
+            return a.shape.value == b.shape.value && a.face == b.face;
+        });
 }
 
 base::EntityId V2ContactStopInput::AddFixedPart(modeling::KernelShapeHandle handle, const char* name)

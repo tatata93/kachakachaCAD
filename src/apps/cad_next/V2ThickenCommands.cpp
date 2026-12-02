@@ -116,6 +116,7 @@ auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
     using namespace kachakacha::v2;
     const auto targets = contact.Resolve(input.surfaces);
     if (!targets.HasValue()) return base::Result<kernel::ThickenedSolid>::Failure(targets.Diagnostics());
+    contact.RememberPreviewTargets(targets.Value());
     return V2Calculation::Call(&window, "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
         source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
 }
@@ -563,14 +564,18 @@ kachakacha::v2::domain::ThickenSurfaceDefinition SavedThickness(
 void V2MainWindow::ConfirmThicken()
 {
     if(thicken_->refreshing||V2GeometryJob::Active())return;
+    const bool toPlane = thicken_->input.toPlane;
+    auto* contact = thickenDock_->ContactStop();
+    const bool stopped = !toPlane && contact && contact->Active();
+    if (stopped && !contact->PreviewTargetsMatch(thicken_->input.surfaces)) {
+        RefreshThickenAll();
+        return;
+    }
     if (thicken_->built.empty() || thicken_->built.size() != thicken_->input.surfaces.size()) {
         SetStatus(QStringLiteral("厚み: まだ作れません。面と作り方を確認してください。"));
         RefreshThickenDock();
         return;
     }
-    const bool toPlane = thicken_->input.toPlane;
-    auto* contact = thickenDock_->ContactStop();
-    const bool stopped = !toPlane && contact && contact->Active();
     if (stopped && thicken_->previewRevision != session_->GetDocument().Revision()) {
         RefreshThickenAll();
         return;

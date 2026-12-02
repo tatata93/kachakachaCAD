@@ -564,19 +564,16 @@ kachakacha::v2::domain::ThickenSurfaceDefinition SavedThickness(
 void V2MainWindow::ConfirmThicken()
 {
     if(thicken_->refreshing||V2GeometryJob::Active())return;
-    const bool toPlane = thicken_->input.toPlane;
-    auto* contact = thickenDock_->ContactStop();
-    const bool stopped = !toPlane && contact && contact->Active();
-    if (stopped && !contact->PreviewTargetsMatch(thicken_->input.surfaces)) {
-        RefreshThickenAll();
-        return;
-    }
     if (thicken_->built.empty() || thicken_->built.size() != thicken_->input.surfaces.size()) {
         SetStatus(QStringLiteral("厚み: まだ作れません。面と作り方を確認してください。"));
         RefreshThickenDock();
         return;
     }
-    if (stopped && thicken_->previewRevision != session_->GetDocument().Revision()) {
+    const bool toPlane = thicken_->input.toPlane;
+    auto* contact = thickenDock_->ContactStop();
+    const bool stopped = !toPlane && contact && contact->Active();
+    if (stopped && (thicken_->previewRevision != session_->GetDocument().Revision()
+                   || !contact->PreviewTargetsMatch(thicken_->input.surfaces))) {
         RefreshThickenAll();
         return;
     }

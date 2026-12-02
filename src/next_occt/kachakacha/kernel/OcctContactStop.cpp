@@ -14,6 +14,7 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <BOPAlgo_Splitter.hxx>
 #include <Adaptor3d_Curve.hxx>
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -477,7 +478,90 @@ bool OverlapsSolid(const TopoDS_Shape& result, const TopoDS_Shape& obstacle, dou
 struct StoppedShape {
     TopoDS_Shape shape;
     bool changed = false;
+    bool relievedJunction = false;
 };
+
+constexpr double kContactJunctionReliefMm = 0.001;
+
+struct ContactEdgeUse {
+    int exterior = 0;
+    bool internalOnStart = false;
+};
+
+std::optional<TopoDS_Shape> RelieveContactJunction(const TopoDS_Shape& shape, const TopoDS_Shape& source,
+    const gp_Vec& travel, double tolerance)
+{
+    if (travel.Magnitude() < 100 * kContactJunctionReliefMm) return {};
+    const BRepAdaptor_Surface sourceSurface(TopoDS::Face(source));
+    const auto start = sourceSurface.Plane();
+    const gp_Dir advance(travel);
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
+    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
+    std::vector<ContactEdgeUse> counts(static_cast<std::size_t>(edges.Extent() + 1));
+    for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) {
+        const BRepAdaptor_Surface surface(TopoDS::Face(f.Current()));
+        const bool onStart = surface.GetType() == GeomAbs_Plane
+            && surface.Plane().Axis().Direction().IsParallel(start.Axis().Direction(), Precision::Angular())
+            && start.Distance(surface.Plane().Location()) <= tolerance;
+        for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More(); e.Next()) {
+            auto& use = counts[static_cast<std::size_t>(edges.FindIndex(e.Current()))];
+            if (e.Current().Orientation() == TopAbs_INTERNAL) use.internalOnStart |= onStart;
+            else ++use.exterior;
+        }
+    }
+
+    std::optional<std::pair<gp_Pnt, gp_Pnt>> upright;
+    std::vector<std::pair<gp_Pnt, gp_Pnt>> atStart;
+    for (int i = 1; i <= edges.Extent(); ++i) {
+        const auto& use = counts[static_cast<std::size_t>(i)];
+        const auto edge = TopoDS::Edge(edges(i));
+        if (BRep_Tool::Degenerated(edge)) continue;
+        const bool onStart = use.exterior == 2 && use.internalOnStart;
+        if (!onStart && (use.exterior == 0 || use.exterior == 2)) continue;
+        if (!onStart && use.exterior != 4) return {};
+        const BRepAdaptor_Curve curve(edge);
+        if (curve.GetType() != GeomAbs_Line) {
+            if (!onStart) return {};
+            continue;
+        }
+        const auto a = curve.Value(curve.FirstParameter());
+        const auto b = curve.Value(curve.LastParameter());
+        if (onStart) {
+            if (start.Distance(a) <= tolerance && start.Distance(b) <= tolerance) atStart.emplace_back(a,b);
+        } else {
+            if (upright || !curve.Line().Direction().IsParallel(advance, Precision::Angular())) return {};
+            upright = start.Distance(a) <= start.Distance(b) ? std::pair{a,b} : std::pair{b,a};
+        }
+    }
+    if (!upright || start.Distance(upright->first) > tolerance) return {};
+    std::vector axes{*upright};
+    for (const auto& segment : atStart) {
+        if (upright->first.Distance(segment.first) <= tolerance || upright->first.Distance(segment.second) <= tolerance)
+            axes.push_back(segment);
+    }
+    if (axes.size() > 2) return {};
+
+    // Two regions joined only at an edge do not bound a printable body.
+    // Clear the detected junction, including its endpoint, with a bounded cut.
+    constexpr double endMargin = 10 * kContactJunctionReliefMm;
+    auto relieved = shape;
+    for (const auto& [a,b] : axes) {
+        const gp_Vec axis(a,b);
+        if (axis.Magnitude() <= tolerance) return {};
+        const gp_Dir direction(axis);
+        BRepPrimAPI_MakeCylinder cutter(gp_Ax2(a.Translated(-endMargin * gp_Vec(direction)),direction),
+            kContactJunctionReliefMm, axis.Magnitude() + 2 * endMargin);
+        BRepAlgoAPI_Cut cut;
+        if (!Perform(cut, relieved, cutter.Shape())) return {};
+        const auto solid = OnlySolid(cut.Shape());
+        if (!solid) return {};
+        relieved = *solid;
+    }
+    const ShapeGuard guard{StoreShape(relieved)};
+    const auto check = CheckSolidForExport(guard.handle, tolerance);
+    if (!check.HasValue() || !check.Value().Ok()) return {};
+    return relieved;
+}
 
 bool HasInjectiveProjection(const Geom_BezierSurface& surface, const gp_Vec& direction, double tolerance)
 {
@@ -787,8 +871,14 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     TopoDS_Shape shape;
     if (!LookupShape(owned.handle, shape))
         return Result::Failure(Failure("厚みの下見を読み取れません。"));
-    return TrimAtContacts(shape, source, ThicknessTravel(source, thickness, placement, tolerance.modelLinearMm), targets,
-        tolerance.modelLinearMm);
+    const auto sweep = ThicknessTravel(source, thickness, placement, tolerance.modelLinearMm);
+    auto stopped = TrimAtContacts(shape, source, sweep, targets, tolerance.modelLinearMm);
+    const auto* travel = std::get_if<gp_Vec>(&sweep);
+    if (source.ShapeType() == TopAbs_FACE && travel && stopped.HasValue() && stopped.Value().changed) {
+        if (const auto relieved = RelieveContactJunction(stopped.Value().shape, source, *travel, tolerance.modelLinearMm))
+            return Result::Success({*relieved, true, true});
+    }
+    return stopped;
 }
 #endif
 } // namespace
@@ -854,6 +944,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
         if (!first.HasValue()) return Result::Failure(first.Diagnostics());
         auto shape = first.Value().shape;
         bool shortened = first.Value().changed;
+        bool relieved = first.Value().relievedJunction;
         if (centered) {
             const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
                 fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite);
@@ -863,6 +954,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
                 return Result::Failure(Failure("両側の厚みを閉じた部品へ結合できません。"));
             shape = *OnlySolid(fuse.Shape());
             shortened = shortened || second.Value().changed;
+            relieved = relieved || second.Value().relievedJunction;
         }
         const auto handle = StoreShape(shape);
         const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, centered || shortened);
@@ -877,9 +969,10 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
         const auto wires = OutputBoundaryWires(handle, tolerance.modelLinearMm);
         if (wires.HasValue())
             for (const auto& wire : wires.Value()) result.edges.insert(result.edges.end(), wire.begin(), wire.end());
-        return Result::Success(std::move(result), {base::MakeInformation("KER-I006", shortened
-            ? "最初に接触した位置で厚みを切り詰めました。"
-            : "指定した厚みの範囲に、接触停止で切り詰める箇所はありません。")});
+        std::string message = shortened ? "最初に接触した位置で厚みを切り詰めました。"
+            : "指定した厚みの範囲に、接触停止で切り詰める箇所はありません。";
+        if (relieved) message += "\n線で接していた箇所に、半径0.001 mmの逃げを設けました。";
+        return Result::Success(std::move(result), {base::MakeInformation("KER-I006", std::move(message))});
     } catch (const Standard_Failure&) {
         return Result::Failure(Failure("形状の演算中にエラーが起きました。"));
     }

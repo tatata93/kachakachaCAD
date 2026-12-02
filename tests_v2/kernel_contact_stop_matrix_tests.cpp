@@ -167,6 +167,25 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToPlane)
     Compare(ShapeKind::Plane,ShapeKind::Plane,true);
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarThicknessWithALineOnlyJunction)
+{
+    const auto source = TestFace(ShapeKind::Plane,0,10,0);
+    BRepBuilderAPI_MakePolygon triangle(gp_Pnt(10,5,0), gp_Pnt(8,8,0), gp_Pnt(9,6,.2), true);
+    const auto stop = BRepBuilderAPI_MakeFace(triangle.Wire(),true).Face();
+    const auto result = kernel::ThickenUntilContact(kernel::StoreShape(source),.3,
+        fabrication::ThicknessPlacement::Outside,{{kernel::StoreShape(stop),{}}},
+        geometry::GeometryTolerance{},false);
+    Require(result.HasValue(),FailureOf(result));
+    Require(result.FirstSummaryJa().find("逃げ") != std::string::npos, "local contact relief is reported");
+    const auto handle = result.Value().handle;
+    VerifyRays(source,{stop},handle,Operation::Thickness,true);
+    const auto step = kernel::BuildStepText(handle,1e-6);
+    const auto stl = kernel::BuildBinaryStl(handle,.02);
+    Require(step.HasValue(),FailureOf(step));
+    Require(stl.HasValue(),FailureOf(stl));
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToCurved)
 {
     Compare(ShapeKind::Plane,ShapeKind::Curved,false);

@@ -102,7 +102,7 @@ def image(name,caption,prefix='../images/'):
 
 def ui_figure(ident,name,phase=''):
     if ident=='file.settings':
-        return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="自動保存の設定と復元用コピー一覧"></a><figcaption>ファイルの設定画面です。保存間隔と保存方式を選んで適用します。下の一覧から復元用コピーを開けます。</figcaption></figure>'''
+        return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="自動保存の設定と復元用コピー一覧"></a><figcaption>保存間隔と保存方式を選んで適用します。下の一覧から復元用コピーを開けます。この図は設定例です。復元した図面の完成画像とは限りません。</figcaption></figure>'''
     return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="{e(name)}の画面構成の参考"></a><figcaption><b>画面の読む順：</b>上部で道具 → 右ペインで現在の役割と数値 → 中央の強調 → 下部の状態・確定。右の項目が見えない時はペイン内をスクロールします。<br>この実画面は既存操作試験の一場面で、下の数値例の完成画像とは限りません。{e(phase)}</figcaption></figure>'''
 
 def variant_figure(ident,index,title,unavailable=False):

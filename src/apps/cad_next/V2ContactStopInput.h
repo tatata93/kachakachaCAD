@@ -41,4 +41,5 @@ private:
     std::vector<Pick> picks_;
     bool available_ = true;
     bool armed_ = false;
+    bool hasFaceColors_ = false;
 };

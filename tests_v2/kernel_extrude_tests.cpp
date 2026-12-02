@@ -1139,6 +1139,36 @@ KACHA_V2_TEST(kernel_extrude, ContactStopCanTrimCurvedThicknessWithSeparatingFac
     ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_extrude, CurvedThicknessDistinguishesAStartingJoinFromAnInteriorStop)
+{
+    using namespace kachakacha::v2::kernel;
+    using kachakacha::v2::fabrication::ThicknessPlacement;
+    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+    for (int u = 0; u < 3; ++u) for (int v = 0; v < 3; ++v)
+        poles.SetValue(u+1,v+1,gp_Pnt(5*u,5*v,.02*((u==2)+(v==2))));
+    const Handle(Geom_BezierSurface) surface = new Geom_BezierSurface(poles);
+    const auto source = StoreShape(BRepBuilderAPI_MakeFace(surface,0,1,0,1,1e-7).Face());
+    const auto joined = StoreShape(BRepBuilderAPI_MakeFace(surface,.1,.9,.1,.9,1e-7).Face());
+    const auto stop = StoreShape(BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(0,0,.20),gp_Dir(0,0,1)),-1,11,-1,11).Face());
+    const auto nominal = ThickenSurface(source,.30,ThicknessPlacement::Outside,Tolerance());
+    Require(nominal.HasValue(),nominal.FirstSummaryJa());
+    const auto unchanged = ThickenUntilContact(source,.30,ThicknessPlacement::Outside,
+        {{joined,{}}},Tolerance(),false);
+    Require(unchanged.HasValue(),unchanged.FirstSummaryJa());
+    RequireNear(unchanged.Value().volumeMm3,nominal.Value().volumeMm3,1e-7,
+        "An exactly coincident, trimmed joining guide does not shorten curved thickness");
+    const auto clipped = ThickenUntilContact(source,.30,ThicknessPlacement::Outside,
+        {{joined,{}},{stop,{}}},Tolerance(),false);
+    Require(clipped.HasValue(),clipped.FirstSummaryJa());
+    RequireNear(DistanceToShapeSurface(clipped.Value().handle,{5,5,.20}).Value(),0,1e-7,
+        "The terminating cap lies on the real stop");
+    RequireNear(DistanceToShapeSurface(clipped.Value().handle,{5,5,.01}).Value(),0,1e-7,
+        "The original curved surface is retained");
+    Require(clipped.Value().volumeMm3 < unchanged.Value().volumeMm3, "Interior stop removes rear material");
+    ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_extrude, ContactStopFollowsFiniteCompoundCurvedBSpline)
 {
     using namespace kachakacha::v2::kernel;

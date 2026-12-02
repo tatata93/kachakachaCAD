@@ -20,8 +20,12 @@
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepFill.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
@@ -100,18 +104,51 @@ TopoDS_Shape FacesOf(const TopoDS_Shape& shape)
 
 enum class Contact { None, Hit, Failed };
 
-Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
-    double areaLimit, TopoDS_Shape& inside)
+bool HasInteriorWitness(const TopoDS_Shape& solid, const TopoDS_Shape& boundary,
+    const TopoDS_Face& face, double tolerance)
 {
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    if (!(std::isfinite(u0) && std::isfinite(u1) && std::isfinite(v0) && std::isfinite(v1))) return false;
+    BRepAdaptor_Surface surface(face);
+    BRepClass3d_SolidClassifier solidClassifier(solid);
+    Bnd_Box bounds;
+    BRepBndLib::Add(solid,bounds,false);
+    constexpr int samples = 9;
+    for (int u = 0; u < samples; ++u) {
+        for (int v = 0; v < samples; ++v) {
+            const gp_Pnt2d uv(std::lerp(u0,u1,(u+.5)/samples),std::lerp(v0,v1,(v+.5)/samples));
+            const auto p = surface.Value(uv.X(),uv.Y());
+            if (bounds.IsOut(p) || BRepClass_FaceClassifier(face,uv,Precision::PConfusion()).State() != TopAbs_IN)
+                continue;
+            solidClassifier.Perform(p,tolerance);
+            if (solidClassifier.State() != TopAbs_IN) continue;
+            const BRepExtrema_DistShapeShape distance(BRepBuilderAPI_MakeVertex(p).Vertex(),boundary);
+            if (distance.IsDone() && distance.Value() > tolerance) return true;
+        }
+    }
+    return false;
+}
+
+Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
+    double tolerance, TopoDS_Shape& inside, bool verifyCoincidence = false)
+{
+    const double areaLimit = tolerance * tolerance;
     BRepAlgoAPI_Common intersection;
     if (!Perform(intersection, solid, face)) return Contact::Failed;
     if (Area(intersection.Shape()) <= areaLimit) return Contact::None;
     // Coincident joins at the beginning, along the sides or at the nominal
     // end are already in contact. They must not shadow their own sweep.
     BRepAlgoAPI_Cut interior;
-    if (!Perform(interior, intersection.Shape(), FacesOf(solid))) return Contact::Failed;
+    const auto boundary = FacesOf(solid);
+    if (!Perform(interior, intersection.Shape(), boundary)) return Contact::Failed;
     inside = interior.Shape();
-    return Area(inside) > areaLimit ? Contact::Hit : Contact::None;
+    if (Area(inside) > areaLimit) return Contact::Hit;
+    // A close, separately fitted surface can be treated as coincident by a
+    // Boolean even with points inside the material. Check a witness before
+    // accepting that classification in the general normal-thickness path.
+    if (verifyCoincidence && HasInteriorWitness(solid,boundary,face,tolerance)) return Contact::Hit;
+    return Contact::None;
 }
 
 std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
@@ -369,7 +406,7 @@ bool TryPlanarShadow(TopoDS_Shape& shape, const TopoDS_Face& face, const gp_Vec&
 }
 
 bool KeepSourceSide(TopoDS_Shape& result, const TopoDS_Shape& source,
-    const std::vector<TopoDS_Face>& separators, double areaLimit)
+    const std::vector<TopoDS_Face>& separators, double tolerance)
 {
     BOPAlgo_Splitter split;
     split.SetNonDestructive(true);
@@ -383,14 +420,14 @@ bool KeepSourceSide(TopoDS_Shape& result, const TopoDS_Shape& source,
         ++count;
         BRepAlgoAPI_Common connection;
         if (!Perform(connection, solids.Current(), source)) return false;
-        if (Area(connection.Shape()) <= areaLimit) continue;
+        if (Area(connection.Shape()) <= tolerance * tolerance) continue;
         if (!kept.IsNull()) return false;
         kept = solids.Current();
     }
     if (count < 2 || kept.IsNull()) return false;
     for (const auto& separator : separators) {
         TopoDS_Shape remaining;
-        if (InsidePatch(kept, separator, areaLimit, remaining) != Contact::None) return false;
+        if (InsidePatch(kept, separator, tolerance, remaining, true) != Contact::None) return false;
     }
     result = kept;
     return true;
@@ -523,7 +560,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             BRepBndLib::Add(face, faceBounds, false);
             if (range.IsOut(faceBounds)) continue;
             TopoDS_Shape patch;
-            const auto contact = InsidePatch(result.shape, face, tolerance * tolerance, patch);
+            const auto contact = InsidePatch(result.shape, face, tolerance, patch, !makesShadow);
             if (contact == Contact::None) continue;
             if (contact == Contact::Failed)
                 return Result::Failure(Failure("停止面と生成範囲の交差を計算できません。"));
@@ -537,7 +574,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             if (!stopped) stopped = RemoveShadow(cutResult, patch, sweep, tolerance);
             if (!stopped && !travel) {
                 cutResult = result.shape;
-                stopped = KeepSourceSide(cutResult, source, {face}, tolerance * tolerance);
+                stopped = KeepSourceSide(cutResult, source, {face}, tolerance);
             }
             if (!stopped) return Result::Failure(Failure(travel
                 ? "接触後に閉じた部品が残りません。距離、方向、停止面を確認してください。"
@@ -546,7 +583,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         }
     }
     if (!separators.empty()) {
-        if (!KeepSourceSide(result.shape, source, separators, tolerance * tolerance))
+        if (!KeepSourceSide(result.shape, source, separators, tolerance))
             return Result::Failure(Failure("この曲面では、停止面で材料全体を分けられる位置を指定してください。"));
         result.changed = true;
     }
@@ -686,6 +723,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
             centered ? fabrication::ThicknessPlacement::Outside : placement, targets, tolerance, correctOpposite);
         if (!first.HasValue()) return Result::Failure(first.Diagnostics());
         auto shape = first.Value().shape;
+        bool shortened = first.Value().changed;
         if (centered) {
             const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
                 fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite);
@@ -694,9 +732,10 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
             if (!Perform(fuse, shape, second.Value().shape) || !OnlySolid(fuse.Shape()))
                 return Result::Failure(Failure("両側の厚みを閉じた部品へ結合できません。"));
             shape = *OnlySolid(fuse.Shape());
+            shortened = shortened || second.Value().changed;
         }
         const auto handle = StoreShape(shape);
-        const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, centered || first.Value().changed);
+        const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, centered || shortened);
         if (!volume.HasValue()) {
             ReleaseShape(handle);
             return Result::Failure(volume.Diagnostics());
@@ -708,7 +747,9 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
         const auto wires = OutputBoundaryWires(handle, tolerance.modelLinearMm);
         if (wires.HasValue())
             for (const auto& wire : wires.Value()) result.edges.insert(result.edges.end(), wire.begin(), wire.end());
-        return Result::Success(std::move(result));
+        return Result::Success(std::move(result), {base::MakeInformation("KER-I006", shortened
+            ? "最初に接触した位置で厚みを切り詰めました。"
+            : "指定した厚みの範囲に、接触停止で切り詰める箇所はありません。")});
     } catch (const Standard_Failure&) {
         return Result::Failure(Failure("形状の演算中にエラーが起きました。"));
     }

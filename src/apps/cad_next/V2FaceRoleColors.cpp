@@ -18,13 +18,14 @@ std::optional<QColor> V2Viewport::FaceRoleColorOf(
     const kachakacha::v2::base::EntityId& id, std::size_t faceIndex) const
 {
     if(DeletionPreviewContains(id)) return QColor(235,65,55);
+    const auto role = std::find_if(faceRoleColors_.begin(),faceRoleColors_.end(),[&](const auto& color) {
+        return color.entityId == id && (!color.faceIndex || *color.faceIndex == faceIndex);
+    });
+    if (role != faceRoleColors_.end() && role->prioritizeOverHover) return role->color;
     if (((profileRegionPicking_ && !referencePickHandler_) || elementPickHandler_) && !hoveredProfileRegion_
         && id == hoveredEntityId_ && hoveredFaceIndex_ == faceIndex)
         return SemanticColor(kachakacha::v2::app::SemanticState::Hover);
-    for (const auto& role : faceRoleColors_) {
-        if (role.entityId == id && (!role.faceIndex || *role.faceIndex == faceIndex)) return role.color;
-    }
-    return std::nullopt;
+    return role != faceRoleColors_.end() ? std::optional(role->color) : std::nullopt;
 }
 
 void V2Viewport::SetFaceRoleColors(std::vector<FaceRoleColor> colors)

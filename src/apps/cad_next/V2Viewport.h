@@ -309,6 +309,7 @@ public:
         kachakacha::v2::base::EntityId entityId;
         std::optional<std::size_t> faceIndex;
         QColor color;
+        bool prioritizeOverHover = false;
     };
     void SetFaceRoleColors(std::vector<FaceRoleColor> colors);
     [[nodiscard]] std::optional<QColor> FaceRoleColorOf(

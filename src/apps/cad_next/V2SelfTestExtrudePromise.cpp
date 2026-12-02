@@ -25,6 +25,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QPointF>
+#include <QPushButton>
 #include <QString>
 
 #include <algorithm>
@@ -661,8 +662,23 @@ namespace {
     if (!window.ExtrudeDock().PickDirection(ExtrudeDirectionMode::WorldZ)) return false;
     window.ExtrudeDock().TypeDistanceMm(-4.0);
     auto* stop = window.findChild<QComboBox*>("extrudeContactStop");
-    if (!stop || !stop->isVisible()) return false;
+    auto* pick = window.findChild<QPushButton*>("extrudeContactStopPick");
+    if (!stop || !stop->isVisible() || !pick) return false;
+    stop->setCurrentIndex(1);
+    pick->click();
+    app::PickCandidate selected;
+    selected.entityId = target.targetSolid;
+    selected.kind = app::SelectionElementKind::Face;
+    selected.pickedFaceIndex = 0;
+    auto& viewport = window.Viewport();
+    if (!viewport.AcceptElementPick(selected)) return false;
+    viewport.CancelReferencePick();
+    if (!Explain("確定前も指定フェイスだけを着色する",
+        viewport.FaceRoleColorOf(selected.entityId, 0).has_value()
+            && !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
     stop->setCurrentIndex(2);
+    if (!Explain("自動へ切り替えると指定したフェイスの色が消える",
+        !viewport.FaceRoleColorOf(selected.entityId, 0))) return false;
     if (!Explain("下見中は部品を増やさない", CountParts(window) == 1)) return false;
     window.ConfirmExtrude();
     const auto retained = window.BooleanTargetShapeFor(cut, target);

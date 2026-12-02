@@ -6,6 +6,7 @@
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/kernel/OcctOutput.h"
 
+#include <QColor>
 #include <QComboBox>
 #include <QLabel>
 #include <QPushButton>
@@ -33,9 +34,10 @@ V2ContactStopInput::V2ContactStopInput(V2MainWindow& window, QWidget* parent, co
     layout->addWidget(mode_);
     role_ = new V2RoleInput(this, QStringLiteral("停止面・部品"));
     role_->value->setObjectName(key + QStringLiteral("Count"));
+    role_->value->setTextFormat(Qt::PlainText);
     role_->arm->setObjectName(key + QStringLiteral("Pick"));
     role_->clear->setObjectName(key + QStringLiteral("Clear"));
-    role_->arm->setToolTip(QStringLiteral("3Dまたは左一覧で追加します。立体の個別面は左一覧の「部分を指定」から選べます。Escで選択を終えます。"));
+    role_->arm->setToolTip(QStringLiteral("3Dまたは左一覧で追加します。指定した停止面は緑色です。立体の個別面は左一覧の「部分を指定」から選べます。Escで選択を終えます。"));
     layout->addWidget(role_);
     connect(mode_, &QComboBox::currentIndexChanged, this, [this] {
         if (armed_) window_.Viewport().CancelReferencePick();
@@ -94,17 +96,25 @@ modeling::KernelShapeHandle V2ContactStopInput::Shape(base::EntityId id) const
 
 void V2ContactStopInput::Refresh()
 {
-    role_->setVisible(available_ && mode_->currentIndex() == 1);
+    const bool specified = available_ && mode_->currentIndex() == 1;
+    role_->setVisible(specified);
     role_->arm->setChecked(armed_);
     QStringList names;
+    std::vector<V2Viewport::FaceRoleColor> colors;
     for (const auto& pick : picks_) {
         const auto* entity = window_.Session().GetDocument().FindEntity(pick.owner);
         auto label = entity ? QString::fromStdString(entity->displayName) : QStringLiteral("選び直してください");
         if (pick.face) label += QStringLiteral("：面 %1").arg(*pick.face + 1);
         names.push_back(label);
+        if (specified && entity) colors.push_back({pick.owner, pick.face, QColor(58, 200, 106), true});
     }
+    const bool showFaceColors = !colors.empty();
+    if (hasFaceColors_ || showFaceColors) window_.Viewport().SetFaceRoleColors(std::move(colors));
+    hasFaceColors_ = showFaceColors;
     role_->SetItems(names);
-    role_->value->setText(names.empty() ? QStringLiteral("未指定") : QStringLiteral("%1件選択").arg(names.size()));
+    role_->value->setToolTip(names.join(u'\n'));
+    role_->value->setText(names.empty() ? QStringLiteral("未指定")
+        : names.size() == 1 ? names.front() : QStringLiteral("%1件選択").arg(names.size()));
 }
 
 void V2ContactStopInput::Arm()

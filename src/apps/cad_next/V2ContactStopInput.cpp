@@ -157,7 +157,7 @@ base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(
             const auto shape = Shape(pick.owner);
             if (isSource(pick.owner) || !shape.Valid() || (pick.face && shape.value != pick.handleAtPick.value))
                 return Result::Failure(base::MakeError("UI-R030", "停止先を選び直してください。", "元の面とは別の既存面または部品を指定してください。"));
-            result.push_back({shape, pick.face});
+            result.push_back({shape, pick.face, pick.owner});
         }
         if (result.empty()) return Result::Failure(base::MakeError("UI-R030", "停止先の面または部品を選んでください。", ""));
     } else {
@@ -167,7 +167,7 @@ base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(
                 || isSource(entity.id) || !app::EntityEffectivelyVisible(snapshot,entity)
                 || !window_.Viewport().EntityShown(entity.id)) continue;
             const auto handle = Shape(entity.id);
-            if (handle.Valid()) result.push_back({handle, {}});
+            if (handle.Valid()) result.push_back({handle, {}, entity.id});
         }
     }
     return Result::Success(std::move(result));
@@ -183,7 +183,7 @@ bool V2ContactStopInput::PreviewTargetsMatch(const std::vector<base::EntityId>& 
     const auto current = Resolve(sources);
     return current.HasValue() && std::equal(previewTargets_.begin(),previewTargets_.end(),
         current.Value().begin(),current.Value().end(),[](const auto& a,const auto& b) {
-            return a.shape.value == b.shape.value && a.face == b.face;
+            return a.shape.value == b.shape.value && a.face == b.face && a.owner == b.owner;
         });
 }
 

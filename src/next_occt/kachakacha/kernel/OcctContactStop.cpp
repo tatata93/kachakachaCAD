@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <numeric>
+#include <sstream>
 #include <variant>
 
 #ifdef KACHACAD_V2_WITH_OCCT
@@ -38,10 +40,12 @@
 #include <GProp_GProps.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <GeomTools.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
+#include <TopAbs.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -51,11 +55,14 @@
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_GTrsf.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Sphere.hxx>
+#include <gp_Trsf.hxx>
 #include <math_DirectPolynomialRoots.hxx>
 #endif
 
@@ -553,6 +560,37 @@ std::optional<StoppedShape> TryCurvedShadow(const TopoDS_Shape& stock, double st
     }
 }
 
+std::optional<TopLoc_Location> ThicknessContactFrame(const TopoDS_Shape& source)
+{
+    try {
+        TopExp_Explorer faces(source, TopAbs_FACE);
+        if (!faces.More()) return {};
+        const auto face = TopoDS::Face(faces.Current());
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        gp_Pnt point;
+        gp_Vec du, dv;
+        BRepAdaptor_Surface(face).D1(std::midpoint(u0,u1), std::midpoint(v0,v1), point, du, dv);
+        const auto normal = du.Crossed(dv);
+        if (normal.SquareMagnitude() <= 1e-24) return {};
+        gp_Trsf frame;
+        frame.SetTransformation(gp_Ax3(point, gp_Dir(normal)));
+        return TopLoc_Location(frame);
+    } catch (const Standard_Failure&) { return {}; }
+}
+
+Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame)
+{
+    Bnd_Box bounds;
+    try {
+        // Use native geometry and its tolerances. A mesh at a shallow angle
+        // can miss a bulge, while world-axis boxes can overlap an opposite cap.
+        BRepBndLib::AddOptimal(shape.Moved(frame), bounds, false, true);
+    } catch (const Standard_Failure&) { bounds.SetWhole(); }
+    if (bounds.IsVoid()) bounds.SetWhole();
+    return bounds;
+}
+
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance)
 {
@@ -562,6 +600,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     BRepBndLib::Add(nominal, range, false);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     const bool makesShadow = !std::holds_alternative<std::monostate>(sweep);
+    const auto frame = makesShadow ? std::nullopt : ThicknessContactFrame(source);
+    const auto localRange = frame ? ContactBoundsInFrame(nominal, *frame) : Bnd_Box{};
     std::vector<TopoDS_Shape> solidTargets;
     std::vector<TopoDS_Face> separators;
     for (const auto& target : targets) {
@@ -585,6 +625,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             Bnd_Box faceBounds;
             BRepBndLib::Add(face, faceBounds, false);
             if (range.IsOut(faceBounds)) continue;
+            if (frame && localRange.IsOut(ContactBoundsInFrame(face, *frame))) continue;
             TopoDS_Shape patch;
             const auto contact = InsidePatch(result.shape, face, tolerance, patch, !makesShadow);
             if (contact == Contact::None) continue;
@@ -687,11 +728,59 @@ SweepDirection ThicknessTravel(const TopoDS_Shape& source, double thickness,
     return RadialThicknessTravel(face, surface, signedLength, tolerance);
 }
 
+std::string SurfaceDefinition(const TopoDS_Face& face)
+{
+    std::ostringstream definition;
+    GeomTools::Write(BRep_Tool::Surface(face), definition);
+    return definition.str();
+}
+
+const ContactStopTarget* FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
+    const std::vector<ContactStopTarget>& targets)
+{
+    TopExp_Explorer faces(source, TopAbs_FACE);
+    if (!faces.More()) return nullptr;
+    const auto start = TopoDS::Face(faces.Current());
+    faces.Next();
+    if (faces.More()) return nullptr;
+    const auto startSurface = BRepAdaptor_Surface(start).GetType();
+    const auto exterior = placement == fabrication::ThicknessPlacement::Outside
+        ? TopAbs::Reverse(start.Orientation()) : start.Orientation();
+    Bnd_Box sourceBounds;
+    BRepBndLib::Add(start, sourceBounds, false);
+    std::string definition;
+    for (const auto& target : targets) {
+        TopoDS_Shape obstacle;
+        if (target.face || !LookupShape(target.shape, obstacle) || !OnlySolid(obstacle)) continue;
+        Bnd_Box bounds;
+        BRepBndLib::Add(obstacle, bounds, false);
+        if (sourceBounds.IsOut(bounds)) continue;
+        for (TopExp_Explorer boundary(obstacle, TopAbs_FACE); boundary.More(); boundary.Next()) {
+            const auto patch = TopoDS::Face(boundary.Current());
+            if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) continue;
+            if (start.IsSame(patch)) return &target;
+            if (definition.empty()) definition = SurfaceDefinition(start);
+            // A separately restored extrusion can share the exact support and trim.
+            // Verify the trimmed coverage before treating its entrance as distance zero.
+            if (definition != SurfaceDefinition(patch)) continue;
+            BRepAlgoAPI_Cut leftover;
+            if (Perform(leftover, start, patch) && !TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More())
+                return &target;
+        }
+    }
+    return nullptr;
+}
+
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct)
 {
     using Result = base::Result<StoppedShape>;
+    if (const auto* start = FindOccupiedStart(source, placement, targets)) {
+        auto diagnostic = Failure("元の面全体から厚みを増やす側が既存部品に占有され、残る部分がありません。");
+        if (!start->owner.IsNil()) diagnostic.entityIds.push_back(start->owner);
+        return Result::Failure(std::move(diagnostic));
+    }
     const auto nominal = ThickenSurface(sourceHandle, thickness, placement, tolerance, correct);
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
     const ShapeGuard owned{nominal.Value().handle};

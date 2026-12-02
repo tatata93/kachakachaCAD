@@ -117,8 +117,17 @@ auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
     const auto targets = contact.Resolve(input.surfaces);
     if (!targets.HasValue()) return base::Result<kernel::ThickenedSolid>::Failure(targets.Diagnostics());
     contact.RememberPreviewTargets(targets.Value());
-    return V2Calculation::Call(&window, "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
+    auto result = V2Calculation::Call(&window, "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
         source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
+    if (result.HasValue()) return result;
+    auto diagnostics = result.Diagnostics();
+    for (auto& diagnostic : diagnostics) {
+        for (const auto id : diagnostic.entityIds) {
+            const auto* entity = window.Session().GetDocument().FindEntity(id);
+            if (entity) diagnostic.detailsJa += "\n停止先「" + entity->displayName + "」";
+        }
+    }
+    return base::Result<kernel::ThickenedSolid>::Failure(std::move(diagnostics));
 }
 }
 

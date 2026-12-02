@@ -1,6 +1,7 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
+#include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
@@ -182,6 +183,30 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedToCurved)
 {
     Compare(ShapeKind::Curved,ShapeKind::Curved,false);
     Compare(ShapeKind::Curved,ShapeKind::Curved,true);
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedSourceAlreadyBoundsTheTargetSolid)
+{
+    const auto source = kernel::StoreShape(TestFace(ShapeKind::Curved,0,10,0));
+    const geometry::GeometryTolerance tolerance;
+    const auto extrusion = kernel::BuildSurfaceExtrude(source,{0,0,1},0,.30,tolerance);
+    Require(extrusion.HasValue(), FailureOf(extrusion));
+    const auto frozen = kernel::CaptureOutputShape(extrusion.Value().parts.front().handle);
+    Require(frozen.HasValue(), FailureOf(frozen));
+    const auto obstacle = kernel::RestoreOutputShape(frozen.Value());
+    Require(obstacle.HasValue(), FailureOf(obstacle));
+    using fabrication::ThicknessPlacement;
+    const auto occupied = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Outside,
+        {{obstacle.Value(),{}}},tolerance,false);
+    Require(!occupied.HasValue() && FailureOf(occupied).find("残る部分がありません")!=std::string::npos,
+        "the entire starting face points into an existing solid");
+    const auto opposite = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Inside,
+        {{obstacle.Value(),{}}},tolerance,false);
+    Require(opposite.HasValue(), FailureOf(opposite));
+    const auto coincidentGuide = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Outside,
+        {{source,{}}},tolerance,false);
+    Require(coincidentGuide.HasValue(), FailureOf(coincidentGuide));
+    kernel::ClearShapeCache();
 }
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, SeveralFacesAndPartsAtDifferentDepths)

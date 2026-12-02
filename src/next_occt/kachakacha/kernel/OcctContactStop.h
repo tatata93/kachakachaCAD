@@ -8,6 +8,7 @@ namespace kachakacha::v2::kernel {
 struct ContactStopTarget {
     modeling::KernelShapeHandle shape;
     std::optional<std::size_t> face;
+    base::EntityId owner;
 };
 
 //! Clip each sweep line at its first contact with the trimmed target geometry.

@@ -55,6 +55,7 @@
 #include <gp_GTrsf.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Mat.hxx>
+#include <gp_Sphere.hxx>
 #include <math_DirectPolynomialRoots.hxx>
 #endif
 
@@ -158,6 +159,21 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
     const auto solid = TopoDS::Solid(solids.Current());
     solids.Next();
     return solids.More() ? std::nullopt : std::optional(solid);
+}
+
+TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
+{
+    TopExp_Explorer solids(shape,TopAbs_SOLID);
+    if (!solids.More()) return {};
+    const auto first = solids.Current();
+    solids.Next();
+    if (!solids.More()) return first;
+    BRep_Builder builder;
+    TopoDS_Compound pieces;
+    builder.MakeCompound(pieces);
+    builder.Add(pieces,first);
+    for (; solids.More(); solids.Next()) builder.Add(pieces,solids.Current());
+    return pieces;
 }
 
 bool IsTransverse(const TopoDS_Face& face, const gp_Vec& travel)
@@ -296,21 +312,17 @@ bool AppendShadowProfiles(std::vector<TopoDS_Face>& patches, const TopoDS_Face& 
     return true;
 }
 
-std::optional<std::vector<TopoDS_Face>> CylinderShadowProfiles(const TopoDS_Face& face, const gp_Cylinder& cylinder,
-    const gp_Vec& travel, double v0, double v1, double tolerance)
+std::optional<std::vector<TopoDS_Face>> SpatialShadowProfiles(const TopoDS_Face& face,
+    const gp_Pln& silhouette, double first, double last, double reach)
 {
-    const auto axis = gp_Vec(cylinder.Axis().Direction());
-    const auto transverse = (travel-axis*travel.Dot(axis)).Normalized();
-    const gp_Pln silhouette(gp_Ax3(cylinder.Location(),gp_Dir(transverse),cylinder.Axis().Direction()));
-    const double clearance = std::max(tolerance,BRep_Tool::Tolerance(face));
-    const double reach = cylinder.Radius()+clearance;
-    BRepBuilderAPI_MakeFace rectangle(silhouette,v0-clearance,v1+clearance,-reach,reach);
+    BRepBuilderAPI_MakeFace rectangle(silhouette,first,last,-reach,reach);
     if (!rectangle.IsDone()) return {};
     std::vector<TopoDS_Face> patches;
-    // A spatial split keeps the actual trim when a period seam falls inside
-    // one half of the cylinder, including holes in either half.
+    const gp_Vec normal(silhouette.Axis().Direction());
+    // A spatial split keeps the actual trim, even when a period seam or a
+    // sphere's pole falls inside one of the two domains.
     for (double side : {-1.,1.}) {
-        BRepPrimAPI_MakePrism domain(rectangle.Face(),transverse*(side*reach),true);
+        BRepPrimAPI_MakePrism domain(rectangle.Face(),normal*(side*reach),true);
         if (!domain.IsDone() || !AppendShadowProfiles(patches,face,domain.Shape())) return {};
     }
     if (patches.empty()) return {};
@@ -322,13 +334,24 @@ std::optional<std::vector<TopoDS_Face>> ShadowProfiles(const TopoDS_Face& face,
 {
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (!travel) return std::vector{face};
+    const BRepAdaptor_Surface surface(face);
+    const double clearance = std::max(tolerance,BRep_Tool::Tolerance(face));
+    if (surface.GetType()==GeomAbs_Sphere) {
+        const auto sphere=surface.Sphere();
+        const double reach=sphere.Radius()+clearance;
+        return SpatialShadowProfiles(face,gp_Pln(sphere.Location(),gp_Dir(*travel)),-reach,reach,reach);
+    }
     double u0,u1,v0,v1;
     BRepTools::UVBounds(face,u0,u1,v0,v1);
-    const BRepAdaptor_Surface surface(face);
     auto turns=ProjectionTurns(surface,*travel,u0,u1,(v0+v1)/2);
     if (turns.empty()) return std::vector{face};
-    if (surface.GetType()==GeomAbs_Cylinder)
-        return CylinderShadowProfiles(face,surface.Cylinder(),*travel,v0,v1,tolerance);
+    if (surface.GetType()==GeomAbs_Cylinder) {
+        const auto cylinder=surface.Cylinder();
+        const auto axis=gp_Vec(cylinder.Axis().Direction());
+        const auto across=*travel-axis*travel->Dot(axis);
+        const gp_Pln silhouette(gp_Ax3(cylinder.Location(),gp_Dir(across),cylinder.Axis().Direction()));
+        return SpatialShadowProfiles(face,silhouette,v0-clearance,v1+clearance,cylinder.Radius()+clearance);
+    }
     turns.insert(turns.begin(),u0);
     turns.push_back(u1);
     std::vector<TopoDS_Face> patches;
@@ -347,9 +370,9 @@ bool CutShadow(TopoDS_Shape& result, const TopoDS_Face& face, const SweepDirecti
     if (!shadow || !BRepLib::OrientClosedSolid(*shadow) || !BRepCheck_Analyzer(*shadow).IsValid()) return false;
     BRepAlgoAPI_Cut cut;
     if (!Perform(cut, result, *shadow)) return false;
-    const auto remaining = OnlySolid(cut.Shape());
-    if (!remaining) return false;
-    result = *remaining;
+    const auto remaining = MaterialPieces(cut.Shape());
+    if (remaining.IsNull()) return false;
+    result = remaining;
     return true;
 }
 
@@ -395,6 +418,7 @@ bool TryPlanarShadow(TopoDS_Shape& shape, const TopoDS_Face& face, const gp_Vec&
 
         auto cut = shape;
         if (!RemoveShadow(cut, face, SweepDirection{travel}, tolerance)) return false;
+        if (!OnlySolid(cut)) return false;
         const ShapeGuard guard{StoreShape(cut)};
         const auto check = CheckSolidForExport(guard.handle, tolerance);
         if (!check.HasValue() || !check.Value().Ok()) return false;
@@ -517,6 +541,7 @@ std::optional<StoppedShape> TryCurvedShadow(const TopoDS_Shape& stock, double st
         face.Orientation(TopAbs_FORWARD);
         auto cut=stock;
         if (!CutShadow(cut,face,SweepDirection{travel},tolerance)) return {};
+        if (!OnlySolid(cut)) return {};
         const ShapeGuard owned{StoreShape(cut)};
         const auto checked=CheckSolidForExport(owned.handle,tolerance);
         if (!checked.HasValue() || !checked.Value().Ok()
@@ -550,7 +575,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         TopExp::MapShapes(obstacle, TopAbs_FACE, faces);
         if (target.face && *target.face >= static_cast<std::size_t>(faces.Extent()))
             return Result::Failure(Failure("選んだフェイスが見つかりません。"));
-        if (!target.face) solidTargets.push_back(obstacle);
+        const bool wholeSolid = !target.face && TopExp_Explorer(obstacle,TopAbs_SOLID).More();
+        if (wholeSolid) solidTargets.push_back(obstacle);
         for (int i = 1; i <= faces.Extent(); ++i) {
             if (target.face && *target.face != static_cast<std::size_t>(i - 1)) continue;
             auto face = TopoDS::Face(faces(i));
@@ -581,6 +607,19 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
                 : "曲面の法線方向では、停止面が材料を分ける位置で接触停止できます。停止面の範囲を確認してください。"));
             result = {cutResult, true};
         }
+        if (travel && wholeSolid && OverlapsSolid(result.shape,obstacle,tolerance)) {
+            // On rays that begin inside an existing solid the stop is at the
+            // start. Face shadows remove the rear material, and the actual
+            // obstacle removes the part already in its volume. An intermediate
+            // split can include an occupied piece, so check connectivity last.
+            BRepAlgoAPI_Cut occupied;
+            if (!Perform(occupied,result.shape,obstacle))
+                return Result::Failure(Failure("既存部品と重なった範囲を切り分けられません。"));
+            const auto remaining = MaterialPieces(occupied.Shape());
+            if (remaining.IsNull())
+                return Result::Failure(Failure("生成範囲の材料が既存部品に占められ、残る部分がありません。"));
+            result = {remaining, true};
+        }
     }
     if (!separators.empty()) {
         if (!KeepSourceSide(result.shape, source, separators, tolerance))
@@ -591,6 +630,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         if (OverlapsSolid(result.shape, obstacle, tolerance))
             return Result::Failure(Failure("生成の開始側で既存部品と重なるか、停止後の干渉を解消できません。"));
     }
+    if (!OnlySolid(result.shape))
+        return Result::Failure(Failure("接触停止後の材料が複数に分かれるため、一つの部品として確定できません。"));
     return Result::Success(std::move(result));
 }
 

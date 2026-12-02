@@ -3,6 +3,7 @@
 #include "V2RoleInput.h"
 #include "V2Viewport.h"
 #include "kachakacha/app/ExplorerModel.h"
+#include "kachakacha/app/GroupTree.h"
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/kernel/OcctOutput.h"
 
@@ -30,7 +31,7 @@ V2ContactStopInput::V2ContactStopInput(V2MainWindow& window, QWidget* parent, co
     mode_->setObjectName(key);
     mode_->addItems({QStringLiteral("使わない"), QStringLiteral("この面に触れたら止める"),
         QStringLiteral("面に触れたら止める")});
-    mode_->setToolTip(QStringLiteral("指定量を上限にします。自動では文書の面と部品を検索します。接触停止の結果は作成時の形を保存します。"));
+    mode_->setToolTip(QStringLiteral("指定量を上限にします。自動では表示中の面と部品を検索します。接触停止の結果は作成時の形を保存します。"));
     layout->addWidget(mode_);
     role_ = new V2RoleInput(this, QStringLiteral("停止面・部品"));
     role_->value->setObjectName(key + QStringLiteral("Count"));
@@ -159,9 +160,11 @@ base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(
         }
         if (result.empty()) return Result::Failure(base::MakeError("UI-R030", "停止先の面または部品を選んでください。", ""));
     } else {
-        for (const auto& entity : window_.Session().GetDocument().Snapshot().entities) {
+        const auto& snapshot = window_.Session().GetDocument().Snapshot();
+        for (const auto& entity : snapshot.entities) {
             if ((entity.kind != domain::EntityKind::GuideSurface && entity.kind != domain::EntityKind::Part)
-                || isSource(entity.id)) continue;
+                || isSource(entity.id) || !app::EntityEffectivelyVisible(snapshot,entity)
+                || !window_.Viewport().EntityShown(entity.id)) continue;
             const auto handle = Shape(entity.id);
             if (handle.Valid()) result.push_back({handle, {}});
         }

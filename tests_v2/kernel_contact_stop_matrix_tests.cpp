@@ -1,0 +1,326 @@
+#include "kachakacha/base/TestHarness.h"
+#include "kachakacha/kernel/OcctContactStop.h"
+#include "kachakacha/kernel/OcctGuideSurface.h"
+#include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctSurfaceExtrude.h"
+
+#ifdef KACHACAD_V2_WITH_OCCT
+#include <BRepAdaptor_Surface.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepLib.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepTools.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <GCE2d_MakeSegment.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <NCollection_Array2.hxx>
+#include <TopoDS.hxx>
+#include <TopExp.hxx>
+#include <TopTools_IndexedMapOfShape.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Sphere.hxx>
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <memory>
+
+namespace {
+using namespace kachakacha::v2;
+using modeling::KernelShapeHandle;
+using test::Require;
+using test::RequireNear;
+
+enum class ShapeKind { Plane, Curved };
+enum class Operation { Extrusion, Thickness };
+
+TopoDS_Face TestFace(ShapeKind shape, double low, double high, double z)
+{
+    if (shape == ShapeKind::Plane)
+        return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,z),gp_Dir(0,0,1)),
+            low,high,low,high).Face();
+
+    // Both partial and full faces have curvature in two directions.
+    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+    for (int u=0; u<3; ++u) for (int v=0; v<3; ++v)
+        poles.SetValue(u+1,v+1,gp_Pnt(std::lerp(low,high,u/2.),std::lerp(low,high,v/2.),
+            z + .025*(u==2) + .020*(v==2) + .012*(u==2 && v==2)));
+    const Handle(Geom_BezierSurface) surface = new Geom_BezierSurface(poles);
+    return BRepBuilderAPI_MakeFace(surface,0,1,0,1,1e-7).Face();
+}
+
+std::string FailureOf(const auto& result)
+{
+    return result.Diagnostics().empty() ? result.FirstSummaryJa()
+        : result.FirstSummaryJa() + " " + result.Diagnostics().front().detailsJa;
+}
+
+base::Result<KernelShapeHandle> Run(Operation op, KernelShapeHandle source,
+    const std::vector<kernel::ContactStopTarget>& targets)
+{
+    using Result = base::Result<KernelShapeHandle>;
+    using namespace kernel;
+    const geometry::GeometryTolerance tolerance;
+    if (op == Operation::Thickness) {
+        const auto thick = ThickenUntilContact(source,.30,fabrication::ThicknessPlacement::Outside,
+            targets,tolerance,false);
+        return thick.HasValue() ? Result::Success(thick.Value().handle) : Result::Failure(thick.Diagnostics());
+    }
+    const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,.30,tolerance);
+    if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
+    const auto clipped = StopExtrusionAtContacts(nominal.Value(),{0,0,1},.30,targets,tolerance);
+    for (const auto& part : nominal.Value().parts) ReleaseShape(part.handle);
+    return clipped.HasValue()
+        ? Result::Success(clipped.Value().parts.front().handle) : Result::Failure(clipped.Diagnostics());
+}
+
+void VerifyRays(const TopoDS_Face& source, const std::vector<TopoDS_Shape>& targets, KernelShapeHandle generated,
+    Operation op, bool partial)
+{
+    TopoDS_Shape result;
+    Require(kernel::LookupShape(generated,result),"native output geometry");
+    const auto closed = kernel::CheckSolidForExport(generated,geometry::GeometryTolerance{}.modelLinearMm);
+    Require(closed.HasValue() && closed.Value().Ok(),"valid closed output with positive volume");
+    BRepAdaptor_Surface surface(source);
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(source,u0,u1,v0,v1);
+    std::vector<std::unique_ptr<IntCurvesFace_ShapeIntersector>> stops;
+    for (const auto& target : targets) {
+        auto stop=std::make_unique<IntCurvesFace_ShapeIntersector>();
+        stop->Load(target,1e-8);
+        stops.push_back(std::move(stop));
+    }
+    IntCurvesFace_ShapeIntersector produced;
+    produced.Load(result,1e-8);
+    std::vector<int> closest(stops.size());
+    int hit=0, untouched=0;
+    double sumSquared=0, worst=0;
+    for (double u : {.13,.27,.51,.74,.91}) for (double v : {.12,.37,.61,.87}) {
+        gp_Pnt p;
+        gp_Vec du,dv;
+        surface.D1(std::lerp(u0,u1,u),std::lerp(v0,v1,v),p,du,dv);
+        auto normal=du.Crossed(dv);
+        if (source.Orientation()==TopAbs_REVERSED) normal.Reverse();
+        const auto travel = op == Operation::Thickness ? gp_Dir(normal) : gp_Dir(0,0,1);
+        const gp_Lin ray(p,travel);
+        double expected=.30;
+        std::size_t nearest=stops.size();
+        for (std::size_t i=0;i<stops.size();++i) {
+            auto& stop=*stops[i];
+            stop.Perform(ray,1e-7,.30);
+            if (stop.NbPnt()>0 && stop.WParameter(1)<expected) {
+                expected=stop.WParameter(1);
+                nearest=i;
+            }
+        }
+        if (nearest<stops.size()) { ++hit; ++closest[nearest]; }
+        else ++untouched;
+        produced.Perform(ray,-1e-5,.30001);
+        Require(produced.NbPnt()==2,"each retained ray has a start and just one end");
+        const double error=std::max(std::abs(produced.WParameter(1)),std::abs(produced.WParameter(2)-expected));
+        RequireNear(error,0,1e-6,"ray stays on its original surface and terminates at first actual contact");
+        sumSquared+=error*error;
+        worst=std::max(worst,error);
+    }
+    Require(hit>0 && (partial ? untouched>0 : untouched==0),"both contact and uncovered ranges counted");
+    if (stops.size()>1)
+        Require(std::all_of(closest.begin(),closest.end(),[](int n){return n>0;}),
+            "each obstacle is the nearest catch in at least one region");
+    std::cout<<"  "<<(op==Operation::Extrusion?"extrusion":"normal thickness")
+        <<(partial?" partial":" full")<<" hit="<<hit<<" untouched="<<untouched
+        <<" max_mm="<<worst<<" rms_mm="<<std::sqrt(sumSquared/(hit+untouched))<<'\n';
+}
+
+void Compare(ShapeKind sourceKind, ShapeKind targetKind, bool partial)
+{
+    const auto source = TestFace(sourceKind,0,10,0);
+    const auto target = TestFace(targetKind,partial?2:-1,partial?8:11,.16);
+    const auto sourceHandle = kernel::StoreShape(source);
+    const auto targetHandle = kernel::StoreShape(target);
+    for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+        const auto output = Run(op,sourceHandle,{{targetHandle,{}}});
+        if (partial && sourceKind == ShapeKind::Curved && op == Operation::Thickness) {
+            Require(!output.HasValue(),"a floating stop patch alone cannot close the normal-thickness cut");
+            std::cout<<"  normal thickness partial refused: "<<FailureOf(output)<<'\n';
+            continue;
+        }
+        Require(output.HasValue(),FailureOf(output));
+        VerifyRays(source,{target},output.Value(),op,partial);
+    }
+    kernel::ClearShapeCache();
+}
+} // namespace
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToPlane)
+{
+    Compare(ShapeKind::Plane,ShapeKind::Plane,false);
+    Compare(ShapeKind::Plane,ShapeKind::Plane,true);
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToCurved)
+{
+    Compare(ShapeKind::Plane,ShapeKind::Curved,false);
+    Compare(ShapeKind::Plane,ShapeKind::Curved,true);
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedToPlane)
+{
+    Compare(ShapeKind::Curved,ShapeKind::Plane,false);
+    Compare(ShapeKind::Curved,ShapeKind::Plane,true);
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedToCurved)
+{
+    Compare(ShapeKind::Curved,ShapeKind::Curved,false);
+    Compare(ShapeKind::Curved,ShapeKind::Curved,true);
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, SeveralFacesAndPartsAtDifferentDepths)
+{
+    const auto source=TestFace(ShapeKind::Plane,0,10,0);
+    BRepBuilderAPI_MakeFace plate(gp_Pln(gp_Pnt(0,0,.09),gp_Dir(0,0,1)),0,7,0,9);
+    BRepBuilderAPI_MakePolygon hole;
+    for (const auto& point : {gp_Pnt(2,2,.09),gp_Pnt(2,6,.09),gp_Pnt(5,6,.09),gp_Pnt(5,2,.09)})
+        hole.Add(point);
+    hole.Close();
+    plate.Add(hole.Wire());
+    const std::vector<TopoDS_Shape> targets{plate.Face(),TestFace(ShapeKind::Curved,1,9,.16),
+        BRepPrimAPI_MakeBox(gp_Pnt(6,0,.12),gp_Pnt(8,6,.24)).Solid(),
+        BRepPrimAPI_MakeBox(gp_Pnt(8.8,0,.15),gp_Pnt(10,5,.28)).Solid()};
+    const auto input=kernel::StoreShape(source);
+    std::vector<kernel::ContactStopTarget> picks;
+    for (const auto& target : targets) picks.push_back({kernel::StoreShape(target),{}});
+    for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+        for (int order=0;order<2;++order) {
+            const auto result=Run(op,input,picks);
+            Require(result.HasValue(),FailureOf(result));
+            VerifyRays(source,targets,result.Value(),op,true);
+            std::reverse(picks.begin(),picks.end());
+        }
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, ClosedSphereWithoutPhysicalBoundaryAndSolidSphere)
+{
+    const auto face=TestFace(ShapeKind::Plane,4.6,5.4,0);
+    const auto input=kernel::StoreShape(face);
+    const gp_Pnt center(5,5,.17);
+    const gp_Sphere sphere(gp_Ax3(center,gp_Dir(0,0,1)),.125);
+    const std::vector<TopoDS_Shape> stops{BRepBuilderAPI_MakeFace(sphere).Face(),
+        BRepPrimAPI_MakeSphere(center,.125).Solid()};
+    for (const auto& target : stops) {
+        const auto stop=kernel::StoreShape(target);
+        for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+            const auto result=Run(op,input,{{stop,{}}});
+            Require(result.HasValue(),FailureOf(result));
+            VerifyRays(face,{target},result.Value(),op,true);
+        }
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, ConvexAndConcaveCylindersAgainstPlane)
+{
+    const gp_Cylinder cylinder(gp_Ax3(gp_Pnt(),gp_Dir(0,0,1)),5);
+    for (bool inside : {false,true}) {
+        auto face=BRepBuilderAPI_MakeFace(cylinder,-.4,.4,-2,2).Face();
+        if (inside) face.Reverse();
+        const gp_Pln plane(gp_Pnt(inside?4.55:5.16,0,0),gp_Dir(1,0,0));
+        const auto target=BRepBuilderAPI_MakeFace(plane,-4,4,-4,4).Face();
+        const auto result=Run(Operation::Thickness,kernel::StoreShape(face),{{kernel::StoreShape(target),{}}});
+        Require(result.HasValue(),FailureOf(result));
+        VerifyRays(face,{target},result.Value(),Operation::Thickness,true);
+    }
+    auto interior=BRepBuilderAPI_MakeFace(cylinder,-.4,.4,-2,2).Face();
+    interior.Reverse();
+    const auto crossing=BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(4.82,0,0),gp_Dir(1,0,0)),-4,4,-4,4).Face();
+    const auto disconnected=Run(Operation::Thickness,kernel::StoreShape(interior),
+        {{kernel::StoreShape(crossing),{}}});
+    Require(!disconnected.HasValue(),"zero-width joins cannot connect separate closed sections into one part");
+    std::cout<<"  zero-width join refused: "<<FailureOf(disconnected)<<'\n';
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, WholeSolidVersusAFaceOfThatSolid)
+{
+    BRepPrimAPI_MakeBox seed(gp_Pnt(0,0,-.3),gp_Pnt(10,10,0));
+    BRepPrimAPI_MakeBox barrier(gp_Pnt(-1,-1,.08),gp_Pnt(11,11,.18));
+    const auto input=seed.TopFace();
+    const auto whole=barrier.Solid();
+    const auto upper=barrier.TopFace();
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(whole,TopAbs_FACE,faces);
+    const auto index=faces.FindIndex(upper);
+    Require(index>0,"the reference is an actual solid face index");
+    const auto source=kernel::StoreShape(input);
+    const auto stop=kernel::StoreShape(whole);
+    for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+        const auto part=Run(op,source,{{stop,{}}});
+        Require(part.HasValue(),FailureOf(part));
+        VerifyRays(input,{whole},part.Value(),op,false);
+        const auto face=Run(op,source,{{stop,std::size_t(index-1)}});
+        Require(face.HasValue(),FailureOf(face));
+        VerifyRays(input,{upper},face.Value(),op,false);
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, TwistedRationalSurfaceWithTwoTrimOpenings)
+{
+    NCollection_Array2<gp_Pnt> poles(1,4,1,4);
+    NCollection_Array2<double> weights(1,4,1,4);
+    const double relief[4][4]{{.05,.10,.04,.11},{.13,.08,.11,.12},
+        {.04,.14,.07,.05},{.15,.03,.14,.07}};
+    for (int u=0;u<4;++u) for(int v=0;v<4;++v) {
+        poles.SetValue(u+1,v+1,gp_Pnt(10*u/3.,10*v/3.,.06+relief[u][v]));
+        weights.SetValue(u+1,v+1,.9+.04*((3*u+v)%5));
+    }
+    const Handle(Geom_BezierSurface) support = new Geom_BezierSurface(poles,weights);
+    BRepBuilderAPI_MakeFace full(support,.07,.94,.08,.96,1e-7);
+    for (double left : {.2,.6}) {
+        const gp_Pnt2d vertices[]{gp_Pnt2d(left,.25),gp_Pnt2d(left,.76),
+            gp_Pnt2d(left+.16,.76),gp_Pnt2d(left+.16,.25)};
+        BRepBuilderAPI_MakeWire hole;
+        for (int i=0;i<4;++i) {
+            const auto edge=BRepBuilderAPI_MakeEdge(
+                GCE2d_MakeSegment(vertices[i], vertices[(i+1)%4]).Value(),support).Edge();
+            hole.Add(edge);
+        }
+        Require(hole.IsDone(),"closed trim in surface coordinates");
+        Require(BRepLib::BuildCurves3d(hole.Wire()),"matching 3D boundary curves");
+        full.Add(hole.Wire());
+    }
+    const auto target=full.Face();
+    Require(BRepCheck_Analyzer(target).IsValid(),"the two-hole target is a valid native face");
+    const auto face=TestFace(ShapeKind::Plane,0,10,0);
+    const auto input=kernel::StoreShape(face);
+    const auto stop=kernel::StoreShape(target);
+    for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+        const auto result=Run(op,input,{{stop,{}}});
+        if (result.HasValue()) {
+            VerifyRays(face,{target},result.Value(),op,true);
+        } else {
+            const auto& diagnostics=result.Diagnostics();
+            Require(!diagnostics.empty() && diagnostics.front().code=="KER-E006"
+                && diagnostics.front().detailsJa.find("閉鎖性")!=std::string::npos,
+                FailureOf(result));
+            std::cout<<"  "<<(op==Operation::Extrusion?"extrusion":"normal thickness")
+                <<" two openings refused: "<<FailureOf(result)<<'\n';
+        }
+    }
+    kernel::ClearShapeCache();
+}
+#endif
+
+KACHA_V2_TEST_MAIN("kernel_contact_stop_matrix_tests")

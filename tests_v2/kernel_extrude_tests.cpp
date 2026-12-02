@@ -1139,6 +1139,30 @@ KACHA_V2_TEST(kernel_extrude, ContactStopCanTrimCurvedThicknessWithSeparatingFac
     ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_extrude, ContactStopClipsTheStartsAlreadyInsideAWholeSolid)
+{
+    using namespace kachakacha::v2::kernel;
+    using kachakacha::v2::fabrication::ThicknessPlacement;
+    const auto source = StoreShape(BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(),gp_Dir(0,0,1)),0,10,0,10).Face());
+    const auto obstacle = StoreShape(BRepPrimAPI_MakeBox(
+        gp_Pnt(-1,-1,-.5),gp_Pnt(4,11,.4)).Solid());
+    const auto stopped = ThickenUntilContact(source,1,ThicknessPlacement::Outside,
+        {{obstacle,{}}},Tolerance(),false);
+    Require(stopped.HasValue(),stopped.FirstSummaryJa());
+    RequireNear(stopped.Value().volumeMm3,60,1e-7,
+        "Rays that start in a solid leave no material either inside or behind it");
+    RequireNear(DistanceToShapeSurface(stopped.Value().handle,{7,5,1}).Value(),0,1e-7,
+        "Uncovered rays keep the specified thickness");
+    RequireNear(DistanceToShapeSurface(stopped.Value().handle,{2,5,.75}).Value(),2,1e-7,
+        "No rear cap is left in the occupied footprint");
+    const auto full = StoreShape(BRepPrimAPI_MakeBox(
+        gp_Pnt(-1,-1,-.5),gp_Pnt(11,11,1.5)).Solid());
+    Require(!ThickenUntilContact(source,1,ThicknessPlacement::Outside,{{full,{}}},Tolerance(),false).HasValue(),
+        "A completely occupied sweep gives a refusal");
+    ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_extrude, CurvedThicknessDistinguishesAStartingJoinFromAnInteriorStop)
 {
     using namespace kachakacha::v2::kernel;

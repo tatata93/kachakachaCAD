@@ -265,13 +265,26 @@ V2DocumentOpen* V2DocumentOpen::State(V2MainWindow& window,bool create) {
     for(auto* child:window.children())if(auto* state=dynamic_cast<V2DocumentOpen*>(child))return state;
     return create?new V2DocumentOpen(window):nullptr;
 }
-kachakacha::v2::io::DocumentFile V2DocumentOpen::FileForSave(V2MainWindow& window) {
+namespace {
+bool DocumentGridOnTop(V2MainWindow& window)
+{
+    const auto* control = window.findChild<QAbstractButton*>(QStringLiteral("quickGridOnTop"));
+    return !control || control->isChecked();
+}
+}
+std::string V2DocumentOpen::GridSaveStamp(V2MainWindow& window)
+{
+    io::JsonValue grid;
+    StoreGrid(grid, window.CurrentGridChoice(), window.ActiveWorkPlaneId(), DocumentGridOnTop(window));
+    return io::WriteJson(grid, 0);
+}
+kachakacha::v2::io::DocumentFile V2DocumentOpen::FileForSave(V2MainWindow& window, const QString& titleIfEmpty) {
     const auto* state=State(window,false);auto file=state?state->extras_:kachakacha::v2::io::DocumentFile{};
     file.snapshot=window.session_->GetDocument().Snapshot();
+    if (file.metadata.title.empty()) file.metadata.title = titleIfEmpty.toStdString();
     const auto choice = window.CurrentGridChoice();
     const auto defaultPlane = app::OriginPlaneId(file.snapshot, modeling::StandardPlaneKind::XY);
-    const auto* onTopControl = window.findChild<QAbstractButton*>(QStringLiteral("quickGridOnTop"));
-    const bool onTop = !onTopControl || onTopControl->isChecked();
+    const bool onTop = DocumentGridOnTop(window);
     if (DocumentGrid(&file.uiState) || (defaultPlane && window.activeWorkPlaneId_ != *defaultPlane)
         || !onTop || !SameGrid(choice, RestoreGrid(window, nullptr)))
         StoreGrid(file.uiState, choice, window.activeWorkPlaneId_, onTop);
@@ -384,6 +397,7 @@ bool V2DocumentOpen::Open(V2MainWindow& w,const QString& path) {
     prepared.file.snapshot={};State(w,true)->extras_=std::move(prepared.file);
     const bool recovery = V2Autosave::IsRecoveryPath(path);
     w.documentPath_ = recovery ? QString() : path;
+    V2Autosave::PathChanged(w);
     V2ToolSelection::Caption(w, w.documentPath_);
     if (recovery) {
         w.setWindowTitle(w.windowTitle() + QStringLiteral("（復元した図面）"));

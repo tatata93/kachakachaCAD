@@ -4,6 +4,7 @@
 // 欄と定義の往復は core(app/MeasurePanel, app/EntityEdit)が持ち、ここは
 // 選んでいるものを core へ渡し、返った定義を文書へ入れるだけ。
 #include "V2MainWindow.h"
+#include "V2Autosave.h"
 #include "V2DrawingSelection.h"
 #include "V2SelectionMeasurement.h"
 #include "V2ToolSelection.h"
@@ -194,6 +195,7 @@ void V2MainWindow::RunHistoryCommand(bool undo)
                        : QStringLiteral("やり直せる操作がありません。"));
         return;
     }
+    V2Autosave::HistoryMoved(*this);
     drawingSelection.HistoryMoved(*session_,undo,beforeRevision);
     const bool geometryChanged=hadErrors||oldGeometry!=ShapeInputs(session_->GetDocument().Snapshot());
     // Dispose pending previews while their committed input handles are still

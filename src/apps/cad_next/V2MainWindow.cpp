@@ -66,6 +66,7 @@
 #include <QPalette>
 #include <QPoint>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSizePolicy>
 #include <QStatusBar>
 #include <QString>
@@ -742,7 +743,7 @@ bool V2MainWindow::ImportKcdFile(const QString& path)
         return false;
     }
     if (!V2DocumentOpen::Adopt(*this, imported.Value().snapshot)) return false;
-    documentPath_.clear();V2ToolSelection::Caption(*this,documentPath_);
+    documentPath_.clear();V2Autosave::PathChanged(*this);V2ToolSelection::Caption(*this,documentPath_);
     for (const auto& note : imported.Value().notes) {
         AddDiagnostic(QString::fromStdString(note.code + " " + note.summaryJa + " "
             + note.detailsJa));
@@ -764,10 +765,9 @@ bool V2MainWindow::OpenDocumentFile(const QString& path)
 
 void V2MainWindow::RunFileCommand(std::string_view id)
 {
-    using kachakacha::v2::io::DocumentFile;
     if (id == "file.new") {
         if (!V2DocumentOpen::Adopt(*this, kachakacha::v2::document::DocumentSnapshot{})) return;
-        documentPath_.clear();V2ToolSelection::Caption(*this,documentPath_);
+        documentPath_.clear();V2Autosave::PathChanged(*this);V2ToolSelection::Caption(*this,documentPath_);
         viewport_->SetViewDirection(ViewDirection::Isometric);
         viewport_->FitToDocument();
         SetStatus(QStringLiteral("新しい文書にしました。"));
@@ -782,6 +782,8 @@ void V2MainWindow::RunFileCommand(std::string_view id)
         }
         return;
     }
+    V2Autosave::SetManualSaveActive(*this, true);
+    const auto finish = qScopeGuard([this] { V2Autosave::SetManualSaveActive(*this, false); });
     QString path = documentPath_;
     if (id == "file.save_as" || path.isEmpty()) {
         path = AskForPath(true);
@@ -797,8 +799,7 @@ void V2MainWindow::RunFileCommand(std::string_view id)
         SetStatus(QStringLiteral("復元用コピーの保存先です。別のフォルダーを選んでください。"));
         return;
     }
-    DocumentFile file=V2DocumentOpen::FileForSave(*this);
-    if(file.metadata.title.empty())file.metadata.title = path.toStdString();
+    const auto file = V2DocumentOpen::FileForSave(*this, path);
     const auto archive = kachakacha::v2::io::SaveDocument(file);
     if (!archive.HasValue()) {
         ReportDiagnostics(archive.Diagnostics());
@@ -811,7 +812,7 @@ void V2MainWindow::RunFileCommand(std::string_view id)
         return;
     }
     documentPath_ = path;V2ToolSelection::Caption(*this,documentPath_);
-    V2Autosave::ManuallySaved(*this);
+    V2Autosave::ManuallySaved(*this, archive.Value());
     V2DocumentOpen::CacheSaved(*this, archive.Value());
     SetStatus(QStringLiteral("%1 へ保存しました。").arg(path));
 }

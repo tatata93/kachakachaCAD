@@ -1,6 +1,10 @@
 #include "V2SelfTest.h"
 
 #include "V2MainWindow.h"
+#include "V2Calculation.h"
+#include "V2DocumentOpen.h"
+#include "V2GridDock.h"
+#include "V2LoopFacesTool.h"
 #include "V2Viewport.h"
 #include "kachakacha/io/AtomicFile.h"
 #include "kachakacha/io/DocumentFile.h"
@@ -8,12 +12,14 @@
 #include <QAction>
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QKeyEvent>
 #include <QLabel>
@@ -24,6 +30,7 @@
 #include <QPointF>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSettings>
 #include <QSpinBox>
 #include <QString>
 #include <QStringList>
@@ -32,6 +39,8 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <functional>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -43,6 +52,8 @@ struct Controls {
     QDialog* dialog = nullptr;
     QCheckBox* enabled = nullptr;
     QSpinBox* minutes = nullptr;
+    QComboBox* mode = nullptr;
+    QLineEdit* location = nullptr;
     QLineEdit* directory = nullptr;
     QLabel* status = nullptr;
     QListWidget* copies = nullptr;
@@ -50,7 +61,7 @@ struct Controls {
     QPushButton* restore = nullptr;
     QTimer* timer = nullptr;
     explicit operator bool() const {
-        return dialog && dialog->isVisible() && enabled && minutes && directory && status && copies && apply && restore && timer;
+        return dialog && dialog->isVisible() && enabled && minutes && mode && location && directory && status && copies && apply && restore && timer;
     }
 };
 
@@ -63,6 +74,7 @@ Controls Settings(V2MainWindow& window)
     auto* dialog = window.findChild<QDialog*>("cadSettings");
     if (!dialog) return {};
     return {dialog, dialog->findChild<QCheckBox*>("autosaveEnabled"), dialog->findChild<QSpinBox*>("autosaveMinutes"),
+        dialog->findChild<QComboBox*>("autosaveMode"), dialog->findChild<QLineEdit*>("autosaveSaveLocation"),
         dialog->findChild<QLineEdit*>("autosaveDirectory"), dialog->findChild<QLabel*>("autosaveStatus"),
         dialog->findChild<QListWidget*>("autosaveRecoveryList"), dialog->findChild<QPushButton*>("autosaveApply"),
         dialog->findChild<QPushButton*>("autosaveRestore"), window.findChild<QTimer*>("documentAutosaveTimer")};
@@ -78,18 +90,20 @@ void Click(QWidget& widget, QPointF at)
     QApplication::processEvents();
 }
 
-bool Apply(const Controls& controls, bool enabled, int minutes)
+bool Apply(const Controls& controls, bool enabled, int minutes, int mode = 0)
 {
     if (!controls) return false;
     const auto toggle = [&] { Click(*controls.enabled, QPointF(8, controls.enabled->height() / 2.0)); };
     if (!controls.enabled->isChecked()) toggle();
+    QKeyEvent select(QEvent::KeyPress, mode == 0 ? Qt::Key_Home : Qt::Key_End, Qt::NoModifier);
+    QApplication::sendEvent(controls.mode, &select);
     for (int i = 0; controls.minutes->value() != minutes && i < 120; ++i) {
         QKeyEvent event(QEvent::KeyPress, controls.minutes->value() > minutes ? Qt::Key_Down : Qt::Key_Up, Qt::NoModifier);
         QApplication::sendEvent(controls.minutes, &event);
     }
     if (!enabled) toggle();
     Click(*controls.apply, controls.apply->rect().center());
-    return controls.timer->isActive() == enabled && controls.minutes->value() == minutes
+    return controls.timer->isActive() == enabled && controls.minutes->value() == minutes && controls.mode->currentIndex() == mode
         && (!enabled || controls.timer->interval() == 60000 * minutes);
 }
 
@@ -160,13 +174,30 @@ bool Restore(V2MainWindow& original, const Controls& controls, const QString& co
 bool Preferences(V2MainWindow& window)
 {
     const auto controls = Settings(window);
-    if (!Explain("settings menu enables a two-minute timer", Apply(controls, true, 2))
-        || !Explain("settings changes apply immediately", Apply(controls, true, 1))
-        || !Explain("disabling stops the timer", Apply(controls, false, 1))) return false;
+    if (!controls) return false;
+    QSettings legacy(QFileInfo(controls.directory->text()).dir().filePath("preferences.ini"), QSettings::IniFormat);
+    legacy.setValue("autosave/enabled", false);
+    legacy.setValue("autosave/minutes", 7);
+    legacy.remove("autosave/mode");
+    legacy.sync();
+    V2MainWindow migrated;
+    const auto old = Settings(migrated);
+    if (!Explain("preferences without a mode use overwrite and retain the disabled seven-minute setting",
+        old && old.mode->currentIndex() == 0 && !old.enabled->isChecked() && old.minutes->value() == 7)) return false;
+    legacy.setValue("autosave/enabled", true);
+    legacy.sync();
+    V2MainWindow previouslyEnabled;
+    const auto existing = Settings(previouslyEnabled);
+    if (!Explain("an enabled legacy timer keeps the interval and selects overwrite",
+        existing && existing.mode->currentIndex() == 0 && existing.timer->isActive()
+        && existing.timer->interval() == 420000)
+        || !Explain("settings enable the chosen interval and separate mode", Apply(old, true, 2, 1))
+        || !Explain("disabling the timer retains the save mode", Apply(old, false, 1, 1))) return false;
     V2MainWindow another;
     const auto persisted = Settings(another);
-    return Explain("both settings reload from disk", persisted && !persisted.enabled->isChecked()
-        && persisted.minutes->value() == 1 && !persisted.timer->isActive());
+    return Explain("all settings reload from disk", persisted && !persisted.enabled->isChecked()
+        && persisted.minutes->value() == 1 && !persisted.timer->isActive() && persisted.mode->currentIndex() == 1)
+        && Apply(persisted, false, 5);
 }
 
 bool Untitled(V2MainWindow& window)
@@ -185,12 +216,16 @@ bool Untitled(V2MainWindow& window)
     const QPointF center(view.width() / 2.0, view.height() / 2.0);
     view.ClickAt(center + QPointF(40, 35));
     view.HoverAt(center + QPointF(85, 42));
+    QKeyEvent numeric(QEvent::KeyPress, Qt::Key_2, Qt::NoModifier, QStringLiteral("2"));
+    QApplication::sendEvent(&view, &numeric);
+    const auto points = window.Session().PlacedPointCount();
     const auto revision = window.Session().GetDocument().Revision();
     const auto count = window.Session().GetDocument().Snapshot().entities.size();
     controls.timer->setInterval(40);
     const auto copy = WaitForNewCopy(controls, previous, 3000);
     if (!Explain("unsaved edits create a KCD2 while the tool remains armed",
-        !copy.isEmpty() && window.DocumentPath().isEmpty() && window.Session().GetDocument().Revision() == revision)) return false;
+        !copy.isEmpty() && window.DocumentPath().isEmpty() && window.Session().GetDocument().Revision() == revision
+        && points == 1 && window.Session().PlacedPointCount() == points)) return false;
     const auto time = QFileInfo(copy).lastModified();
     WaitFor([] { return false; }, 240);
     if (!Explain("unchanged revisions are not saved twice", QFileInfo(copy).lastModified() == time
@@ -204,6 +239,25 @@ bool Untitled(V2MainWindow& window)
     return Explain("redo history survives autosave and recovery", window.Session().GetDocument().Snapshot().entities.size() == count);
 }
 
+QStringList DatedFiles(const QDir& directory)
+{
+    return directory.entryList({QStringLiteral("* — 自動保存 *.kcd2")}, QDir::Files);
+}
+
+QString WaitForDatedFile(const QDir& directory, const QStringList& previous, int timeout)
+{
+    QString path;
+    WaitFor([&] {
+        for (const auto& name : DatedFiles(directory)) {
+            if (previous.contains(name)) continue;
+            path = directory.filePath(name);
+            return true;
+        }
+        return false;
+    }, timeout);
+    return path;
+}
+
 bool Named(V2MainWindow& window)
 {
     QTemporaryDir files;
@@ -213,29 +267,98 @@ bool Named(V2MainWindow& window)
     window.RunCommand("file.save_as");
     if (window.DocumentPath() != path) return false;
     const auto original = io::ReadWholeFile(path.toStdString());
+    const auto modified = QFileInfo(path).lastModified();
     const auto controls = Settings(window);
-    if (!original.HasValue() || !Apply(controls, true, 1)) return false;
-    const auto disable = qScopeGuard([&] { Apply(controls, false, 5); });
-    const auto previous = Copies(controls);
+    if (!original.HasValue() || !Apply(controls, true, 1, 1)) return false;
+    const auto disable = qScopeGuard([&] { Apply(Settings(window), false, 5); });
+    const QDir parent(files.path());
     controls.timer->setInterval(40);
     if (!Explain("manual save baseline is not redundantly copied",
-        !WaitFor([&] { return Copies(controls) != previous; }, 160))) return false;
+        !WaitFor([&] { return !DatedFiles(parent).isEmpty(); }, 160))) return false;
     if (!AddWire(window, 25, "edit after manual save")) return false;
-    const auto copy = WaitForNewCopy(controls, previous, 3000);
-    if (!Explain("a named file receives a separate KCD2", !copy.isEmpty()
+    const auto copy = WaitForDatedFile(parent, {}, 3000);
+    if (!Explain("a named file receives a separate KCD2 next to the source", !copy.isEmpty()
+        && window.DocumentPath() == path && QFileInfo(path).lastModified() == modified
         && io::ReadWholeFile(path.toStdString()).Value() == original.Value())) return false;
     const auto checked = io::ReadWholeFile(copy.toStdString());
     if (!checked.HasValue()) return false;
-    window.SetPathChooser([copy](bool) { return copy; });
-    window.RunCommand("file.save_as");
-    if (!Explain("manual save cannot replace an internal recovery target", window.DocumentPath() == path
-        && io::ReadWholeFile(copy.toStdString()).Value() == checked.Value())) return false;
-    const auto beforeNew = Copies(controls);
+    const auto loaded = io::LoadDocument(checked.Value());
+    if (!Explain("the separate copy captures the current revision without changing undo",
+        loaded.HasValue() && loaded.Value().snapshot.revision == window.Session().GetDocument().Revision()
+        && window.Session().GetDocument().CanUndo())) return false;
+    const auto first = DatedFiles(parent);
+    if (!Explain("successive timer ticks skip an unchanged copy",
+        !WaitFor([&] { return DatedFiles(parent) != first; }, 230))) return false;
+    if (!AddWire(window, 27, "another copied edit")) return false;
+    const auto next = WaitForDatedFile(parent, first, 3000);
+    if (!Explain("the next edit gets its own name and retains the previous copy",
+        !next.isEmpty() && next != copy && io::ReadWholeFile(copy.toStdString()).Value() == checked.Value())) return false;
+    const auto recovery = Copies(controls);
+    const auto revision = window.Session().GetDocument().Revision();
     window.RunCommand("file.new");
-    if (!AddWire(window, 30, "separate document")) return false;
-    const auto next = WaitForNewCopy(controls, beforeNew, 3000);
-    return Explain("document switching uses a separate recovery slot", !next.isEmpty() && next != copy
-        && io::ReadWholeFile(copy.toStdString()).Value() == checked.Value());
+    const auto preserved = WaitForNewCopy(controls, recovery, 1000);
+    const auto saved = io::ReadWholeFile(preserved.toStdString());
+    if (!saved.HasValue()) return false;
+    const auto reopened = io::LoadDocument(saved.Value());
+    return Explain("a separate copy leaves the original unsaved state available for recovery on switching",
+        window.DocumentPath().isEmpty() && reopened.HasValue() && reopened.Value().snapshot.revision == revision);
+}
+
+bool ChangedOnDisk(const QString& path, std::string_view previous, std::uint64_t revision)
+{
+    const auto read = io::ReadWholeFile(path.toStdString());
+    if (!read.HasValue() || read.Value() == previous) return false;
+    const auto loaded = io::LoadDocument(read.Value());
+    return loaded.HasValue() && loaded.Value().snapshot.revision == revision;
+}
+
+bool Overwrite(V2MainWindow& window)
+{
+    QTemporaryDir files;
+    if (!files.isValid() || !AddWire(window, 29, "original wire")) return false;
+    auto source = V2DocumentOpen::FileForSave(window);
+    source.sideEntries.push_back({"unknown.bin", std::string("preserve\0bytes",14)});
+    const auto original = io::SaveDocument(source);
+    const auto path = files.filePath("overwrite.kcd2");
+    if (!original.HasValue() || !io::WriteFileAtomically(path.toStdString(),original.Value()).HasValue()
+        || !window.OpenDocumentFile(path)) return false;
+    const auto modified = QFileInfo(path).lastModified();
+    const auto controls = Settings(window);
+    if (!Apply(controls, true, 1)) return false;
+    const auto disable = qScopeGuard([&] { Apply(Settings(window), false, 5); });
+    controls.timer->setInterval(40);
+    if (!Explain("unchanged input has no automatic write",
+        !WaitFor([&] { return QFileInfo(path).lastModified() != modified; }, 200))) return false;
+    if (!AddWire(window, 30, "first saved branch")) return false;
+    const auto revision = window.Session().GetDocument().Revision();
+    if (!Explain("timer replaces the working KCD2 and keeps its path",
+        WaitFor([&] { return ChangedOnDisk(path,original.Value(),revision); },3000)
+        && window.DocumentPath() == path && QFileInfo(path).lastModified() != modified
+        && DatedFiles(QDir(files.path())).isEmpty())) return false;
+    const auto first = io::ReadWholeFile(path.toStdString());
+    if (!first.HasValue()) return false;
+    controls.dialog->hide();
+    window.RunCommand("edit.undo");
+    if (!AddWire(window, 32, "different branch")) return false;
+    if (!Explain("an edit at the same revision after undo is still saved",
+        window.Session().GetDocument().Revision() == revision
+        && WaitFor([&] { return ChangedOnDisk(path,first.Value(),revision); },3000))) return false;
+    auto grid = window.CurrentGridChoice();
+    grid.grid.majorSpacingMm = 2.25;
+    grid.spacingExpression = "2.25";
+    const auto branch = io::ReadWholeFile(path.toStdString());
+    window.ApplyGridChoice(grid);
+    if (!branch.HasValue() || !Explain("a committed grid setting saves without changing revision",
+        WaitFor([&] { return ChangedOnDisk(path,branch.Value(),revision); },3000))) return false;
+    const auto bytes = io::ReadWholeFile(path.toStdString());
+    const auto loaded = io::LoadDocument(bytes.Value());
+    const auto* extensions = loaded.HasValue() ? loaded.Value().uiState.Find("extensions") : nullptr;
+    const auto* savedGrid = extensions ? extensions->Find("kachakacha.grid") : nullptr;
+    const auto* spacing = savedGrid ? savedGrid->Find("spacingMm") : nullptr;
+    return Explain("unknown archive items, the revised grid and the undo history survive overwrite",
+        loaded.HasValue() && loaded.Value().sideEntries.size() == 1
+        && loaded.Value().sideEntries.front().data == source.sideEntries.front().data
+        && window.Session().GetDocument().CanUndo() && spacing && spacing->AsNumber() == 2.25);
 }
 
 bool PreserveOnNew(V2MainWindow& window)
@@ -260,6 +383,151 @@ bool PreserveOnNew(V2MainWindow& window)
         recovered.HasValue() && recovered.Value().snapshot.revision == revision
         && recovered.Value().snapshot.entities.size() == baseline + 1)
         && Restore(window, controls, copy, baseline + 1);
+}
+
+bool SaveAsRace(V2MainWindow& window)
+{
+    QTemporaryDir files;
+    if (!files.isValid() || !AddWire(window, 50, "saved original")) return false;
+    const auto oldPath = files.filePath("original.kcd2");
+    const auto newPath = files.filePath("next.kcd2");
+    window.SetPathChooser([oldPath](bool) { return oldPath; });
+    window.RunCommand("file.save_as");
+    const auto original = io::ReadWholeFile(oldPath.toStdString());
+    const auto controls = Settings(window);
+    if (!original.HasValue() || !Apply(controls, true, 1) || !AddWire(window, 51, "queued snapshot")) return false;
+    const auto disable = qScopeGuard([&] { Apply(controls, false, 5); });
+    controls.timer->setInterval(25);
+    bool entered = false;
+    bool stableInDialog = false;
+    bool fresh = false;
+    const auto target = QObject::connect(controls.timer, &QTimer::timeout, &window, [&] {
+        if (entered) return;
+        entered = true;
+        fresh = AddWire(window, 52, "latest before Save As");
+        window.SetPathChooser([&](bool) {
+            const auto before = io::ReadWholeFile(oldPath.toStdString());
+            stableInDialog = before.HasValue() && !WaitFor([&] {
+                return io::ReadWholeFile(oldPath.toStdString()).Value() != before.Value();
+            }, 220);
+            return newPath;
+        });
+        window.RunCommand("file.save_as");
+    });
+    const auto disconnect = qScopeGuard([&] { QObject::disconnect(target); });
+    if (!WaitFor([&] { return window.DocumentPath() == newPath; }, 3000)) return false;
+    const auto baseline = io::ReadWholeFile(oldPath.toStdString());
+    if (!baseline.HasValue()) return false;
+    controls.timer->setInterval(25);
+    if (!Explain("Save As pauses auto writes and adopts the latest revision at the new path",
+        entered && fresh && stableInDialog && ChangedOnDisk(newPath,{},window.Session().GetDocument().Revision())
+        && !WaitFor([&] { return io::ReadWholeFile(oldPath.toStdString()).Value() != baseline.Value(); },220))) return false;
+    const auto originalNext = io::ReadWholeFile(newPath.toStdString());
+    if (!originalNext.HasValue() || !AddWire(window, 53, "edited after Save As")) return false;
+    window.RunCommand("file.save");
+    return Explain("manual Save remains current through later timer ticks",
+        ChangedOnDisk(newPath,originalNext.Value(),window.Session().GetDocument().Revision())
+        && !WaitFor([&] { return io::ReadWholeFile(oldPath.toStdString()).Value() != baseline.Value(); },180));
+}
+
+bool KeepFacePreview(V2MainWindow& window, const QString& path)
+{
+    const auto before = io::ReadWholeFile(path.toStdString());
+    if (!before.HasValue()) return false;
+    const geometry::Vector3 corners[]{{0,0,0},{10,0,0},{5,8,0}};
+    std::vector<base::EntityId> wires;
+    for (int i = 0; i < 3; ++i) {
+        const auto edge = geometry::CurveSegment::MakeLine(corners[i],corners[(i+1)%3]);
+        if (!edge.HasValue()) return false;
+        wires.push_back(window.AddPlainWire({edge.Value()},"face preview boundary",false));
+        if (wires.back().IsNil()) return false;
+    }
+    window.Viewport().SetSelection(app::SelectionSet{wires});
+    window.RunCommand("surface.from_lines");
+    auto& tool = window.LoopFacesTool();
+    if (!tool.Active() || !tool.Plan().has_value() || tool.Plan()->faces.empty()) return false;
+    const auto revision = window.Session().GetDocument().Revision();
+    const auto faces = window.Session().GetDocument().EntitiesOfKind(domain::EntityKind::GuideSurface);
+    return Explain("autosave publishes the wires while leaving the face preview pending",
+        WaitFor([&] { return ChangedOnDisk(path,before.Value(),revision); },3000)
+        && tool.Active() && tool.Plan().has_value() && window.Session().GetDocument().Revision() == revision
+        && window.Session().GetDocument().EntitiesOfKind(domain::EntityKind::GuideSurface) == faces);
+}
+
+bool GeometryAndClose(V2MainWindow& window)
+{
+    QTemporaryDir files;
+    if (!files.isValid() || !AddWire(window, 55, "save before computation")) return false;
+    const auto path = files.filePath("while-calculating.kcd2");
+    window.SetPathChooser([path](bool) { return path; });
+    window.RunCommand("file.save_as");
+    const auto before = io::ReadWholeFile(path.toStdString());
+    const auto controls = Settings(window);
+    if (!before.HasValue() || !Apply(controls, true, 1) || !AddWire(window, 56, "first pending revision")) return false;
+    controls.timer->setInterval(20);
+    int pulses = 0;
+    bool earlyWrite = false;
+    QTimer heartbeat;
+    QObject::connect(&heartbeat,&QTimer::timeout,&window,[&] {
+        ++pulses;
+        earlyWrite |= io::ReadWholeFile(path.toStdString()).Value() != before.Value();
+    });
+    heartbeat.start(15);
+    (void)V2Calculation::Execute(&window,"計算とタイマーの試験", [] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(260));
+    });
+    heartbeat.stop();
+    if (!Explain("the event loop responds and defers autosave while a worker is active",
+        pulses >= 5 && !earlyWrite && WaitFor([&] {
+            return ChangedOnDisk(path,before.Value(),window.Session().GetDocument().Revision());
+        },3000))) return false;
+    controls.dialog->hide();
+    if (!KeepFacePreview(window,path)) return false;
+    window.RunCommand("selection.activate");
+    controls.timer->setInterval(60000);
+    if (!AddWire(window, 57, "last unsaved edit before close")) return false;
+    const auto previous = Copies(controls);
+    const auto last = window.Session().GetDocument().Revision();
+    const auto saved = io::ReadWholeFile(path.toStdString());
+    const auto quitOnClose = QApplication::quitOnLastWindowClosed();
+    QApplication::setQuitOnLastWindowClosed(false);
+    const auto restoreQuit = qScopeGuard([&] { QApplication::setQuitOnLastWindowClosed(quitOnClose); });
+    if (!window.close()) return false;
+    const auto recovery = WaitForNewCopy(controls,previous,100);
+    const bool preserved = saved.HasValue() && !recovery.isEmpty()
+        && ChangedOnDisk(recovery,{},last) && io::ReadWholeFile(path.toStdString()).Value() == saved.Value();
+    window.show();
+    return Explain("close preserves the last committed changes in recovery and stops the timer",
+        preserved && !controls.timer->isActive()) && Apply(Settings(window),false,5);
+}
+
+bool UnwritableCopyDirectory(V2MainWindow& window)
+{
+    QTemporaryDir files;
+    QDir parent(files.path());
+    if (!files.isValid() || !parent.mkdir("active") || !AddWire(window,60,"source before failure")) return false;
+    const auto path = parent.filePath("active/model.kcd2");
+    window.SetPathChooser([path](bool) { return path; });
+    window.RunCommand("file.save_as");
+    const auto original = io::ReadWholeFile(path.toStdString());
+    const auto controls = Settings(window);
+    if (!original.HasValue() || !Apply(controls,true,1,1) || !parent.rename("active","parked")) return false;
+    const auto disable = qScopeGuard([&] { Apply(Settings(window),false,5); });
+    QFile block(parent.filePath("active"));
+    if (!block.open(QIODevice::WriteOnly)) return false;
+    block.close();
+    const auto recovery = Copies(controls);
+    controls.timer->setInterval(40);
+    const bool failed = AddWire(window,61,"edit after folder failure")
+        && WaitFor([&] { return controls.status->text().contains(QStringLiteral("失敗")); },3000);
+    const auto old = io::ReadWholeFile(parent.filePath("parked/model.kcd2").toStdString());
+    if (!block.remove() || !parent.rename("parked","active")) return false;
+    if (!Explain("a blocked copy folder leaves the work and recovery slot intact",
+        failed && old.HasValue() && old.Value() == original.Value() && Copies(controls) == recovery)) return false;
+    const auto next = WaitForDatedFile(QDir(parent.filePath("active")),{},3000);
+    return Explain("a later interval retries the copy once the folder is available", !next.isEmpty()
+        && ChangedOnDisk(next,{},window.Session().GetDocument().Revision())
+        && io::ReadWholeFile(path.toStdString()).Value() == original.Value());
 }
 
 #ifdef Q_OS_WIN
@@ -292,20 +560,61 @@ bool LockedRecovery(V2MainWindow& window)
         return loaded.HasValue() && loaded.Value().snapshot.revision == revision;
     }, 3000));
 }
+
+bool LockedOverwrite(V2MainWindow& window)
+{
+    QTemporaryDir files;
+    if (!files.isValid() || !AddWire(window, 57, "original for lock")) return false;
+    const auto path = files.filePath("locked.kcd2");
+    window.SetPathChooser([path](bool) { return path; });
+    window.RunCommand("file.save_as");
+    const auto original = io::ReadWholeFile(path.toStdString());
+    const auto modified = QFileInfo(path).lastModified();
+    const auto controls = Settings(window);
+    if (!original.HasValue() || !Apply(controls,true,1)) return false;
+    const auto disable = qScopeGuard([&] { Apply(controls,false,5); });
+    const auto previous = Copies(controls);
+    const HANDLE lock = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (lock == INVALID_HANDLE_VALUE) return false;
+    controls.timer->setInterval(40);
+    const auto failed = AddWire(window,58,"edit while the working KCD2 is locked")
+        && WaitFor([&] { return controls.status->text().contains(QStringLiteral("失敗")); },3000);
+    const auto preserved = io::ReadWholeFile(path.toStdString());
+    const auto sameTime = QFileInfo(path).lastModified() == modified;
+    CloseHandle(lock);
+    return Explain("a locked overwrite retains the exact old file and creates no fallback copy",
+        failed && sameTime && preserved.HasValue() && preserved.Value() == original.Value()
+        && DatedFiles(QDir(files.path())).isEmpty() && Copies(controls) == previous)
+        && Explain("the next interval publishes the still-unsaved revision",
+        WaitFor([&] { return ChangedOnDisk(path,original.Value(),window.Session().GetDocument().Revision()); },3000));
+}
+
 #endif
+
+int RequiredMode()
+{
+    return qEnvironmentVariable("KACHACAD_AUTOSAVE_REAL_MODE") == QStringLiteral("separate") ? 1 : 0;
+}
 
 bool RealMinute(V2MainWindow& window)
 {
     const auto path = qEnvironmentVariable("KACHACAD_AUTOSAVE_OWNER_FILE");
     if (path.isEmpty() || !window.OpenDocumentFile(path)) return false;
     const auto original = io::ReadWholeFile(path.toStdString());
+    if (!original.HasValue()) return false;
+    const auto before = io::LoadDocument(original.Value());
+    const auto modified = QFileInfo(path).lastModified();
     const auto controls = Settings(window);
-    if (!original.HasValue() || !controls || !AddWire(window, 900, "owner model timer test")) return false;
-    const auto previous = Copies(controls);
+    if (!before.HasValue() || !controls || !AddWire(window, 900, "owner model timer test")) return false;
     const auto count = window.Session().GetDocument().Snapshot().entities.size();
+    const auto revision = window.Session().GetDocument().Revision();
+    const QDir parent(QFileInfo(path).absolutePath());
+    const auto previous = DatedFiles(parent);
+    const int mode = RequiredMode();
     QElapsedTimer elapsed;
     elapsed.start();
-    if (!Apply(controls, true, 1)) return false;
+    if (!Apply(controls, true, 1, mode)) return false;
     const auto png = qEnvironmentVariable("KACHACAD_AUTOSAVE_SETTINGS_SNAPSHOT");
     if (!png.isEmpty()) controls.dialog->grab().save(png);
     const auto icon = qEnvironmentVariable("KACHACAD_AUTOSAVE_SETTINGS_ICON");
@@ -320,26 +629,50 @@ bool RealMinute(V2MainWindow& window)
         previousHeartbeat = now;
     });
     heartbeat.start(100);
-    const auto copy = WaitForNewCopy(controls, previous, 80000);
+    QString output;
+    if (mode == 1) output = WaitForDatedFile(parent,previous,80000);
+    else if (WaitFor([&] { return QFileInfo(path).lastModified() != modified
+        && ChangedOnDisk(path,original.Value(),revision); },80000)) output = path;
     heartbeat.stop();
     longestGap = std::max(longestGap, elapsed.elapsed() - previousHeartbeat);
     Note(("real timer ms=" + std::to_string(elapsed.elapsed())
         + ", longest 100 ms heartbeat gap around publication=" + std::to_string(longestGap)).c_str());
-    if (!Explain("one full real minute elapses and produces a recovery copy", !copy.isEmpty()
-        && elapsed.elapsed() >= 60000)) return false;
-    const bool restored = Explain("real owner copy restores while the original file and working path are preserved",
-        Restore(window, controls, copy, count) && window.DocumentPath() == path
-        && io::ReadWholeFile(path.toStdString()).Value() == original.Value());
-    return Explain("the event loop keeps responding during publication", longestGap > 0 && longestGap <= 500) && restored;
+    if (output.isEmpty()) Note(controls.status->text().toStdString().c_str());
+    if (!Explain("one full real minute publishes the selected destination", !output.isEmpty()
+        && elapsed.elapsed() >= 60000 && window.DocumentPath() == path)) return false;
+    const auto bytes = io::ReadWholeFile(output.toStdString());
+    const auto present = io::ReadWholeFile(path.toStdString());
+    if (!bytes.HasValue() || !present.HasValue()) return false;
+    const auto loaded = io::LoadDocument(bytes.Value());
+    if (!loaded.HasValue()) return false;
+    bool sideEntries = loaded.Value().sideEntries.size() == before.Value().sideEntries.size();
+    for (const auto& entry : before.Value().sideEntries) {
+        sideEntries &= std::any_of(loaded.Value().sideEntries.begin(), loaded.Value().sideEntries.end(),
+            [&](const auto& other) { return other.path == entry.path && other.data == entry.data; });
+    }
+    const bool expectedSource = mode == 1
+        ? present.Value() == original.Value() && QFileInfo(path).lastModified() == modified
+        : present.Value() != original.Value() && QFileInfo(path).lastModified() != modified && DatedFiles(parent) == previous;
+    if (!Explain("the real archive preserves unknown entries, source path and the intended revision",
+        sideEntries && expectedSource && loaded.Value().snapshot.revision == revision
+        && loaded.Value().snapshot.entities.size() == count)
+        || !Explain("the event loop keeps responding during publication", longestGap > 0 && longestGap <= 500)) return false;
+    const auto reference = parent.filePath("manual-reference.kcd2");
+    window.SetPathChooser([reference](bool) { return reference; });
+    window.RunCommand("file.save_as");
+    const auto manual = io::ReadWholeFile(reference.toStdString());
+    return Explain("the ordinary save path produces the same KCD2 bytes", manual.HasValue()
+        && manual.Value() == bytes.Value());
 }
 
 bool PersistedAcrossProcess(V2MainWindow& window)
 {
     const auto controls = Settings(window);
-    return Explain("one-minute enabled setting survives a separate application process",
-        controls && controls.enabled->isChecked() && controls.minutes->value() == 1
+    return Explain("mode, enabled flag and interval survive a separate application process",
+        controls && controls.enabled->isChecked() && controls.minutes->value() == 1 && controls.mode->currentIndex() == RequiredMode()
         && controls.timer->isActive() && controls.timer->interval() == 60000);
 }
+
 }
 
 std::vector<SelfTestCase> AutosaveCases()
@@ -347,14 +680,19 @@ std::vector<SelfTestCase> AutosaveCases()
     std::vector<SelfTestCase> cases{
         {"HP-AS-01 settings apply and reload", Preferences},
         {"HP-AS-02 untitled autosave, preview, undo and recovery", Untitled},
-        {"HP-AS-03 manual save baseline and document switch", Named},
+        {"HP-AS-03 separate copies retain the original and preserve edits on switch", Named},
+        {"HP-AS-06 default overwrite, undo branch, grid and archive extensions", Overwrite},
+        {"HP-AS-07 manual Save and Save As around the timer", SaveAsRace},
+        {"HP-AS-08 geometry worker deferral and safe close", GeometryAndClose},
+        {"HP-AS-10 separate file write error and retry", UnwritableCopyDirectory},
         {"HP-AS-05 new document keeps unsaved edit without requiring the timer", PreserveOnNew}};
 #ifdef Q_OS_WIN
     cases.push_back({"HP-AS-04 denied commit preserves copy and retries", LockedRecovery});
+    cases.push_back({"HP-AS-09 locked working file preserves bytes and retries", LockedOverwrite});
 #endif
     if (!QCoreApplication::arguments().contains(QStringLiteral("--self-test-all"))) {
         if (!qEnvironmentVariableIsEmpty("KACHACAD_AUTOSAVE_OWNER_FILE"))
-            cases.push_back({"HP-AS-REAL owner KCD2 one-minute timer and live recovery", RealMinute});
+            cases.push_back({"HP-AS-REAL owner KCD2 one-minute timer in selected mode", RealMinute});
         if (qEnvironmentVariableIsSet("KACHACAD_AUTOSAVE_REQUIRE_PERSISTENCE"))
             cases.push_back({"HP-AS-PERSIST settings survive application restart", PersistedAcrossProcess});
     }

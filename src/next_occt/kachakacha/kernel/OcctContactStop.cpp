@@ -4,17 +4,21 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
 
+#include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <variant>
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <BOPAlgo_Splitter.hxx>
+#include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -28,8 +32,11 @@
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -44,6 +51,7 @@
 #include <gp_GTrsf.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Mat.hxx>
+#include <math_DirectPolynomialRoots.hxx>
 #endif
 
 namespace kachakacha::v2::kernel {
@@ -118,8 +126,14 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
 bool IsTransverse(const TopoDS_Face& face, const gp_Vec& travel)
 {
     const BRepAdaptor_Surface surface(face);
-    return surface.GetType() != GeomAbs_Plane
-        || std::abs(gp_Vec(surface.Plane().Axis().Direction()).Dot(travel)) > travel.Magnitude() * 1e-10;
+    const double floor = travel.Magnitude() * 1e-10;
+    if (surface.GetType() == GeomAbs_Plane)
+        return std::abs(gp_Vec(surface.Plane().Axis().Direction()).Dot(travel)) > floor;
+    if (surface.GetType() == GeomAbs_Cylinder)
+        return gp_Vec(surface.Cylinder().Axis().Direction()).Crossed(travel).Magnitude() > floor;
+    if (surface.GetType() == GeomAbs_SurfaceOfExtrusion)
+        return gp_Vec(surface.Direction()).Crossed(travel).Magnitude() > floor;
+    return true;
 }
 
 struct RadialSweep {
@@ -196,16 +210,122 @@ std::optional<TopoDS_Solid> StartShadow(const TopoDS_Face& face, const SweepDire
     return swept.IsDone() ? OnlySolid(swept.Shape()) : std::nullopt;
 }
 
+std::vector<double> ProjectionTurns(const BRepAdaptor_Surface& surface, const gp_Vec& travel,
+    double first, double last, double v)
+{
+    std::vector<double> turns;
+    if (surface.GetType() == GeomAbs_Cylinder) {
+        const auto cylinder = surface.Cylinder();
+        const double a = travel.Dot(gp_Vec(cylinder.XAxis().Direction()));
+        const double b = travel.Dot(gp_Vec(cylinder.YAxis().Direction()));
+        if (std::hypot(a,b) <= travel.Magnitude()*1e-10) return {};
+        constexpr double pi = std::numbers::pi_v<double>;
+        const double root = std::atan2(b,a)+pi/2;
+        double u = root + (std::floor((first-root)/pi)+1)*pi;
+        for (int i=0; i<3 && u<last; ++i, u+=pi) turns.push_back(u);
+    } else if (surface.GetType() == GeomAbs_SurfaceOfExtrusion) {
+        const auto basis = surface.BasisCurve();
+        if (basis.IsNull() || basis->GetType() != GeomAbs_BezierCurve) return {};
+        const auto curve = basis->Bezier();
+        if (curve.IsNull() || curve->IsRational() || curve->Degree() > 3) return {};
+        const auto normal = gp_Vec(surface.Direction()).Crossed(travel);
+        if (normal.Magnitude() <= travel.Magnitude()*1e-10) return {};
+        const auto slope = [&](double u) {
+            gp_Pnt point;
+            gp_Vec du, dv;
+            surface.D1(u,v,point,du,dv);
+            return du.Dot(normal);
+        };
+        const double c = slope(first);
+        const double end = slope(last);
+        const double a = 2*(c+end-2*slope((first+last)/2));
+        const math_DirectPolynomialRoots roots(a,end-c-a,c);
+        if (roots.IsDone() && !roots.InfiniteRoots())
+            for (int i=1; i<=roots.NbSolutions(); ++i) turns.push_back(first+(last-first)*roots.Value(i));
+    }
+    const double margin = Precision::PConfusion();
+    std::erase_if(turns, [&](double u) { return !(u > first+margin && u < last-margin); });
+    std::sort(turns.begin(),turns.end());
+    turns.erase(std::unique(turns.begin(),turns.end(),[&](double a,double b) { return std::abs(a-b)<=margin; }),turns.end());
+    return turns;
+}
+
+bool AppendShadowProfiles(std::vector<TopoDS_Face>& patches, const TopoDS_Face& face, const TopoDS_Shape& domain)
+{
+    BRepAlgoAPI_Common clipped;
+    if (!Perform(clipped,face,domain)) return false;
+    for (TopExp_Explorer f(clipped.Shape(),TopAbs_FACE);f.More();f.Next())
+        patches.push_back(TopoDS::Face(f.Current()));
+    return true;
+}
+
+std::optional<std::vector<TopoDS_Face>> CylinderShadowProfiles(const TopoDS_Face& face, const gp_Cylinder& cylinder,
+    const gp_Vec& travel, double v0, double v1, double tolerance)
+{
+    const auto axis = gp_Vec(cylinder.Axis().Direction());
+    const auto transverse = (travel-axis*travel.Dot(axis)).Normalized();
+    const gp_Pln silhouette(gp_Ax3(cylinder.Location(),gp_Dir(transverse),cylinder.Axis().Direction()));
+    const double clearance = std::max(tolerance,BRep_Tool::Tolerance(face));
+    const double reach = cylinder.Radius()+clearance;
+    BRepBuilderAPI_MakeFace rectangle(silhouette,v0-clearance,v1+clearance,-reach,reach);
+    if (!rectangle.IsDone()) return {};
+    std::vector<TopoDS_Face> patches;
+    // A spatial split keeps the actual trim when a period seam falls inside
+    // one half of the cylinder, including holes in either half.
+    for (double side : {-1.,1.}) {
+        BRepPrimAPI_MakePrism domain(rectangle.Face(),transverse*(side*reach),true);
+        if (!domain.IsDone() || !AppendShadowProfiles(patches,face,domain.Shape())) return {};
+    }
+    if (patches.empty()) return {};
+    return patches;
+}
+
+std::optional<std::vector<TopoDS_Face>> ShadowProfiles(const TopoDS_Face& face,
+    const SweepDirection& sweep, double tolerance)
+{
+    const auto* travel = std::get_if<gp_Vec>(&sweep);
+    if (!travel) return std::vector{face};
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    const BRepAdaptor_Surface surface(face);
+    auto turns=ProjectionTurns(surface,*travel,u0,u1,(v0+v1)/2);
+    if (turns.empty()) return std::vector{face};
+    if (surface.GetType()==GeomAbs_Cylinder)
+        return CylinderShadowProfiles(face,surface.Cylinder(),*travel,v0,v1,tolerance);
+    turns.insert(turns.begin(),u0);
+    turns.push_back(u1);
+    std::vector<TopoDS_Face> patches;
+    const auto support = BRep_Tool::Surface(face);
+    for (std::size_t i=1; i<turns.size(); ++i) {
+        BRepBuilderAPI_MakeFace band(support,turns[i-1],turns[i],v0,v1,tolerance);
+        if (!band.IsDone() || !AppendShadowProfiles(patches,face,band.Face())) return {};
+    }
+    if (patches.empty()) return {};
+    return patches;
+}
+
+bool CutShadow(TopoDS_Shape& result, const TopoDS_Face& face, const SweepDirection& sweep, double tolerance)
+{
+    auto shadow = StartShadow(face, sweep, tolerance);
+    if (!shadow || !BRepLib::OrientClosedSolid(*shadow) || !BRepCheck_Analyzer(*shadow).IsValid()) return false;
+    BRepAlgoAPI_Cut cut;
+    if (!Perform(cut, result, *shadow)) return false;
+    const auto remaining = OnlySolid(cut.Shape());
+    if (!remaining) return false;
+    result = *remaining;
+    return true;
+}
+
 bool RemoveShadow(TopoDS_Shape& result, const TopoDS_Shape& patch, const SweepDirection& sweep, double tolerance)
 {
     for (TopExp_Explorer faces(patch, TopAbs_FACE); faces.More(); faces.Next()) {
-        auto shadow = StartShadow(TopoDS::Face(faces.Current()), sweep, tolerance);
-        if (!shadow || !BRepLib::OrientClosedSolid(*shadow) || !BRepCheck_Analyzer(*shadow).IsValid()) return false;
-        BRepAlgoAPI_Cut cut;
-        if (!Perform(cut, result, *shadow)) return false;
-        const auto remaining = OnlySolid(cut.Shape());
-        if (!remaining) return false;
-        result = *remaining;
+        const auto profiles = ShadowProfiles(TopoDS::Face(faces.Current()),sweep,tolerance);
+        if (!profiles) return false;
+        // The union of forward sweeps removes every point behind a hit.
+        // This gives the nearest hit along each ray even if the order of
+        // disjoint parameter bands is opposite to the order in depth.
+        for (const auto& face : *profiles)
+            if (!CutShadow(result,face,sweep,tolerance)) return false;
     }
     return true;
 }
@@ -291,6 +411,86 @@ struct StoppedShape {
     bool changed = false;
 };
 
+bool HasInjectiveProjection(const Geom_BezierSurface& surface, const gp_Vec& direction, double tolerance)
+{
+    if (surface.IsURational() || surface.IsVRational()) return false;
+    const auto origin = surface.Pole(1,1);
+    const auto projected = [&](const gp_Pnt& point) {
+        const auto delta = gp_Vec(origin,point);
+        return delta-direction*delta.Dot(direction);
+    };
+    const auto u = projected(surface.Pole(surface.NbUPoles(),1));
+    const auto v = projected(surface.Pole(1,surface.NbVPoles()));
+    const double scale = u.Magnitude()+v.Magnitude();
+    if (scale <= tolerance) return false;
+    double error = 0;
+    for (int i=1; i<=surface.NbUPoles(); ++i) for (int j=1; j<=surface.NbVPoles(); ++j) {
+        const auto affine = u*(double(i-1)/surface.UDegree())+v*(double(j-1)/surface.VDegree());
+        error = std::max(error,(projected(surface.Pole(i,j))-affine).Magnitude());
+    }
+    // The affine map has a lower singular-value bound |u×v|/(|u|+|v|).
+    // The projected Bézier error's derivative is bounded by the differences
+    // of its control points. A strictly smaller Lipschitz bound preserves
+    // injectivity for every pair of points in the parameter rectangle.
+    const double bound = 2*(surface.UDegree()+surface.VDegree())*(error+tolerance);
+    return bound < .5*u.Crossed(v).Magnitude()/scale;
+}
+
+double UpperProjectedBound(const Bnd_Box& box, const gp_Pnt& origin, const gp_Vec& direction)
+{
+    double x0,y0,z0,x1,y1,z1;
+    box.Get(x0,y0,z0,x1,y1,z1);
+    return gp_Vec(origin,gp_Pnt(direction.X()>=0?x1:x0,direction.Y()>=0?y1:y0,direction.Z()>=0?z1:z0))
+        .Dot(direction);
+}
+
+std::optional<StoppedShape> TryCurvedShadow(const TopoDS_Shape& stock, double stockVolume,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance)
+{
+    if (targets.size()!=1) return {};
+    try {
+        TopoDS_Shape obstacle;
+        if (!LookupShape(targets.front().shape,obstacle)) return {};
+        TopoDS_Face face;
+        if (targets.front().face) {
+            NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
+            TopExp::MapShapes(obstacle,TopAbs_FACE,faces);
+            const auto index=*targets.front().face;
+            if (index>=static_cast<std::size_t>(faces.Extent())) return {};
+            face=TopoDS::Face(faces(static_cast<int>(index)+1));
+        } else {
+            if (obstacle.ShapeType()!=TopAbs_FACE) return {};
+            face=TopoDS::Face(obstacle);
+        }
+        const auto surface=Handle(Geom_BezierSurface)::DownCast(BRep_Tool::Surface(face));
+        if (surface.IsNull()) return {};
+        const auto direction=travel.Normalized();
+        if (!HasInjectiveProjection(*surface,direction,tolerance)) return {};
+        Bnd_Box sourceBounds,targetBounds;
+        BRepBndLib::AddOptimal(stock,sourceBounds,false,true);
+        BRepBndLib::AddOptimal(face,targetBounds,false,true);
+        if (sourceBounds.IsVoid() || sourceBounds.IsOpen() || targetBounds.IsVoid() || targetBounds.IsOpen()
+            || sourceBounds.IsOut(targetBounds)) return {};
+        const auto origin=surface->Pole(1,1);
+        const double start=UpperProjectedBound(sourceBounds,origin,direction)-travel.Magnitude();
+        const double stop=-UpperProjectedBound(targetBounds,origin,direction.Reversed());
+        // The complete starting profile lies before the finite stop. Points
+        // of the stock in the cutter must therefore pass its real trim.
+        if (!(start+tolerance<stop)) return {};
+        face.Orientation(TopAbs_FORWARD);
+        auto cut=stock;
+        if (!CutShadow(cut,face,SweepDirection{travel},tolerance)) return {};
+        const ShapeGuard owned{StoreShape(cut)};
+        const auto checked=CheckSolidForExport(owned.handle,tolerance);
+        if (!checked.HasValue() || !checked.Value().Ok()
+            || !(stockVolume-checked.Value().volumeMm3 > std::max(tolerance*tolerance*tolerance,stockVolume*1e-8)))
+            return {};
+        return StoppedShape{cut,true};
+    } catch (const Standard_Failure&) {
+        return {};
+    }
+}
+
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance)
 {
@@ -316,7 +516,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         if (!target.face) solidTargets.push_back(obstacle);
         for (int i = 1; i <= faces.Extent(); ++i) {
             if (target.face && *target.face != static_cast<std::size_t>(i - 1)) continue;
-            const auto face = TopoDS::Face(faces(i));
+            auto face = TopoDS::Face(faces(i));
+            if (travel) face.Orientation(TopAbs_FORWARD);
             if (travel && !IsTransverse(face, *travel)) continue;
             Bnd_Box faceBounds;
             BRepBndLib::Add(face, faceBounds, false);
@@ -445,7 +646,9 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
         for (const auto& part : nominal.parts) {
             TopoDS_Shape shape;
             if (!LookupShape(part.handle, shape)) return refuse(Failure("押し出しの下見を読み取れません。"));
-            const auto stopped = TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm);
+            const auto direct=TryCurvedShadow(shape,part.volumeMm3,travel,targets,tolerance.modelLinearMm);
+            const auto stopped = direct ? base::Result<StoppedShape>::Success(*direct)
+                : TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm);
             if (!stopped.HasValue()) return refuse(stopped.Diagnostics());
             const auto handle = StoreShape(stopped.Value().shape);
             const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, stopped.Value().changed);

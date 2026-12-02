@@ -26,18 +26,29 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Cylinder.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <GeomConvert.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS.hxx>
+#include <gp_Lin.hxx>
+#include <BRepTools.hxx>
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -1222,6 +1233,154 @@ KACHA_V2_TEST(kernel_extrude, ContactStopPlaneCrossingTheStartKeepsMaterialBehin
         "Material which starts past the stop extends to the nominal end");
     RequireNear(DistanceToShapeSurface(part.handle,{2,7,10}).Value(),0,1e-6,
         "Material alongside the trimmed footprint extends to the nominal end");
+    ClearShapeCache();
+}
+
+void RequireContactSpan(KernelShapeHandle handle, double x, double y, double low, double high)
+{
+    TopoDS_Shape shape;
+    Require(kachakacha::v2::kernel::LookupShape(handle,shape), "The stopped result has native geometry");
+    IntCurvesFace_ShapeIntersector rays;
+    rays.Load(shape,1e-8);
+    rays.Perform(gp_Lin(gp_Pnt(x,y,0),gp_Dir(0,0,1)),std::min(-1.,low-1),std::max(11.,high+1));
+    Require(rays.IsDone() && rays.NbPnt()==2, "No separate material remains beyond the first hit");
+    RequireNear(rays.WParameter(1),low,1e-6,"lower material endpoint");
+    RequireNear(rays.WParameter(2),high,1e-6,"upper material endpoint");
+}
+
+KACHA_V2_TEST(kernel_extrude, ContactStopCylinderUsesFirstHitAcrossSeamAndHole)
+{
+    using namespace kachakacha::v2::kernel;
+    const gp_Cylinder cylinder(gp_Ax3(gp_Pnt(5,0,5),gp_Dir(0,1,0),gp_Dir(1,0,0)),2);
+    const Handle(Geom_CylindricalSurface) surface = new Geom_CylindricalSurface(cylinder);
+    const auto trimmedHole = BRepBuilderAPI_MakeFace(surface,1.2,1.9,4,6,1e-7).Face();
+    for (double travel : {10.,-10.}) {
+        const bool positive=travel>0;
+        const auto source=StoreShape(BRepBuilderAPI_MakeFace(
+            gp_Pln(gp_Pnt(0,0,positive?0:10),gp_Dir(0,0,1)),0,10,0,10).Face());
+        const auto stock=BuildSurfaceExtrude(source,{0,0,1},0,travel,Tolerance());
+        Require(stock.HasValue(),stock.FirstSummaryJa());
+        for (double seam : {0.,.7}) {
+            BRepBuilderAPI_MakeFace obstacle(surface,seam,seam+2*kPi,0,10,1e-7);
+            if (seam!=0) obstacle.Add(TopoDS::Wire(BRepTools::OuterWire(trimmedHole).Reversed()));
+            auto face=obstacle.Face();
+            if (seam!=0) face.Reverse();
+            Require(BRepCheck_Analyzer(face).IsValid(),"the periodic stop has a valid trimmed face");
+            IntCurvesFace_ShapeIntersector targetRays;
+            targetRays.Load(face,1e-8);
+            targetRays.Perform(gp_Lin(gp_Pnt(5,2,0),gp_Dir(0,0,1)),0,10);
+            Require(targetRays.NbPnt()==2,"both untrimmed intersections are present on the input face");
+            targetRays.Perform(gp_Lin(gp_Pnt(5,5,0),gp_Dir(0,0,1)),0,10);
+            Require(targetRays.NbPnt()==(seam!=0?1:2),"the input hole removes only the front intersection");
+            const auto stop=StoreShape(face);
+            const auto clipped=StopExtrusionAtContacts(stock.Value(),{0,0,1},travel,{{stop,0}},Tolerance());
+            Require(clipped.HasValue(),clipped.HasValue()?"":clipped.FirstSummaryJa()+" "+clipped.Diagnostics().front().detailsJa);
+            const auto part=clipped.Value().parts.front();
+            RequireContactSpan(part.handle,5,2,positive?0:7,positive?3:10);
+            RequireContactSpan(part.handle,5,5,positive?0:7,positive?(seam!=0?7:3):10);
+            RequireContactSpan(part.handle,1,5,0,10);
+            if (seam==0)
+                RequireNear(part.volumeMm3,1000-10*(20+2*kPi),1e-6,"whole cylinder shadow includes only first contact");
+        }
+        const auto tangent=StoreShape(BRepBuilderAPI_MakeFace(
+            gp_Cylinder(gp_Ax3(gp_Pnt(5,5,0),gp_Dir(0,0,1)),2),0,2*kPi,2,8).Face());
+        const auto pastLimit=StoreShape(BRepBuilderAPI_MakeFace(
+            gp_Cylinder(gp_Ax3(gp_Pnt(5,0,positive?20:-10),gp_Dir(0,1,0)),2),0,2*kPi,0,10).Face());
+        const auto unchanged=StopExtrusionAtContacts(stock.Value(),{0,0,1},travel,{{tangent,{}},{pastLimit,{}}},Tolerance());
+        Require(unchanged.HasValue(),unchanged.FirstSummaryJa());
+        RequireNear(unchanged.Value().totalVolumeMm3,1000,1e-6,"tangency along travel and contacts beyond the limit leave the stock");
+    }
+    ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_extrude, ContactStopOnOneFoldedProjectionLeavesNoRearMaterialAfterThreeHits)
+{
+    using namespace kachakacha::v2::kernel;
+    NCollection_Array1<gp_Pnt> poles(1,4);
+    poles.SetValue(1,gp_Pnt(.68,0,2));
+    poles.SetValue(2,gp_Pnt(12.56,0,4));
+    poles.SetValue(3,gp_Pnt(-2.56,0,6));
+    poles.SetValue(4,gp_Pnt(9.32,0,8));
+    const Handle(Geom_BezierCurve) curve = new Geom_BezierCurve(poles);
+    const Handle(Geom_SurfaceOfLinearExtrusion) sheet = new Geom_SurfaceOfLinearExtrusion(curve,gp_Dir(0,1,0));
+    const auto target=StoreShape(BRepBuilderAPI_MakeFace(sheet,0,1,0,10,1e-7).Face());
+    const double turn=(3-std::sqrt(1.08))/6;
+    const auto integral=[](double u) {return 54*u*(1.32+u*(-1.02+u*(-4+u*4.5)));};
+    const double expected=10*(13.6+integral(turn)+integral(1)-integral(1.5-2*turn));
+    for (double travel : {10.,-10.}) {
+        const bool positive=travel>0;
+        const auto source=StoreShape(BRepBuilderAPI_MakeFace(
+            gp_Pln(gp_Pnt(0,0,positive?0:10),gp_Dir(0,0,1)),0,10,0,10).Face());
+        const auto stock=BuildSurfaceExtrude(source,{0,0,1},0,travel,Tolerance());
+        Require(stock.HasValue(),stock.FirstSummaryJa());
+        const auto clipped=StopExtrusionAtContacts(stock.Value(),{0,0,1},travel,{{target,{}}},Tolerance());
+        Require(clipped.HasValue(),clipped.HasValue()?"":clipped.FirstSummaryJa()+" "+clipped.Diagnostics().front().detailsJa);
+        RequireNear(clipped.Value().totalVolumeMm3,expected,1e-5,"swept volume ends at the nearest of the three roots");
+        RequireContactSpan(clipped.Value().parts.front().handle,5,5,positive?0:6.8,positive?3.2:10);
+        RequireContactSpan(clipped.Value().parts.front().handle,.25,5,0,10);
+        using kachakacha::v2::fabrication::ThicknessPlacement;
+        const auto thick=ThickenUntilContact(source,10,positive?ThicknessPlacement::Outside:ThicknessPlacement::Inside,
+            {{target,{}}},Tolerance(),false);
+        Require(thick.HasValue(),thick.FirstSummaryJa());
+        RequireContactSpan(thick.Value().handle,5,5,positive?0:6.8,positive?3.2:10);
+    }
+    ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_extrude, ContactStopWithNonconvexPartAndTwoTargetsIsOrderIndependent)
+{
+    using namespace kachakacha::v2::kernel;
+    BRepBuilderAPI_MakePolygon outline;
+    for (const auto& p : {gp_Pnt(1,2,3),gp_Pnt(8,2,3),gp_Pnt(8,2,4),gp_Pnt(2,2,4),
+         gp_Pnt(2,2,7),gp_Pnt(8,2,7),gp_Pnt(8,2,8),gp_Pnt(1,2,8)}) outline.Add(p);
+    outline.Close();
+    const auto obstacle=StoreShape(BRepPrimAPI_MakePrism(
+        BRepBuilderAPI_MakeFace(outline.Wire()).Face(),gp_Vec(0,6,0)).Shape());
+    for (double travel : {10.,-10.}) {
+        const bool positive=travel>0;
+        const auto source=StoreShape(BRepBuilderAPI_MakeFace(
+            gp_Pln(gp_Pnt(0,0,positive?0:10),gp_Dir(0,0,1)),0,10,0,10).Face());
+        const auto stock=BuildSurfaceExtrude(source,{0,0,1},0,travel,Tolerance());
+        Require(stock.HasValue(),stock.FirstSummaryJa());
+        const auto plane=StoreShape(BRepBuilderAPI_MakeFace(
+            gp_Pln(gp_Pnt(0,0,positive?2:9),gp_Dir(0,0,1)),3,4,2,8).Face());
+        std::vector<ContactStopTarget> stops{{obstacle,{}},{plane,{}}};
+        for (int i=0; i<2; ++i) {
+            const auto stopped=StopExtrusionAtContacts(stock.Value(),{0,0,1},travel,stops,Tolerance());
+            Require(stopped.HasValue(),stopped.HasValue()?"":stopped.FirstSummaryJa()+" "+stopped.Diagnostics().front().detailsJa);
+            const auto handle=stopped.Value().parts.front().handle;
+            RequireContactSpan(handle,5,5,positive?0:8,positive?3:10);
+            RequireContactSpan(handle,3.5,5,positive?0:9,positive?2:10);
+            RequireContactSpan(handle,.5,5,0,10);
+            std::reverse(stops.begin(),stops.end());
+        }
+    }
+    ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_extrude, ContactStopPreservesTwoCompoundCurvedCaps)
+{
+    using namespace kachakacha::v2::kernel;
+    const double heights[4][4]={{.3,.8,.5,1.2},{1.2,2.1,1.1,.7},{.9,1.3,2.4,1.6},{1.7,1.3,1.1,1.9}};
+    const auto patch=[&](double dz) {
+        NCollection_Array2<gp_Pnt> controls(1,4,1,4);
+        for(int u=0;u<4;++u) for(int v=0;v<4;++v)
+            controls.SetValue(u+1,v+1,gp_Pnt(10*u/3.,10*v/3.,heights[u][v]+dz));
+        return Handle(Geom_BezierSurface)(new Geom_BezierSurface(controls));
+    };
+    const auto stockSurface=patch(0);
+    const auto source=StoreShape(BRepBuilderAPI_MakeFace(stockSurface,0,1,0,1,1e-7).Face());
+    const auto target=StoreShape(BRepBuilderAPI_MakeFace(patch(3),.1,.9,.1,.9,1e-7).Face());
+    const auto stock=BuildSurfaceExtrude(source,{0,0,1},0,10,Tolerance());
+    Require(stock.HasValue(),stock.FirstSummaryJa());
+    const auto clipped=StopExtrusionAtContacts(stock.Value(),{0,0,1},10,{{target,{}}},Tolerance());
+    Require(clipped.HasValue(),clipped.HasValue()?"":clipped.FirstSummaryJa()+" "+clipped.Diagnostics().front().detailsJa);
+    RequireNear(clipped.Value().totalVolumeMm3,552,1e-4,"only the 8 by 8 mm footprint stops 3 mm from the original surface");
+    const auto part=clipped.Value().parts.front().handle;
+    for (double x : {.5,2.5,5.,7.5,9.5}) for (double y : {.5,4.5,7.5,9.5}) {
+        const double start=stockSurface->Value(x/10,y/10).Z();
+        RequireContactSpan(part,x,y,start,start+(x>1&&x<9&&y>1&&y<9?3:10));
+    }
     ClearShapeCache();
 }
 

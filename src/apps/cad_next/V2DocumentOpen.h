@@ -15,6 +15,7 @@ public:
         const kachakacha::v2::io::JsonValue* uiState=nullptr);
     static kachakacha::v2::io::DocumentFile FileForSave(V2MainWindow& window, const QString& titleIfEmpty = {});
     static std::string GridSaveStamp(V2MainWindow& window);
+    static std::string NativeArchivePath(const QString& path);
     static int Worker(const QString& directory);
     static void CacheSaved(V2MainWindow& window, const std::string& archive);
     static bool IsWorker();

@@ -140,6 +140,11 @@ QString WaitForNewCopy(const Controls& controls, const QStringList& previous, in
     return path;
 }
 
+auto ReadKcd2(const QString& path)
+{
+    return io::ReadWholeFile(V2DocumentOpen::NativeArchivePath(path));
+}
+
 bool AddWire(V2MainWindow& window, double y, const char* label)
 {
     const auto line = geometry::CurveSegment::MakeLine({50, y, 0}, {60, y, 0});
@@ -267,7 +272,7 @@ bool Named(V2MainWindow& window)
     window.SetPathChooser([path](bool) { return path; });
     window.RunCommand("file.save_as");
     if (window.DocumentPath() != path) return false;
-    const auto original = io::ReadWholeFile(path.toStdString());
+    const auto original = ReadKcd2(path);
     const auto modified = QFileInfo(path).lastModified();
     const auto controls = Settings(window);
     if (!original.HasValue() || !Apply(controls, true, 1, 1)) return false;
@@ -280,8 +285,8 @@ bool Named(V2MainWindow& window)
     const auto copy = WaitForDatedFile(parent, {}, 3000);
     if (!Explain("a named file receives a separate KCD2 next to the source", !copy.isEmpty()
         && window.DocumentPath() == path && QFileInfo(path).lastModified() == modified
-        && io::ReadWholeFile(path.toStdString()).Value() == original.Value())) return false;
-    const auto checked = io::ReadWholeFile(copy.toStdString());
+        && ReadKcd2(path).Value() == original.Value())) return false;
+    const auto checked = ReadKcd2(copy);
     if (!checked.HasValue()) return false;
     const auto loaded = io::LoadDocument(checked.Value());
     if (!Explain("the separate copy captures the current revision without changing undo",
@@ -293,12 +298,12 @@ bool Named(V2MainWindow& window)
     if (!AddWire(window, 27, "another copied edit")) return false;
     const auto next = WaitForDatedFile(parent, first, 3000);
     if (!Explain("the next edit gets its own name and retains the previous copy",
-        !next.isEmpty() && next != copy && io::ReadWholeFile(copy.toStdString()).Value() == checked.Value())) return false;
+        !next.isEmpty() && next != copy && ReadKcd2(copy).Value() == checked.Value())) return false;
     const auto recovery = Copies(controls);
     const auto revision = window.Session().GetDocument().Revision();
     window.RunCommand("file.new");
     const auto preserved = WaitForNewCopy(controls, recovery, 1000);
-    const auto saved = io::ReadWholeFile(preserved.toStdString());
+    const auto saved = ReadKcd2(preserved);
     if (!saved.HasValue()) return false;
     const auto reopened = io::LoadDocument(saved.Value());
     return Explain("a separate copy leaves the original unsaved state available for recovery on switching",
@@ -307,7 +312,7 @@ bool Named(V2MainWindow& window)
 
 bool ChangedOnDisk(const QString& path, std::string_view previous, std::uint64_t revision)
 {
-    const auto read = io::ReadWholeFile(path.toStdString());
+    const auto read = ReadKcd2(path);
     if (!read.HasValue() || read.Value() == previous) return false;
     const auto loaded = io::LoadDocument(read.Value());
     return loaded.HasValue() && loaded.Value().snapshot.revision == revision;
@@ -321,7 +326,7 @@ bool Overwrite(V2MainWindow& window)
     source.sideEntries.push_back({"unknown.bin", std::string("preserve\0bytes",14)});
     const auto original = io::SaveDocument(source);
     const auto path = files.filePath("overwrite.kcd2");
-    if (!original.HasValue() || !io::WriteFileAtomically(path.toStdString(),original.Value()).HasValue()
+    if (!original.HasValue() || !io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(path),original.Value()).HasValue()
         || !window.OpenDocumentFile(path)) return false;
     const auto modified = QFileInfo(path).lastModified();
     const auto controls = Settings(window);
@@ -336,7 +341,7 @@ bool Overwrite(V2MainWindow& window)
         WaitFor([&] { return ChangedOnDisk(path,original.Value(),revision); },3000)
         && window.DocumentPath() == path && QFileInfo(path).lastModified() != modified
         && DatedFiles(QDir(files.path())).isEmpty())) return false;
-    const auto first = io::ReadWholeFile(path.toStdString());
+    const auto first = ReadKcd2(path);
     if (!first.HasValue()) return false;
     controls.dialog->hide();
     window.RunCommand("edit.undo");
@@ -347,11 +352,11 @@ bool Overwrite(V2MainWindow& window)
     auto grid = window.CurrentGridChoice();
     grid.grid.majorSpacingMm = 2.25;
     grid.spacingExpression = "2.25";
-    const auto branch = io::ReadWholeFile(path.toStdString());
+    const auto branch = ReadKcd2(path);
     window.ApplyGridChoice(grid);
     if (!branch.HasValue() || !Explain("a committed grid setting saves without changing revision",
         WaitFor([&] { return ChangedOnDisk(path,branch.Value(),revision); },3000))) return false;
-    const auto bytes = io::ReadWholeFile(path.toStdString());
+    const auto bytes = ReadKcd2(path);
     const auto loaded = io::LoadDocument(bytes.Value());
     const auto* extensions = loaded.HasValue() ? loaded.Value().uiState.Find("extensions") : nullptr;
     const auto* savedGrid = extensions ? extensions->Find("kachakacha.grid") : nullptr;
@@ -377,7 +382,7 @@ bool PreserveOnNew(V2MainWindow& window)
         window.Session().GetDocument().Snapshot().entities.size() == baseline
         && !controls.timer->isActive())
         || !Explain("recovery exists without a timer", !copy.isEmpty())) return false;
-    const auto archive = io::ReadWholeFile(copy.toStdString());
+    const auto archive = ReadKcd2(copy);
     if (!archive.HasValue()) return false;
     const auto recovered = io::LoadDocument(archive.Value());
     return Explain("recovery contains the last committed edit",
@@ -394,7 +399,7 @@ bool SaveAsRace(V2MainWindow& window)
     const auto newPath = files.filePath("next.kcd2");
     window.SetPathChooser([oldPath](bool) { return oldPath; });
     window.RunCommand("file.save_as");
-    const auto original = io::ReadWholeFile(oldPath.toStdString());
+    const auto original = ReadKcd2(oldPath);
     const auto controls = Settings(window);
     if (!original.HasValue() || !Apply(controls, true, 1) || !AddWire(window, 51, "queued snapshot")) return false;
     const auto disable = qScopeGuard([&] { Apply(controls, false, 5); });
@@ -407,9 +412,9 @@ bool SaveAsRace(V2MainWindow& window)
         entered = true;
         fresh = AddWire(window, 52, "latest before Save As");
         window.SetPathChooser([&](bool) {
-            const auto before = io::ReadWholeFile(oldPath.toStdString());
+            const auto before = ReadKcd2(oldPath);
             stableInDialog = before.HasValue() && !WaitFor([&] {
-                return io::ReadWholeFile(oldPath.toStdString()).Value() != before.Value();
+                return ReadKcd2(oldPath).Value() != before.Value();
             }, 220);
             return newPath;
         });
@@ -417,23 +422,23 @@ bool SaveAsRace(V2MainWindow& window)
     });
     const auto disconnect = qScopeGuard([&] { QObject::disconnect(target); });
     if (!WaitFor([&] { return window.DocumentPath() == newPath; }, 3000)) return false;
-    const auto baseline = io::ReadWholeFile(oldPath.toStdString());
+    const auto baseline = ReadKcd2(oldPath);
     if (!baseline.HasValue()) return false;
     controls.timer->setInterval(25);
     if (!Explain("Save As pauses auto writes and adopts the latest revision at the new path",
         entered && fresh && stableInDialog && ChangedOnDisk(newPath,{},window.Session().GetDocument().Revision())
-        && !WaitFor([&] { return io::ReadWholeFile(oldPath.toStdString()).Value() != baseline.Value(); },220))) return false;
-    const auto originalNext = io::ReadWholeFile(newPath.toStdString());
+        && !WaitFor([&] { return ReadKcd2(oldPath).Value() != baseline.Value(); },220))) return false;
+    const auto originalNext = ReadKcd2(newPath);
     if (!originalNext.HasValue() || !AddWire(window, 53, "edited after Save As")) return false;
     window.RunCommand("file.save");
     return Explain("manual Save remains current through later timer ticks",
         ChangedOnDisk(newPath,originalNext.Value(),window.Session().GetDocument().Revision())
-        && !WaitFor([&] { return io::ReadWholeFile(oldPath.toStdString()).Value() != baseline.Value(); },180));
+        && !WaitFor([&] { return ReadKcd2(oldPath).Value() != baseline.Value(); },180));
 }
 
 bool KeepFacePreview(V2MainWindow& window, const QString& path)
 {
-    const auto before = io::ReadWholeFile(path.toStdString());
+    const auto before = ReadKcd2(path);
     if (!before.HasValue()) return false;
     const geometry::Vector3 corners[]{{0,0,0},{10,0,0},{5,8,0}};
     std::vector<base::EntityId> wires;
@@ -462,7 +467,7 @@ bool GeometryAndClose(V2MainWindow& window)
     const auto path = files.filePath("while-calculating.kcd2");
     window.SetPathChooser([path](bool) { return path; });
     window.RunCommand("file.save_as");
-    const auto before = io::ReadWholeFile(path.toStdString());
+    const auto before = ReadKcd2(path);
     const auto controls = Settings(window);
     if (!before.HasValue() || !Apply(controls, true, 1) || !AddWire(window, 56, "first pending revision")) return false;
     controls.timer->setInterval(20);
@@ -471,7 +476,7 @@ bool GeometryAndClose(V2MainWindow& window)
     QTimer heartbeat;
     QObject::connect(&heartbeat,&QTimer::timeout,&window,[&] {
         ++pulses;
-        earlyWrite |= io::ReadWholeFile(path.toStdString()).Value() != before.Value();
+        earlyWrite |= ReadKcd2(path).Value() != before.Value();
     });
     heartbeat.start(15);
     (void)V2Calculation::Execute(&window,"計算とタイマーの試験", [] {
@@ -489,14 +494,14 @@ bool GeometryAndClose(V2MainWindow& window)
     if (!AddWire(window, 57, "last unsaved edit before close")) return false;
     const auto previous = Copies(controls);
     const auto last = window.Session().GetDocument().Revision();
-    const auto saved = io::ReadWholeFile(path.toStdString());
+    const auto saved = ReadKcd2(path);
     const auto quitOnClose = QApplication::quitOnLastWindowClosed();
     QApplication::setQuitOnLastWindowClosed(false);
     const auto restoreQuit = qScopeGuard([&] { QApplication::setQuitOnLastWindowClosed(quitOnClose); });
     if (!window.close()) return false;
     const auto recovery = WaitForNewCopy(controls,previous,100);
     const bool preserved = saved.HasValue() && !recovery.isEmpty()
-        && ChangedOnDisk(recovery,{},last) && io::ReadWholeFile(path.toStdString()).Value() == saved.Value();
+        && ChangedOnDisk(recovery,{},last) && ReadKcd2(path).Value() == saved.Value();
     window.show();
     return Explain("close preserves the last committed changes in recovery and stops the timer",
         preserved && !controls.timer->isActive()) && Apply(Settings(window),false,5);
@@ -510,7 +515,7 @@ bool UnwritableCopyDirectory(V2MainWindow& window)
     const auto path = parent.filePath("active/model.kcd2");
     window.SetPathChooser([path](bool) { return path; });
     window.RunCommand("file.save_as");
-    const auto original = io::ReadWholeFile(path.toStdString());
+    const auto original = ReadKcd2(path);
     const auto controls = Settings(window);
     if (!original.HasValue() || !Apply(controls,true,1,1) || !parent.rename("active","parked")) return false;
     const auto disable = qScopeGuard([&] { Apply(Settings(window),false,5); });
@@ -521,17 +526,48 @@ bool UnwritableCopyDirectory(V2MainWindow& window)
     controls.timer->setInterval(40);
     const bool failed = AddWire(window,61,"edit after folder failure")
         && WaitFor([&] { return controls.status->text().contains(QStringLiteral("失敗")); },3000);
-    const auto old = io::ReadWholeFile(parent.filePath("parked/model.kcd2").toStdString());
+    const auto old = ReadKcd2(parent.filePath("parked/model.kcd2"));
     if (!block.remove() || !parent.rename("parked","active")) return false;
     if (!Explain("a blocked copy folder leaves the work and recovery slot intact",
         failed && old.HasValue() && old.Value() == original.Value() && Copies(controls) == recovery)) return false;
     const auto next = WaitForDatedFile(QDir(parent.filePath("active")),{},3000);
     return Explain("a later interval retries the copy once the folder is available", !next.isEmpty()
         && ChangedOnDisk(next,{},window.Session().GetDocument().Revision())
-        && io::ReadWholeFile(path.toStdString()).Value() == original.Value());
+        && ReadKcd2(path).Value() == original.Value());
 }
 
 #ifdef Q_OS_WIN
+bool LongArchivePaths(V2MainWindow& window)
+{
+    QTemporaryDir files;
+    if (!files.isValid()) return false;
+    const QDir scratch(files.path());
+    QString dir = "autosave";
+    while (scratch.filePath(dir).size() < 285)
+        dir += QStringLiteral("/深い場所の図面フォルダー");
+    if (!scratch.mkpath(dir) || !AddWire(window,62,"original in a long folder")) return false;
+    const QDir parent(scratch.filePath(dir));
+    const auto path = parent.filePath("source.kcd2");
+    window.SetPathChooser([path](bool) { return path; });
+    window.RunCommand("file.save_as");
+    const auto original = ReadKcd2(path);
+    if (!Explain("ordinary save and reopen accept the long Unicode path",
+        original.HasValue() && window.DocumentPath() == path && window.OpenDocumentFile(path))) return false;
+    const auto controls = Settings(window);
+    if (!Apply(controls,true,1,1) || !AddWire(window,63,"dated copy in a long folder")) return false;
+    const auto disable = qScopeGuard([&] { Apply(Settings(window),false,5); });
+    controls.timer->setInterval(40);
+    const auto copy = WaitForDatedFile(parent,{},3000);
+    const auto revision = window.Session().GetDocument().Revision();
+    const auto before = Copies(controls);
+    if (!Explain("a dated copy with a long path is readable without changing the source",
+        !copy.isEmpty() && ChangedOnDisk(copy,{},revision) && ReadKcd2(path).Value() == original.Value()
+        && window.OpenDocumentFile(copy) && window.DocumentPath() == copy)) return false;
+    const auto recovery = WaitForNewCopy(controls,before,1000);
+    return Explain("opening the copy also preserves the previous working edits in recovery",
+        !recovery.isEmpty() && ChangedOnDisk(recovery,{},revision));
+}
+
 bool LockedRecovery(V2MainWindow& window)
 {
     const auto controls = Settings(window);
@@ -542,20 +578,21 @@ bool LockedRecovery(V2MainWindow& window)
     controls.timer->setInterval(40);
     const auto path = WaitForNewCopy(controls, previous, 3000);
     if (path.isEmpty()) return false;
-    const auto baseline = io::ReadWholeFile(path.toStdString());
+    const auto baseline = ReadKcd2(path);
     if (!baseline.HasValue()) return false;
-    const HANDLE lock = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ,
+    const auto native = QString::fromStdString(V2DocumentOpen::NativeArchivePath(path));
+    const HANDLE lock = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ, FILE_SHARE_READ,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lock == INVALID_HANDLE_VALUE) return false;
     const auto failed = AddWire(window, 40, "new edit during failed publication")
         && WaitFor([&] { return controls.status->text().contains(QStringLiteral("失敗")); }, 3000);
-    const auto preserved = io::ReadWholeFile(path.toStdString());
+    const auto preserved = ReadKcd2(path);
     CloseHandle(lock);
     if (!Explain("the previous valid copy survives a denied file replacement", failed && preserved.HasValue()
         && preserved.Value() == baseline.Value())) return false;
     const auto revision = window.Session().GetDocument().Revision();
     return Explain("a later timer retries the same revision and publishes a valid copy", WaitFor([&] {
-        const auto bytes = io::ReadWholeFile(path.toStdString());
+        const auto bytes = ReadKcd2(path);
         if (!bytes.HasValue() || bytes.Value() == baseline.Value()) return false;
         const auto loaded = io::LoadDocument(bytes.Value());
         return loaded.HasValue() && loaded.Value().snapshot.revision == revision;
@@ -569,19 +606,20 @@ bool LockedOverwrite(V2MainWindow& window)
     const auto path = files.filePath("locked.kcd2");
     window.SetPathChooser([path](bool) { return path; });
     window.RunCommand("file.save_as");
-    const auto original = io::ReadWholeFile(path.toStdString());
+    const auto original = ReadKcd2(path);
     const auto modified = QFileInfo(path).lastModified();
     const auto controls = Settings(window);
     if (!original.HasValue() || !Apply(controls,true,1)) return false;
     const auto disable = qScopeGuard([&] { Apply(controls,false,5); });
     const auto previous = Copies(controls);
-    const HANDLE lock = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ, FILE_SHARE_READ,
+    const auto native = QString::fromStdString(V2DocumentOpen::NativeArchivePath(path));
+    const HANDLE lock = CreateFileW(reinterpret_cast<LPCWSTR>(native.utf16()), GENERIC_READ, FILE_SHARE_READ,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lock == INVALID_HANDLE_VALUE) return false;
     controls.timer->setInterval(40);
     const auto failed = AddWire(window,58,"edit while the working KCD2 is locked")
         && WaitFor([&] { return controls.status->text().contains(QStringLiteral("失敗")); },3000);
-    const auto preserved = io::ReadWholeFile(path.toStdString());
+    const auto preserved = ReadKcd2(path);
     const auto sameTime = QFileInfo(path).lastModified() == modified;
     CloseHandle(lock);
     return Explain("a locked overwrite retains the exact old file and creates no fallback copy",
@@ -602,7 +640,7 @@ bool RealMinute(V2MainWindow& window)
 {
     const auto path = qEnvironmentVariable("KACHACAD_AUTOSAVE_OWNER_FILE");
     if (path.isEmpty() || !window.OpenDocumentFile(path)) return false;
-    const auto original = io::ReadWholeFile(path.toStdString());
+    const auto original = ReadKcd2(path);
     if (!original.HasValue()) return false;
     const auto before = io::LoadDocument(original.Value());
     const auto modified = QFileInfo(path).lastModified();
@@ -641,8 +679,8 @@ bool RealMinute(V2MainWindow& window)
     if (output.isEmpty()) Note(controls.status->text().toStdString().c_str());
     if (!Explain("one full real minute publishes the selected destination", !output.isEmpty()
         && elapsed.elapsed() >= 60000 && window.DocumentPath() == path)) return false;
-    const auto bytes = io::ReadWholeFile(output.toStdString());
-    const auto present = io::ReadWholeFile(path.toStdString());
+    const auto bytes = ReadKcd2(output);
+    const auto present = ReadKcd2(path);
     if (!bytes.HasValue() || !present.HasValue()) return false;
     const auto loaded = io::LoadDocument(bytes.Value());
     if (!loaded.HasValue()) return false;
@@ -661,7 +699,7 @@ bool RealMinute(V2MainWindow& window)
     const auto reference = parent.filePath("manual-reference.kcd2");
     window.SetPathChooser([reference](bool) { return reference; });
     window.RunCommand("file.save_as");
-    const auto manual = io::ReadWholeFile(reference.toStdString());
+    const auto manual = ReadKcd2(reference);
     return Explain("the ordinary save path produces the same KCD2 bytes", manual.HasValue()
         && manual.Value() == bytes.Value());
 }
@@ -690,6 +728,7 @@ std::vector<SelfTestCase> AutosaveCases()
 #ifdef Q_OS_WIN
     cases.push_back({"HP-AS-04 denied commit preserves copy and retries", LockedRecovery});
     cases.push_back({"HP-AS-09 locked working file preserves bytes and retries", LockedOverwrite});
+    cases.push_back({"HP-AS-11 save and reopen below a long Windows path", LongArchivePaths});
 #endif
     if (!QCoreApplication::arguments().contains(QStringLiteral("--self-test-all"))) {
         if (!qEnvironmentVariableIsEmpty("KACHACAD_AUTOSAVE_OWNER_FILE"))

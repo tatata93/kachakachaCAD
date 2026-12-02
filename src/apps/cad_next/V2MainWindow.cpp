@@ -805,7 +805,7 @@ void V2MainWindow::RunFileCommand(std::string_view id)
         ReportDiagnostics(archive.Diagnostics());
         return;
     }
-    const auto written = kachakacha::v2::io::WriteFileAtomically(path.toStdString(),
+    const auto written = kachakacha::v2::io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(path),
         archive.Value());
     if (!written.HasValue()) {
         ReportDiagnostics(written.Diagnostics());

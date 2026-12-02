@@ -15,6 +15,7 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include <QAbstractButton>
 #include <QColor>
+#include <QDir>
 #include <QObject>
 #include <QFileInfo>
 #include <QString>
@@ -277,6 +278,23 @@ std::string V2DocumentOpen::GridSaveStamp(V2MainWindow& window)
     io::JsonValue grid;
     StoreGrid(grid, window.CurrentGridChoice(), window.ActiveWorkPlaneId(), DocumentGridOnTop(window));
     return io::WriteJson(grid, 0);
+}
+std::string V2DocumentOpen::NativeArchivePath(const QString& path)
+{
+#ifdef Q_OS_WIN
+    if (path.isEmpty()) return {};
+    const auto native = QDir::toNativeSeparators(path);
+    if (native.startsWith(QStringLiteral("\\\\?\\"))) return native.toStdString();
+    const auto absolute = QDir::toNativeSeparators(QDir::cleanPath(QFileInfo(path).absoluteFilePath()));
+    // The native stream used to read KCD2 needs an extended-length path.
+    // Also allow room for the .tmp and .bak names used by manual saving.
+    if (absolute.size() >= 248) {
+        return (absolute.startsWith(QStringLiteral("\\\\"))
+            ? QStringLiteral("\\\\?\\UNC\\") + absolute.mid(2)
+            : QStringLiteral("\\\\?\\") + absolute).toStdString();
+    }
+#endif
+    return path.toStdString();
 }
 kachakacha::v2::io::DocumentFile V2DocumentOpen::FileForSave(V2MainWindow& window, const QString& titleIfEmpty) {
     const auto* state=State(window,false);auto file=state?state->extras_:kachakacha::v2::io::DocumentFile{};

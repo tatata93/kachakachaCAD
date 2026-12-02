@@ -158,7 +158,7 @@ int V2DocumentOpen::Worker(const QString& directory) {
     try {
         V2DocumentTiming timing("worker");
         Progress(0,0,"保存文書を読み込んでいます");
-        const auto bytes=io::ReadWholeFile(request.value("source").toString().toStdString());
+        const auto bytes=io::ReadWholeFile(NativeArchivePath(request.value("source").toString()));
         if(!bytes.HasValue())throw bytes.FirstDiagnostic();
         timing.Mark("read-archive");
         const auto cacheMode = request.value("cacheMode").toString();

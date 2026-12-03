@@ -38,7 +38,7 @@ V2ContactStopInput::V2ContactStopInput(V2MainWindow& window, QWidget* parent, co
     role_->value->setTextFormat(Qt::PlainText);
     role_->arm->setObjectName(key + QStringLiteral("Pick"));
     role_->clear->setObjectName(key + QStringLiteral("Clear"));
-    role_->arm->setToolTip(QStringLiteral("3Dまたは左一覧で追加します。指定した停止面は緑色です。立体の個別面は左一覧の「部分を指定」から選べます。Escで選択を終えます。"));
+    role_->arm->setToolTip(QStringLiteral("3Dまたは左一覧で追加します。指定した停止面は緑色です。全体を指定した対象には個別面も含まれます。立体の個別面は左一覧の「部分を指定」から選べます。Escで選択を終えます。"));
     layout->addWidget(role_);
     connect(mode_, &QComboBox::currentIndexChanged, this, [this] {
         if (armed_) window_.Viewport().CancelReferencePick();
@@ -137,12 +137,20 @@ void V2ContactStopInput::AcceptPick(const std::optional<app::PickCandidate>& pic
 {
     armed_ = false;
     if (!pick) { Refresh(); return; }
+    const auto sameOwner = [&](const Pick& old) { return old.owner == pick->entityId; };
     const auto found = std::find_if(picks_.begin(), picks_.end(), [&](const Pick& old) {
-        return old.owner == pick->entityId && old.face == pick->pickedFaceIndex;
+        return sameOwner(old) && (!old.face || old.face == pick->pickedFaceIndex);
     });
-    if (found == picks_.end()) picks_.push_back({pick->entityId, pick->pickedFaceIndex, Shape(pick->entityId)});
-    else picks_.erase(found);
-    Changed();
+    if (found == picks_.end()) {
+        if (!pick->pickedFaceIndex) std::erase_if(picks_, sameOwner);
+        picks_.push_back({pick->entityId, pick->pickedFaceIndex, Shape(pick->entityId)});
+        Changed();
+    } else if (found->face == pick->pickedFaceIndex) {
+        picks_.erase(found);
+        Changed();
+    } else {
+        Refresh();
+    }
     if (isVisible() && !window_.Viewport().ReferencePickPending()) Arm();
 }
 

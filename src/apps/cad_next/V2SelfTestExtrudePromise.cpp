@@ -25,6 +25,7 @@
 #include <QLineEdit>
 #include <QLocale>
 #include <QPointF>
+#include <QLabel>
 #include <QPushButton>
 #include <QString>
 
@@ -663,7 +664,10 @@ namespace {
     window.ExtrudeDock().TypeDistanceMm(-4.0);
     auto* stop = window.findChild<QComboBox*>("extrudeContactStop");
     auto* pick = window.findChild<QPushButton*>("extrudeContactStopPick");
-    if (!stop || !stop->isVisible() || !pick) return false;
+    auto* stopCount = window.findChild<QLabel*>("extrudeContactStopCount");
+    const auto* entity = window.Session().GetDocument().FindEntity(target.targetSolid);
+    if (!stop || !stop->isVisible() || !pick || !stopCount || !entity) return false;
+    const auto partName = QString::fromStdString(entity->displayName);
     stop->setCurrentIndex(1);
     pick->click();
     app::PickCandidate selected;
@@ -672,13 +676,27 @@ namespace {
     selected.pickedFaceIndex = 0;
     auto& viewport = window.Viewport();
     if (!viewport.AcceptElementPick(selected)) return false;
-    viewport.CancelReferencePick();
     if (!Explain("確定前も指定フェイスだけを着色する",
         viewport.FaceRoleColorOf(selected.entityId, 0).has_value()
             && !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
+    selected.pickedFaceIndex = 1;
+    if (!viewport.AcceptElementPick(selected)) return false;
+    if (!Explain("全体を選ぶ前は複数の個別フェイスが残る",
+        stopCount->text() == QStringLiteral("2件選択") && !viewport.FaceRoleColorOf(selected.entityId, 2))) return false;
+    auto whole = selected;
+    whole.kind = app::SelectionElementKind::Object;
+    whole.pickedFaceIndex.reset();
+    if (!viewport.AcceptElementPick(whole) || !viewport.AcceptElementPick(selected)) return false;
+    if (!Explain("全体に含まれる個別フェイスを重複して指定しない",
+        stopCount->text() == partName && viewport.FaceRoleColorOf(selected.entityId, 2).has_value())) return false;
+    if (!viewport.AcceptElementPick(whole)) return false;
+    if (!Explain("全体を外すと含まれていた個別フェイスも残らない",
+        stopCount->text() == QStringLiteral("未指定") && !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
+    if (!viewport.AcceptElementPick(selected)) return false;
+    viewport.CancelReferencePick();
     stop->setCurrentIndex(2);
     if (!Explain("自動へ切り替えると指定したフェイスの色が消える",
-        !viewport.FaceRoleColorOf(selected.entityId, 0))) return false;
+        !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
     if (!Explain("下見中は部品を増やさない", CountParts(window) == 1)) return false;
     window.ConfirmExtrude();
     const auto retained = window.BooleanTargetShapeFor(cut, target);

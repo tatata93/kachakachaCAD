@@ -16,6 +16,7 @@
 #include "kachakacha/kernel/OcctShapeTransfer.h"
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
 #include <BRep_Builder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
@@ -29,6 +30,9 @@
 #include <BRepLib.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Circle.hxx>
+#include <gp_Circ.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom2d_Curve.hxx>
 #include <NCollection_Array1.hxx>
@@ -54,6 +58,7 @@
 #include <GProp_GProps.hxx>
 #endif
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -725,6 +730,48 @@ KACHA_V2_TEST(kernel_export, trimmed_native_extents_keep_holes_and_interior_surf
     const auto exported=kernel::OutputStep({handle});Require(exported.HasValue(),exported.FirstSummaryJa());
     RequireEqual(kernel::CaptureOutputShape(handle).Value(),before.Value(),"native bounds and STEP leave source bytes unchanged");
     kernel::ReleaseShape(handle);
+}
+
+KACHA_V2_TEST(kernel_export, step_curve_comparison_checks_all_spans_and_orientation)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    // Only the middle knot spans contain the bump, between the stations that
+    // a uniform 24-sample comparison would evaluate.
+    constexpr std::array knots{0., .501, .502, .503, .504, .505, 1.};
+    constexpr std::array multiplicities{4, 1, 1, 1, 1, 1, 4};
+    NCollection_Array1<double> nativeKnots(1, 7);
+    NCollection_Array1<int> nativeMultiplicities(1, 7);
+    std::vector<double> expandedKnots;
+    for (std::size_t i = 0; i < knots.size(); ++i) {
+        nativeKnots(static_cast<int>(i) + 1) = knots[i];
+        nativeMultiplicities(static_cast<int>(i) + 1) = multiplicities[i];
+        expandedKnots.insert(expandedKnots.end(), multiplicities[i], knots[i]);
+    }
+    const auto splineEdge = [&](double bump) {
+        NCollection_Array1<gp_Pnt> poles(1, 9);
+        for (int i = 0; i < 9; ++i) {
+            const double x = 10. * (expandedKnots[i + 1] + expandedKnots[i + 2] + expandedKnots[i + 3]) / 3.;
+            poles(i + 1) = gp_Pnt(x, i == 4 ? bump : 0., 0.);
+        }
+        const occ::handle<Geom_BSplineCurve> curve =
+            new Geom_BSplineCurve(poles, nativeKnots, nativeMultiplicities, 3);
+        return BRepBuilderAPI_MakeEdge(curve).Edge();
+    };
+    const auto line = BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(10, 0, 0)).Edge();
+    const auto displaced = BRepBuilderAPI_MakeEdge(gp_Pnt(0, .001, 0), gp_Pnt(10, .001, 0)).Edge();
+    constexpr double tolerance = 1e-5;
+    Require(!kernel::detail::StepEdgeDistanceBound(line, splineEdge(.001), tolerance),
+        "a deviation between sparse samples must be rejected");
+    Require(!kernel::detail::StepEdgeDistanceBound(line, displaced, tolerance),
+        "a shifted edge must be rejected");
+    const auto bound = kernel::detail::StepEdgeDistanceBound(line, splineEdge(1e-6), tolerance);
+    Require(bound && *bound >= 2e-6 / 3. && *bound < tolerance,
+        "the Bernstein bound covers the narrow deviation and fits the budget");
+    const occ::handle<Geom_Circle> circle = new Geom_Circle(gp_Circ(gp_Ax2(), 3.));
+    const auto forward = BRepBuilderAPI_MakeEdge(circle).Edge();
+    const auto reversed = BRepBuilderAPI_MakeEdge(circle->Reversed()).Edge();
+    const auto reversedBound = kernel::detail::StepEdgeDistanceBound(forward, reversed, tolerance);
+    Require(reversedBound && *reversedBound < 1e-8, "the same closed curve can be reversed");
 }
 
 KACHA_V2_TEST(kernel_export, legacy_offset_refusal_preserves_original)

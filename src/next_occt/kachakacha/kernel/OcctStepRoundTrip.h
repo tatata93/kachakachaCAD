@@ -1,0 +1,39 @@
+#pragma once
+#ifdef KACHACAD_V2_WITH_OCCT
+#include <TopoDS_Shape.hxx>
+#include <TopoDS_Edge.hxx>
+#include <map>
+#include <optional>
+#include <set>
+#include <vector>
+
+class STEPControl_Reader;
+class STEPControl_Writer;
+
+namespace kachakacha::v2::kernel::detail {
+
+struct StepSourceEdge {
+    TopoDS_Edge locatedEdge;
+    TopoDS_Edge definitionEdge;
+    double toleranceMm;
+    int solidGroup;
+    int edgeCount;
+};
+
+using StepSourceEdges = std::map<int, StepSourceEdge>;
+
+// Capture each occurrence before transfer, retaining STEP's located/definition
+// forms. A complete correspondence is required to remeasure any read-back solid.
+std::vector<StepSourceEdge> CollectStepSourceEdges(const TopoDS_Shape& forest);
+StepSourceEdges IndexWrittenStepEdges(STEPControl_Writer& writer,
+    const std::vector<StepSourceEdge>& edges);
+
+std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,
+    const TopoDS_Shape& imported, const StepSourceEdges& original, std::set<int>& remeasuredGroups);
+
+// Bounds the continuous 3D separation of two corresponding trimmed curves.
+std::optional<double> StepEdgeDistanceBound(const TopoDS_Edge& original,
+    const TopoDS_Edge& imported, double budgetMm);
+
+}
+#endif

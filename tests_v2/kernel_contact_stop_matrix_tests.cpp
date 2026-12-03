@@ -8,6 +8,7 @@
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -15,6 +16,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <Geom_BezierSurface.hxx>
@@ -160,6 +162,84 @@ void Compare(ShapeKind sourceKind, ShapeKind targetKind, bool partial)
     kernel::ClearShapeCache();
 }
 } // namespace
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, SelectedSolidEntranceStopsOnlyItsCoveredStartingRays)
+{
+    using namespace kachakacha::v2;
+    const double length = .30;
+    const auto source = TestFace(ShapeKind::Plane, 0, 10, 0);
+    const auto sourceHandle = kernel::StoreShape(source);
+    for (const double obstacleBase : {0., -1.}) {
+        BRepPrimAPI_MakeBox box(gp_Pnt(-1,-1,obstacleBase),5,12,1);
+        const TopoDS_Shape obstacle = box.Shape();
+        const auto obstacleHandle = kernel::StoreShape(obstacle);
+        const auto atStart = obstacleBase == 0 ? box.BottomFace() : box.TopFace();
+        TopTools_IndexedMapOfShape faces;
+        TopExp::MapShapes(obstacle, TopAbs_FACE, faces);
+        const auto faceIndex = faces.FindIndex(atStart);
+        Require(faceIndex > 0, "selected solid cap is in the indexed topology");
+        const auto standalone = kernel::StoreShape(atStart);
+        for (const auto op : {Operation::Extrusion, Operation::Thickness}) {
+            const std::vector<kernel::ContactStopTarget> stops{
+                {obstacleHandle, static_cast<std::size_t>(faceIndex - 1)}, {standalone, {}}, {obstacleHandle, {}}};
+            for (const auto& stop : stops) {
+                const auto built = Run(op, sourceHandle, {stop});
+                Require(built.HasValue(), FailureOf(built));
+                const auto checked = kernel::CheckSolidForExport(built.Value(), geometry::GeometryTolerance{}.modelLinearMm);
+                Require(checked.HasValue() && checked.Value().Ok(), "closed solid remains");
+                const bool entering = stop.shape.value == obstacleHandle.value && obstacleBase == 0;
+                RequireNear(checked.Value().volumeMm3, (entering ? 60 : 100) * length, 1e-7, "material volume");
+                TopoDS_Shape shape;
+                Require(kernel::LookupShape(built.Value(), shape), "native geometry");
+                IntCurvesFace_ShapeIntersector intersections;
+                intersections.Load(shape, 1e-8);
+                intersections.Perform(gp_Lin(gp_Pnt(2,5,0),gp_Dir(0,0,1)), -1e-6, length + 1e-6);
+                Require(intersections.NbPnt() == (entering ? 0 : 2), "selected footprint only");
+                intersections.Perform(gp_Lin(gp_Pnt(8,5,0),gp_Dir(0,0,1)), -1e-6, length + 1e-6);
+                Require(intersections.NbPnt() == 2, "uncovered ray retains nominal material");
+                RequireNear(intersections.WParameter(2), length, 1e-8, "nominal endpoint");
+                kernel::ReleaseShape(built.Value());
+            }
+        }
+        kernel::ReleaseShape(standalone);
+        kernel::ReleaseShape(obstacleHandle);
+    }
+    kernel::ReleaseShape(sourceHandle);
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, SolidEntranceAndRaisedPartWithHole)
+{
+    using namespace kachakacha::v2;
+    const auto source = kernel::StoreShape(TestFace(ShapeKind::Plane, 0, 10, 0));
+    const auto entry = kernel::StoreShape(BRepPrimAPI_MakeBox(gp_Pnt(-1,-1,0),2,12,1).Shape());
+    const TopoDS_Shape body = BRepPrimAPI_MakeBox(gp_Pnt(2,1,.1),5,8,1).Shape();
+    const auto hole = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(4.5,5,-.1),gp_Dir(0,0,1)),1,1.5).Shape();
+    BRepAlgoAPI_Cut cut(body, hole);
+    Require(cut.IsDone() && !cut.HasErrors(), "raised part with a through hole");
+    const auto other = kernel::StoreShape(cut.Shape());
+    for (const auto op : {Operation::Extrusion, Operation::Thickness}) {
+        const auto built = Run(op, source, {{entry, {}}, {other, {}}});
+        Require(built.HasValue(), FailureOf(built));
+        const auto checked = kernel::CheckSolidForExport(built.Value(), geometry::GeometryTolerance{}.modelLinearMm);
+        Require(checked.HasValue() && checked.Value().Ok(), "closed solid remains after both stops");
+        const double blockedArea = 40 - std::acos(-1.0);
+        RequireNear(checked.Value().volumeMm3, 90 * .3 - blockedArea * .2, 1e-6, "uncovered hole and entry footprint");
+        TopoDS_Shape shape;
+        Require(kernel::LookupShape(built.Value(), shape), "native shape");
+        IntCurvesFace_ShapeIntersector rays;
+        rays.Load(shape, 1e-8);
+        rays.Perform(gp_Lin(gp_Pnt(4.5,5,0),gp_Dir(0,0,1)), -1e-6,.300001);
+        Require(rays.NbPnt() == 2, "material underneath opening uses the requested amount");
+        RequireNear(rays.WParameter(2),.3,1e-8,"hole endpoint");
+        rays.Perform(gp_Lin(gp_Pnt(4.5,7,0),gp_Dir(0,0,1)), -1e-6,.300001);
+        Require(rays.NbPnt() == 2, "material underneath raised part stops at its entrance");
+        RequireNear(rays.WParameter(2),.1,1e-8,"raised part endpoint");
+        kernel::ReleaseShape(built.Value());
+    }
+    kernel::ReleaseShape(other);
+    kernel::ReleaseShape(entry);
+    kernel::ReleaseShape(source);
+}
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToPlane)
 {

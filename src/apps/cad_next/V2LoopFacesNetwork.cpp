@@ -899,16 +899,15 @@ bool V2LoopFacesTool::TryNetworkPlan()
     // tails, then retain the existing explicit gap-repair UI when needed.
     if(NetworkBoundaryHasGap(network,tolerance.modelLinearMm))return false;
     const bool ordinaryNetwork=compound||notch||NetworkHasOpenings(network.tables);
-    if(network.tables.size()==1&&!ordinaryNetwork)return false;
     // Independent groups have already checked their own tails and duplicates,
     // and reject every unexplained planner remainder. A tail outside an inner
     // loop must not be reclassified against the containing outer loop.
     if(!independent&&!NetworkOmissionsAllowed(network,tolerance)){
-        if(!ordinaryNetwork)return false;
         // This is a handled refusal. Returning false would let PlanLoopFaces
         // accept the same outer loop again and silently fill the open window.
         return blockOpenInner();
     }
+    if(network.tables.size()==1&&!ordinaryNetwork)return false;
     networkTables_ = std::move(network.tables);
     if(omitted&&!closed.empty())networkUnusedJa_=QStringLiteral("重複の余り %1区間（許容 %2 mm以内。元の線と曲線形式は保持）")
         .arg(static_cast<int>(omitted)).arg(tolerance.interactiveJoinMm,0,'f',3);

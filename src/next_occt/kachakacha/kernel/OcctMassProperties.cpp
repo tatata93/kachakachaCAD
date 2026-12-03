@@ -1,9 +1,17 @@
 #include "kachakacha/kernel/OcctMassProperties.h"
 #ifdef KACHACAD_V2_WITH_OCCT
+#include <TopoDS_Wire.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Adaptor3d_CurveOnSurface.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <GeomLib_CheckCurveOnSurface.hxx>
 #include <BRepGProp.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <TopAbs_Orientation.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <GProp_GProps.hxx>
@@ -197,11 +205,69 @@ void AddTrimCrossings(const occ::handle<Geom2d_Curve>& trimmed,
     }
 }
 
+
+// On the certified STEP analysis copy, adjacent trim pcurves can end at
+// distinct UV positions for the same topological vertex. Integrals use a
+// short connector and its ruled cap, bounded by that vertex's tolerance.
+struct TrimGap {
+    gp_Pnt2d start;
+    gp_Pnt2d finish;
+    gp_Pnt vertex;
+    double tolerance;
+
+    Geom2dAdaptor_Curve Curve() const
+    {
+        NCollection_Array1<gp_Pnt2d> poles(1, 2);
+        poles(1) = start;
+        poles(2) = finish;
+        return Geom2dAdaptor_Curve(new Geom2d_BezierCurve(poles));
+    }
+};
+
+std::vector<TrimGap> TrimGaps(const TopoDS_Face& face, const BRepAdaptor_Surface& surface,
+    double gapBudgetMm)
+{
+    std::vector<TrimGap> gaps;
+    for (TopExp_Explorer wires(face, TopAbs_WIRE); wires.More(); wires.Next()) {
+        const auto wire = TopoDS::Wire(wires.Current());
+        std::vector<TopoDS_Edge> edges;
+        int expected = 0;
+        for (TopExp_Explorer e(wire, TopAbs_EDGE); e.More(); e.Next()) ++expected;
+        for (BRepTools_WireExplorer e(wire, face); e.More(); e.Next()) edges.push_back(e.Current());
+        if (expected == 0 || edges.size() != static_cast<std::size_t>(expected)) throw Standard_Failure("Incomplete ordered UV wire");
+        for (std::size_t i = 0; i < edges.size(); ++i) {
+            const auto& before = edges[i];
+            const auto& after = edges[(i + 1) % edges.size()];
+            const auto vertex = TopExp::LastVertex(before, true);
+            if (vertex.IsNull() || !vertex.IsSame(TopExp::FirstVertex(after, true)))
+                throw Standard_Failure("UV wire lacks topological closure");
+            const BRepAdaptor_Curve2d a(before, face), b(after, face);
+            const auto start = a.Value(before.Orientation() == TopAbs_REVERSED ? a.FirstParameter() : a.LastParameter());
+            const auto finish = b.Value(after.Orientation() == TopAbs_REVERSED ? b.LastParameter() : b.FirstParameter());
+            if (start.Distance(finish) < 1e-12) continue;
+            const TrimGap gap{start, finish, BRep_Tool::Pnt(vertex),
+                std::min(gapBudgetMm, BRep_Tool::Tolerance(vertex))};
+            NCollection_Array1<gp_Pnt> poles(1, 2);
+            poles(1) = gap.vertex;
+            poles(2) = gap.vertex;
+            const occ::handle<GeomAdaptor_Curve> center = new GeomAdaptor_Curve(new Geom_BezierCurve(poles));
+            const occ::handle<Adaptor3d_CurveOnSurface> onSurface =
+                new Adaptor3d_CurveOnSurface(gap.Curve().ShallowCopy(), surface.ShallowCopy());
+            GeomLib_CheckCurveOnSurface distance(center);
+            distance.Perform(onSurface);
+            if (!distance.IsDone() || !std::isfinite(distance.MaxDistance()) || distance.MaxDistance() > gap.tolerance)
+                throw Standard_Failure("UV gap probe exceeds its vertex budget");
+            gaps.push_back(gap);
+        }
+    }
+    return gaps;
+}
+
 // Green's theorem integrates the actual UV wires (including concave outlines
 // and clockwise holes), not their bounding rectangle. The primitive is split
 // at native U spans; nested quadrature errors are propagated to the final gate.
 Estimate TrimmedFlux(TopoDS_Face face,BRepAdaptor_Surface& surface,const gp_Pnt& origin,
-    bool centroid,int depthLimit) {
+    bool centroid,int depthLimit,const std::vector<TrimGap>& gaps={}) {
     face.Orientation(TopAbs_FORWARD);
     double u0,u1,v0,v1;BRepTools::UVBounds(face,u0,u1,v0,v1);
     const int count=surface.NbUIntervals(GeomAbs_CN),vCount=surface.NbVIntervals(GeomAbs_CN);
@@ -220,12 +286,8 @@ Estimate TrimmedFlux(TopoDS_Face face,BRepAdaptor_Surface& surface,const gp_Pnt&
         return result;
     };
     Estimate result;
-    for(TopExp_Explorer e(face,TopAbs_EDGE);e.More();e.Next()) {
-        const auto edge=TopoDS::Edge(e.Current());
-        if(edge.Orientation()==TopAbs_INTERNAL||edge.Orientation()==TopAbs_EXTERNAL)continue;
-        BRepAdaptor_Curve2d curve(edge,face);
-        // The boundary flux is integrated against dv. A horizontal UV line contributes zero.
-        if(curve.GetType()==GeomAbs_Line&&curve.Line().Direction().Y()==0.0)continue;
+    const auto integrateCurve=[&](const auto& curve, TopAbs_Orientation orientation) {
+        if(curve.GetType()==GeomAbs_Line&&curve.Line().Direction().Y()==0.0)return;
         const int intervals=curve.NbIntervals(GeomAbs_CN);
         if(intervals<=0||intervals>50000)throw Standard_Failure("Too many trim boundary intervals");
         NCollection_Array1<double> ts(1,intervals+1);curve.Intervals(ts,GeomAbs_CN);
@@ -253,11 +315,17 @@ Estimate TrimmedFlux(TopoDS_Face face,BRepAdaptor_Surface& surface,const gp_Pnt&
                 return value;
             },cuts[i-1],cuts[i],centroid,depthLimit);
             for(int k=0;k<(centroid?4:1);++k) {
-                result.value[k]+=(edge.Orientation()==TopAbs_REVERSED?-1:1)*part.value[k];
+                result.value[k]+=(orientation==TopAbs_REVERSED?-1:1)*part.value[k];
                 result.error[k]+=part.error[k];
             }
         }
+    };
+    for(TopExp_Explorer e(face,TopAbs_EDGE);e.More();e.Next()) {
+        const auto edge=TopoDS::Edge(e.Current());
+        if(edge.Orientation()==TopAbs_INTERNAL||edge.Orientation()==TopAbs_EXTERNAL)continue;
+        integrateCurve(BRepAdaptor_Curve2d(edge,face),edge.Orientation());
     }
+    for (const auto& gap : gaps) integrateCurve(gap.Curve(), TopAbs_FORWARD);
     return result;
 }
 class IntegratedProperties final:public GProp_GProps {
@@ -323,7 +391,7 @@ bool MeetsOffsetAccuracy(const Estimate& estimate,bool centroid) {
 // An independent integration of the same UV domain. Sweep each oriented trim
 // from a common parameter point. The signed Jacobians cancel outside the face
 // and inside holes, even if the reference point is outside the trim.
-Estimate RadialTrimVolume(TopoDS_Face face, BRepAdaptor_Surface& surface, const gp_Pnt& origin)
+Estimate RadialTrimVolume(TopoDS_Face face, BRepAdaptor_Surface& surface, const gp_Pnt& origin, const std::vector<TrimGap>& gaps)
 {
     face.Orientation(TopAbs_FORWARD);
     double u0, u1, v0, v1;
@@ -335,11 +403,7 @@ Estimate RadialTrimVolume(TopoDS_Face face, BRepAdaptor_Surface& surface, const 
     surface.UIntervals(us, GeomAbs_CN);
     surface.VIntervals(vs, GeomAbs_CN);
     Estimate total;
-    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
-        const auto edge = TopoDS::Edge(edges.Current());
-        if (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED) continue;
-        const double sign = edge.Orientation() == TopAbs_REVERSED ? -1. : 1.;
-        const BRepAdaptor_Curve2d trim(edge, face);
+    const auto integrateCurve=[&](const auto& trim,double sign) {
         const int count = trim.NbIntervals(GeomAbs_CN);
         if (count <= 0 || count > 50000) throw Standard_Failure("Trim interval limit");
         NCollection_Array1<double> trimKnots(1, count + 1);
@@ -396,7 +460,13 @@ Estimate RadialTrimVolume(TopoDS_Face face, BRepAdaptor_Surface& surface, const 
             total.value[0] += sign * row.value[0];
             total.error[0] += row.error[0];
         }
+    };
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+        const auto edge = TopoDS::Edge(edges.Current());
+        if (edge.Orientation() != TopAbs_FORWARD && edge.Orientation() != TopAbs_REVERSED) continue;
+        integrateCurve(BRepAdaptor_Curve2d(edge,face),edge.Orientation()==TopAbs_REVERSED?-1.:1.);
     }
+    for (const auto& gap : gaps) integrateCurve(gap.Curve(),1.);
     return total;
 }
 
@@ -501,7 +571,8 @@ struct ClosedTrimFaceMeasurement {
     double radialError;
 };
 
-ClosedTrimFaceMeasurement MeasureClosedTrimFace(const TopoDS_Face& oriented)
+ClosedTrimFaceMeasurement MeasureClosedTrimFace(const TopoDS_Face& oriented,
+    std::optional<double> gapBudgetMm)
 {
     const double faceSign = oriented.Orientation() == TopAbs_REVERSED ? -1. : 1.;
     auto face = oriented;
@@ -519,9 +590,28 @@ ClosedTrimFaceMeasurement MeasureClosedTrimFace(const TopoDS_Face& oriented)
             section.error[k] += row.error[k];
         }
     }
+    const auto gaps = gapBudgetMm ? TrimGaps(face, surface, *gapBudgetMm) : std::vector<TrimGap>{};
+    for (const auto& gap : gaps) {
+        const auto curve = gap.Curve();
+        const auto cap = LineIntegral([&](double t) {
+            gp_Pnt2d uv;
+            gp_Vec2d direction;
+            curve.D1(t, uv, direction);
+            gp_Pnt p;
+            gp_Vec u,v;
+            surface.D1(uv.X(), uv.Y(), p, u, v);
+            if (p.Distance(gap.vertex) > gap.tolerance)
+                throw Standard_Failure("UV vertex cap probe exceeds its tolerance");
+            const auto tangent = u * direction.X() + v * direction.Y();
+            const auto term = -gp_Vec(anchor, p).Dot(tangent.Crossed(gp_Vec(p, gap.vertex))) / 6.;
+            return Estimate{Integral{term},{}};
+        }, curve.FirstParameter(), curve.LastParameter(), false, 10);
+        section.value[0] += cap.value[0];
+        section.error[0] += cap.error[0];
+    }
     const bool plane = surface.GetType() == GeomAbs_Plane;
-    const auto boundaryIntegral = plane ? Estimate{} : TrimmedFlux(face, surface, anchor, false, 10);
-    const auto radialIntegral = plane ? Estimate{} : RadialTrimVolume(face, surface, anchor);
+    const auto boundaryIntegral = plane ? Estimate{} : TrimmedFlux(face, surface, anchor, false, 10, gaps);
+    const auto radialIntegral = plane ? Estimate{} : RadialTrimVolume(face, surface, anchor, gaps);
     return {anchor, faceSign, section, boundaryIntegral.value[0], boundaryIntegral.error[0],
         radialIntegral.value[0], radialIntegral.error[0]};
 }
@@ -545,7 +635,8 @@ struct ClosedTrimMeasurements {
     std::vector<ClosedTrimFaceMeasurement> faces;
 };
 
-std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, const gp_Pnt* reference)
+std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, const gp_Pnt* reference,
+    std::optional<double> gapBudgetMm = std::nullopt)
 {
     try {
         const auto shape = UnwrapSingleSolid(input);
@@ -581,13 +672,17 @@ std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, 
         // Reuse only the face-local terms and check accuracy at each reference.
         thread_local ClosedTrimMeasurements recent;
         const auto measurementShape = BRepBuilderAPI_Copy(shape, true, false).Shape();
-        std::ostringstream stream;
-        BRepTools::Write(measurementShape, stream, false, false, TopTools_FormatVersion_CURRENT);
-        ClosedTrimMeasurements measured{std::move(stream).str(), {}};
+        ClosedTrimMeasurements measured;
+        if (!gapBudgetMm) {
+            std::ostringstream stream;
+            BRepTools::Write(measurementShape, stream, false, false, TopTools_FormatVersion_CURRENT);
+            measured.brep = std::move(stream).str();
+        }
         const bool hit = !recent.brep.empty() && recent.brep == measured.brep;
         if (!hit) {
-            for (TopExp_Explorer entry(measurementShape, TopAbs_FACE); entry.More(); entry.Next())
-                measured.faces.push_back(MeasureClosedTrimFace(TopoDS::Face(entry.Current())));
+            for (TopExp_Explorer entry(measurementShape, TopAbs_FACE); entry.More(); entry.Next()) {
+                measured.faces.push_back(MeasureClosedTrimFace(TopoDS::Face(entry.Current()), gapBudgetMm));
+            }
         }
         Estimate byTrim, radial;
         for (const auto& face : hit ? recent.faces : measured.faces)
@@ -596,7 +691,7 @@ std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, 
         const double disagreement = std::abs(volume-radial.value[0]) + byTrim.error[0] + radial.error[0];
         if (!std::isfinite(volume) || !std::isfinite(disagreement)
             || disagreement > std::max(1e-10, std::abs(volume)*1e-8)) return std::nullopt;
-        if (!hit && !measured.brep.empty() && measured.brep.size() <= 512 * 1024
+        if (!gapBudgetMm && !hit && !measured.brep.empty() && measured.brep.size() <= 512 * 1024
             && measured.faces.size() <= 256)
             recent = std::move(measured);
         return IntegratedProperties(Integral{volume}, origin, false);
@@ -641,6 +736,13 @@ std::optional<GProp_GProps> OffsetVolume(const TopoDS_Shape& shape,bool centroid
         throw Standard_Failure("Offset volume integration did not reach relative accuracy 1e-8");
     return IntegratedProperties(measured.flux.value,origin,centroid);
 }
+}
+bool MeasureClosedStepTrimVolume(const TopoDS_Shape& shape, GProp_GProps& properties, double gapBudgetMm)
+{
+    const auto measured = ClosedPeriodicTrimVolume(shape, nullptr, gapBudgetMm);
+    if (!measured) return false;
+    properties = *measured;
+    return true;
 }
 void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool centroid,const gp_Pnt* offsetReference) {
     if(const auto offset=OffsetVolume(shape,centroid,offsetReference)){properties=*offset;return;}

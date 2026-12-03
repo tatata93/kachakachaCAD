@@ -823,6 +823,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctBoolean.cpp
     src/next_occt/kachakacha/kernel/OcctImage.cpp
     src/next_occt/kachakacha/kernel/OcctOutput.cpp
+    src/next_occt/kachakacha/kernel/OcctStepRoundTrip.cpp
     src/next_occt/kachakacha/kernel/OcctContact.cpp
     src/next_occt/kachakacha/kernel/OcctRegionSplit.cpp
     src/next_occt/kachakacha/kernel/OcctLocalTrim.cpp

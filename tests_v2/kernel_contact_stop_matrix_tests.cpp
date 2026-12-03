@@ -399,6 +399,43 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, TwistedRationalSurfaceWithTwoTrimOpeni
     }
     kernel::ClearShapeCache();
 }
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarThicknessWithTwoEdgeOnlyJunctions)
+{
+    const auto face = TestFace(ShapeKind::Plane, 0, 10, 0);
+    const auto source = kernel::StoreShape(face);
+    std::vector<kernel::ContactStopTarget> stops;
+    // Three diagonal openings touch at two corners. The remaining material
+    // connects around the openings, but four walls meet along each corner.
+    for (double low : {2.,4.,6.}) {
+        const auto obstacle = BRepPrimAPI_MakeBox(gp_Pnt(low,low,-.1),gp_Pnt(low+2,low+2,.4)).Solid();
+        stops.push_back({kernel::StoreShape(obstacle), {}});
+    }
+    for (int order = 0; order < 2; ++order) {
+        const auto result = Run(Operation::Thickness, source, stops);
+        Require(result.HasValue(), FailureOf(result));
+        TopoDS_Shape shape;
+        Require(kernel::LookupShape(result.Value(), shape), "closed result available for section check");
+        const auto check = kernel::CheckSolidForExport(result.Value(), geometry::GeometryTolerance{}.modelLinearMm);
+        Require(check.HasValue() && check.Value().Ok(), "both edge junctions must be closed and non-self-intersecting");
+        IntCurvesFace_ShapeIntersector section;
+        section.Load(shape, 1e-8);
+        for (double corner : {4.,6.}) {
+            for (double offset : {.0005,.002}) {
+                const gp_Lin ray(gp_Pnt(corner-offset,corner+offset,0),gp_Dir(0,0,1));
+                section.Perform(ray, -1e-5, .30001);
+                Require(section.NbPnt() == (offset < .001 ? 0 : 2), "only the bounded relief removes the free column");
+                if (offset > .001) {
+                    RequireNear(section.WParameter(1),0,1e-8,"the untouched start lies on the original face");
+                    RequireNear(section.WParameter(2),.3,1e-8,"the untouched end retains the requested thickness");
+                }
+            }
+        }
+        kernel::ReleaseShape(result.Value());
+        std::reverse(stops.begin(),stops.end());
+    }
+    kernel::ClearShapeCache();
+}
 #endif
 
 KACHA_V2_TEST_MAIN("kernel_contact_stop_matrix_tests")

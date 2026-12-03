@@ -63,13 +63,16 @@ base::Result<std::vector<geometry::CurveSegment>> V2ProjectDrawingCurves(const s
     if(!projected.HasValue())return Out::Failure(projected.Diagnostics());
     std::vector<geometry::CurveSegment> result;
     for(const auto& wire:projected.Value().wires)result.insert(result.end(),wire.begin(),wire.end());
-    V2DrawingProjectionStats measured;measured.maximumErrorMm=projected.Value().maxCurveDeviationMm;double squares=0;
+    V2DrawingProjectionStats measured;
+    measured.curveConversionBoundMm = projected.Value().maxCurveDeviationMm;
+    double squares=0;
     for(const auto& source:curves)for(int i=0;i<=32;++i){
             const auto wanted=geometry::ProjectPointOntoPlane(source.Evaluate(i/32.),{frame.origin,frame.normal});
             double error=std::numeric_limits<double>::infinity();
             for(const auto& curve:result)error=std::min(error,curve.ClosestPoint(wanted).distance);
             if(error>options.toleranceMm*3)return Out::Failure(base::MakeError(kernel::kWireProjectionFailed,
                 "投影した線の一部が欠けているか、偏差が許容値を超えています。","元の線は変更していません。作図面と選択を確認してください。"));
+            measured.maximumSampleErrorMm = std::max(measured.maximumSampleErrorMm, error);
             squares+=error*error;++measured.samples;
     }
     measured.rmsErrorMm=measured.samples?std::sqrt(squares/measured.samples):0;

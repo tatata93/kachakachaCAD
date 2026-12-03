@@ -1,6 +1,7 @@
 #pragma once
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <TopoDS_Shape.hxx>
+#include <gp_Pnt.hxx>
 #include <optional>
 namespace kachakacha::v2::kernel::detail {
 // An exact private topology copy of a proved complete rectangular trim.
@@ -11,5 +12,7 @@ namespace kachakacha::v2::kernel::detail {
 // A valid Boolean result can still have silently dropped a complete region.
 [[nodiscard]] bool ThickeningContainsSourceBounds(const TopoDS_Shape& source,
     const TopoDS_Shape& wall, double tolerance);
+// Diagnose an interior reversal of the source, independently of offset amount.
+[[nodiscard]] std::optional<gp_Pnt> FindSourceSurfaceFold(const TopoDS_Shape& source);
 }
 #endif

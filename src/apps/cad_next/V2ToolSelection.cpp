@@ -1,4 +1,5 @@
 #include "V2ToolSelection.h"
+#include "V2Autosave.h"
 #include "V2Viewport.h"
 #include "V2MainWindow.h"
 #include "V2OperationPanelHost.h"
@@ -119,6 +120,10 @@ void Caption(QWidget& window,const QString& path){
 bool V2MainWindow::RunQuickCommand(std::string_view id) {
     // Permanent toolbar actions remain available while editing a tool selection.
     if(id=="grid.edit"){ShowGridDock();return true;}
+    if (id == "file.settings") {
+        V2Autosave::ShowSettings(*this);
+        return true;
+    }
     if(V2ToolSelection::Active(*viewport_)){
         if(id=="edit.delete"){DeleteSelected();return true;}
         if(id=="edit.undo"||id=="edit.redo"){RunHistoryCommand(id=="edit.undo");return true;}

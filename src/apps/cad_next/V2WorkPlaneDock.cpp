@@ -214,9 +214,8 @@ std::array<QDoubleSpinBox*, 3> V2WorkPlaneDock::AddVectorRow(const QString& labe
     std::array<QDoubleSpinBox*, 3> fields{};
     const double values[3] = {initial.x, initial.y, initial.z};
     for (std::size_t index = 0; index < 3; ++index) {
-        auto* field = new V2NumericSpinBox(row);
+        auto* field = new V2NumericSpinBox(row, V2NumericSpinBox::Precision::ModelGeometry);
         field->setRange(-100000.0, 100000.0);
-        field->setDecimals(3);
         field->setSingleStep(step);
         field->setValue(values[index]);
         // 数を変えれば、できる平面も変わる。下見を出し直す(D-24)。
@@ -231,9 +230,8 @@ std::array<QDoubleSpinBox*, 3> V2WorkPlaneDock::AddVectorRow(const QString& labe
 QDoubleSpinBox* V2WorkPlaneDock::AddNumberRow(const QString& label, double minimum,
     double maximum, double initial, const QString& suffix)
 {
-    auto* field = new V2NumericSpinBox(body_);
+    auto* field = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     field->setRange(minimum, maximum);
-    field->setDecimals(3);
     field->setSingleStep(1.0);
     field->setSuffix(suffix);
     field->setValue(initial);

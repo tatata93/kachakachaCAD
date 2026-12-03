@@ -1,12 +1,13 @@
 #include <QPointF>
 #include <QWidget>
 #include "V2OutputPreview.h"
+#include "kachakacha/view/SurfaceRaster.h"
 #include <QColor>
+#include <QImage>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
-#include <QPolygonF>
 #include <QWheelEvent>
 #include <QVariant>
 #include <QVariantList>
@@ -14,27 +15,56 @@
 #include <cmath>
 using namespace kachakacha::v2;
 V2OutputPreview::V2OutputPreview(QWidget* parent):QWidget(parent){setObjectName("outputPreview3d");setMinimumSize(440,360);}
-void V2OutputPreview::SetModels(std::vector<modeling::ShapeMesh> models){models_=std::move(models);bounds_={};for(const auto& m:models_){bounds_.Add(m.minimum);bounds_.Add(m.maximum);}
+void V2OutputPreview::SetModels(std::vector<modeling::ShapeMesh> models){models_=std::move(models);bounds_={};
+    ++sceneRevision_;
+    for(auto& mesh:models_){
+        bounds_.Add(mesh.minimum);bounds_.Add(mesh.maximum);
+        if(!mesh.triangles.empty())mesh.edges.clear();
+    }
     setProperty("previewBoundsMinimum",QVariantList{bounds_.minimum.x,bounds_.minimum.y,bounds_.minimum.z});
     setProperty("previewBoundsMaximum",QVariantList{bounds_.maximum.x,bounds_.maximum.y,bounds_.maximum.z});update();}
 void V2OutputPreview::Fit(){zoom_=1;pan_={};update();}
+namespace {
+QImage RasterOutput(const std::vector<modeling::ShapeMesh>& models,
+    const geometry::ScreenMapping& mapping,const geometry::Vector3& forward,int width,int height)
+{
+    view::SurfaceRaster raster(width,height);
+    for(const auto& model:models)
+        for(const auto& triangle:model.triangles)
+            raster.Draw(triangle,mapping,forward,model.closed,0x8eb8d1);
+    for(const auto& model:models)
+        for(const auto& edge:model.edges)raster.DrawEdge(edge,mapping,0xd9e6eb);
+    QImage result(width,height,QImage::Format_ARGB32);
+    if(result.isNull())return result;
+    for(int y=0;y<height;++y)
+        std::copy_n(raster.Pixels().data()+static_cast<std::size_t>(y)*width,width,
+            reinterpret_cast<std::uint32_t*>(result.scanLine(y)));
+    return result;
+}
+}
+
 void V2OutputPreview::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.fillRect(rect(),QColor(30,35,42));
+    if(models_.empty()||width()<=0||height()<=0)return;
     const geometry::Vector3 forward{-std::cos(pitch_)*std::cos(yaw_),-std::cos(pitch_)*std::sin(yaw_),-std::sin(pitch_)};
     const geometry::Vector3 up{-std::sin(pitch_)*std::cos(yaw_),-std::sin(pitch_)*std::sin(yaw_),std::cos(pitch_)};
-    const auto light=geometry::Normalized(-forward+up*0.6+geometry::Cross(forward,up)*0.35);
     const double span=std::max(1.0,bounds_.DiagonalLength())*1.15*std::max(1.0,static_cast<double>(width())/height())/zoom_;
     mapping_=geometry::MakeOrthographicMapping((bounds_.minimum+bounds_.maximum)*0.5,forward,up,span,width(),height());
-    const auto map=[&](geometry::Vector3 p){const auto s=mapping_.Project(p);return s.has_value()?QPointF(s->x,s->y)+pan_:QPointF();};
-    QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.fillRect(rect(),QColor(30,35,42));
-    struct Face{QPolygonF points;double depth=0,light=0;};std::vector<Face> faces;
-    for(const auto& m:models_)for(const auto& t:m.triangles){Face face;geometry::Vector3 middle{};
-        for(const auto& p:t.points){face.points<<map(p);middle=middle+p;}
-        face.depth=geometry::Dot(middle,forward);const auto normal=geometry::Normalized(geometry::Cross(t.points[1]-t.points[0],t.points[2]-t.points[0]));face.light=std::abs(geometry::Dot(normal,light));faces.push_back(face);}
-    std::sort(faces.begin(),faces.end(),[](const Face& a,const Face& b){return a.depth>b.depth;});
-    painter.setPen(Qt::NoPen);
-    for(const auto& face:faces){painter.setBrush(QColor::fromRgbF(0.27+0.24*face.light,0.43+0.27*face.light,0.55+0.29*face.light));painter.drawPolygon(face.points);}
+    mapping_.matrix[3]+=2*pan_.x()/width();
+    mapping_.matrix[7]-=2*pan_.y()/height();
+    std::vector<V2GpuRenderer::Item> items;
+    items.reserve(models_.size());
+    for(const auto& model:models_)items.push_back({&model,0x8eb8d1,0xd9e6eb,true,false});
+    // Use the same depth and vertex-normal rendering as the modelling view.
+    auto image=renderer_.Render(items,sceneRevision_,mapping_,forward,width(),height());
+    if(image.isNull())image=RasterOutput(models_,mapping_,forward,width(),height());
+    painter.drawImage(0,0,image);
+    painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QPen(QColor(217,230,235),1));painter.setBrush(Qt::NoBrush);
-    for(const auto& m:models_)if(m.triangles.empty())for(const auto& edge:m.edges){if(edge.size()==1)painter.drawEllipse(map(edge[0]),3,3);for(std::size_t i=1;i<edge.size();++i)painter.drawLine(map(edge[i-1]),map(edge[i]));}
+    for(const auto& model:models_)for(const auto& point:model.edges)
+        if(point.size()==1)if(const auto screen=mapping_.Project(point.front()))
+            painter.drawEllipse(QPointF(screen->x,screen->y),3,3);
 }
 void V2OutputPreview::mousePressEvent(QMouseEvent* event){last_=event->position();}
 void V2OutputPreview::mouseMoveEvent(QMouseEvent* event){const auto delta=event->position()-last_;last_=event->position();

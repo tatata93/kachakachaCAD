@@ -26,6 +26,7 @@
 #include "kachakacha/kernel/OcctFiniteDistance.h"
 #include "kachakacha/kernel/OcctFoldedBandOffset.h"
 #include "kachakacha/kernel/OcctActiveSupport.h"
+#include "kachakacha/kernel/OcctThickenSource.h"
 
 #include <BRepAdaptor_Surface.hxx>
 #include <TopoDS_Edge.hxx>
@@ -1013,5 +1014,26 @@ Result<GuideSurfaceResult> BuildGuideSurface(const GuideSurfaceRequest& request,
 }
 
 #endif // KACHACAD_V2_WITH_OCCT
+
+Result<GuideSurfaceResult> BuildGuideSurfaceForCreation(const GuideSurfaceRequest& request,
+    const GuideSurfaceAnalysis& analysis, const GeometryTolerance& tolerance, KernelShapeHandle sourceShape)
+{
+    auto result=BuildGuideSurface(request,analysis,tolerance,sourceShape);
+#ifdef KACHACAD_V2_WITH_OCCT
+    if(result.HasValue()&&request.method==GuideSurfaceMethod::FourEdgePatch) {
+        TopoDS_Shape shape;
+        const auto handle=result.Value().handle;
+        if(LookupShape(handle,shape)&&detail::FindSourceSurfaceFold(shape)) {
+            ReleaseShape(handle);
+            return Result<GuideSurfaceResult>::Failure(MakeError(kSurfaceBuildFailed,
+                "四辺面の内部で法線が反転するため、この張り方では作れません。",
+                request.fourEdgeStyle == modeling::FourEdgeStyle::Stretch
+                    ? "境界の曲線と端点を確認してください。"
+                    : "同じ四辺で「平坦優先」を選び直すか、境界を確認してください。"));
+        }
+    }
+#endif
+    return result;
+}
 
 } // namespace kachakacha::v2::kernel

@@ -126,6 +126,10 @@ bool HistoryRebuildsModifiedSource(V2MainWindow& w)
     const auto* extrude=feature ? std::get_if<domain::ExtrudeDefinition>(&feature->definition) : nullptr;
     if (!original||!extrude||extrude->profiles.empty()) return false;
     const auto profile=extrude->profiles.front();
+    const auto independentPart=MakeBoxByHand(w,.72,.35,.87,.65);
+    const auto independent=BoundsOf(w,independentPart);
+    if (!independent) return false;
+    const double independentVolume=BoxVolume(*independent);
     if (!w.SelectTreeRowForEntity(profile)) return false;
     w.RunCommand("edit.numeric");
     auto& dock=w.EditDock();
@@ -147,19 +151,24 @@ bool HistoryRebuildsModifiedSource(V2MainWindow& w)
     const auto revision=w.Session().GetDocument().Revision();
     dock.PressApply();
     if (!Explain("source edit commits through the numeric panel",w.Session().GetDocument().Revision()!=revision)) return false;
+    if (!Explain("numeric Apply immediately displays the rebuilt solid",
+        std::abs(VisibleVolume(w)-editedVolume-independentVolume)<1e-6 && w.RebuildProblems().isEmpty())) return false;
     w.RunCommand("selection.activate");
     for (bool undo:{true,false,true,false}) {
         const auto before=AllocationMark();
         w.RunCommand(undo ? "edit.undo" : "edit.redo");
         const auto after=AllocationMark();
-        const double expected=undo ? BoxVolume(*original) : editedVolume;
+        const double expected=(undo ? BoxVolume(*original) : editedVolume)+independentVolume;
+        const auto unchanged=BoundsOf(w,independentPart);
         Note((std::string(undo ? "source Undo" : "source Redo")+" volume="+std::to_string(VisibleVolume(w))
             +" expected="+std::to_string(expected)+" native allocations="+std::to_string(after-before-1)
             +" status="+w.StatusText().toStdString()).c_str());
-        if (!Explain("edited source forces a fresh native solid",after>before+1)
+        if (!Explain("edited source replaces only its own native solid",after==before+2)
             ||!Explain("edited profile Undo Redo has the expected solid volume",
                 std::abs(VisibleVolume(w)-expected)<expected*1e-6)
-            ||!Explain("source edit history keeps one live document solid",w.KernelShapeCount()==1
+            ||!Explain("independent solid keeps the same bounds",unchanged && unchanged->lo==independent->lo
+                && unchanged->hi==independent->hi)
+            ||!Explain("source edit history keeps both live document solids",w.KernelShapeCount()==2
                 &&w.RebuildProblems().isEmpty())) return false;
     }
     return true;

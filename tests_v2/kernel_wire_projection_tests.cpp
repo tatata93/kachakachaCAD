@@ -3,6 +3,7 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctSurfaceRegion.h"
+#include "kachakacha/kernel/OcctFaceQuery.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
 #include "kachakacha/kernel/OcctThicken.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
@@ -262,6 +263,66 @@ KACHA_V2_TEST(projection, SurfaceRegionHolesAndInvalidBoundary) {
     Require(!kernel::TrimSurfaceRegion({plane.h},{ClosedSquare(1)},{}).HasValue(),"off-surface boundary cannot silently project");
     outer.pop_back();Require(!kernel::TrimSurfaceRegion({plane.h},{outer},{}).HasValue(),"open boundary cannot create a face");
 }
+KACHA_V2_TEST(projection, RepeatedRegionCutKeepsIndependentHandlesAndHolePosition) {
+    auto plane = Plane();
+    const auto native = kernel::CaptureOutputShape(plane.h).Value();
+    const auto outer = ClosedSquare(0);
+    const auto circle = [](double x) {
+        return geometry::CurveSegment::MakeCircle({x,0,0},{0,0,1},{1,0,0},.3).Value();
+    };
+    const auto check = [&](double center, double material) {
+        const auto cut = kernel::TrimSurfaceRegion({plane.h}, {outer, {circle(center)}}, {}, .01);
+        Require(cut.HasValue(), cut.FirstMessageJa());
+        const auto mesh = kernel::BuildShapeMesh(cut.Value(), 0, 8);
+        Require(mesh.HasValue(), mesh.FirstMessageJa());
+        Require(!modeling::PickMesh({mesh.Value()}, {center,0,2}, {0,0,-1})
+            && modeling::PickMesh({mesh.Value()}, {material,0,2}, {0,0,-1}).has_value(),
+            "the current hole location and surrounding material survive");
+        Require(kernel::ReleaseShape(cut.Value()), "each call owns a releasable result");
+        return cut.Value().value;
+    };
+    const auto previous = check(-.8, .8);
+    Require(check(-.8, .8) != previous, "repeating the cut returns an independent handle");
+    check(.8, -.8);
+    Require(kernel::CaptureOutputShape(plane.h).Value() == native, "the original support data is unchanged");
+}
+KACHA_V2_TEST(projection, SelectedOpeningsUseSupportWithoutInheritingHoles) {
+    auto plane=Plane();
+    const auto circle=[](double x) {
+        return std::vector{geometry::CurveSegment::MakeCircle({x,0,0},{0,0,1},{1,0,0},.3).Value()};
+    };
+    const auto outline=ClosedSquare(0);
+    const auto left=circle(-.8), right=circle(.8);
+    const auto support=kernel::TrimSurfaceRegion({plane.h},{outline,left,right},{},.01);
+    Require(support.HasValue(),support.FirstMessageJa());
+    const auto before=kernel::CaptureOutputShape(support.Value());
+    Require(before.HasValue(),before.FirstMessageJa());
+    const auto expect=[&](const auto& loops,kernel::SupportOpenings treatment,bool leftHole,bool rightHole){
+        const auto result=kernel::TrimSurfaceRegion({support.Value()},loops,{},.01,nullptr,nullptr,treatment);
+        Require(result.HasValue(),result.FirstMessageJa());
+        const auto boundaries=kernel::FaceBoundaryOf(result.Value(),0,{});
+        Require(boundaries.HasValue(),boundaries.FirstMessageJa());
+        Require(boundaries.Value().holeLoops.size()==static_cast<std::size_t>(leftHole)+static_cast<std::size_t>(rightHole),
+            "native hole count follows the operation and explicit selections");
+        const auto mesh=kernel::BuildShapeMesh(result.Value(),.01);
+        Require(mesh.HasValue(),mesh.FirstMessageJa());
+        const auto hits=[&](double x){return modeling::PickMesh({mesh.Value()},{x,0,2},{0,0,-1}).has_value();};
+        Require(hits(0)&&hits(-.8)!=leftHole&&hits(.8)!=rightHole,"holes remain at the selected positions");
+        kernel::ReleaseShape(result.Value());
+    };
+    using Mode=kernel::SupportOpenings;
+    const std::vector<std::vector<geometry::CurveSegment>> outerOnly{outline};
+    expect(outerOnly,Mode::Preserve,true,true);
+    expect(outerOnly,Mode::SelectedOnly,false,false);
+    expect(std::vector{outline,left},Mode::SelectedOnly,true,false);
+    expect(std::vector{outline,right},Mode::SelectedOnly,false,true);
+    expect(std::vector{outline,left,right},Mode::SelectedOnly,true,true);
+    expect(outerOnly,Mode::Preserve,true,true);
+    expect(outerOnly,Mode::SelectedOnly,false,false);
+    Require(kernel::CaptureOutputShape(support.Value()).Value()==before.Value(),"original trimmed support remains immutable");
+    kernel::ReleaseShape(support.Value());
+}
+
 KACHA_V2_TEST(projection, SurfaceHoleSourceSeparateFromContinuityAndReportsDeviation) {
     auto plane=Plane();modeling::GuideSurfaceRequest request;request.method=modeling::GuideSurfaceMethod::BoundaryFill;
     modeling::GuideChain outer;outer.role=modeling::ChainRole::BoundarySide;outer.closed=true;outer.segments=ClosedSquare(0);

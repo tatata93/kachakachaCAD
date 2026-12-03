@@ -3,6 +3,7 @@
 #include "kachakacha/io/Json.h"
 
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -45,6 +46,40 @@ void RequireStableRoundTrip(const JsonValue& value, const std::string& why)
 }
 
 } // namespace
+
+KACHA_V2_TEST(json, writes_the_existing_number_format_at_boundaries)
+{
+    const JsonArray numbers{
+        JsonValue::Number(-0.0),
+        JsonValue::Number(999999999999999.0),
+        JsonValue::Number(1000000000000000.0),
+        JsonValue::Number(std::nextafter(1.0, 2.0)),
+        JsonValue::Number(0.1),
+        JsonValue::Number(std::numeric_limits<double>::denorm_min()),
+        JsonValue::Number(-std::numeric_limits<double>::max()),
+    };
+    RequireEqual(WriteJson(JsonValue::Array(numbers), -1),
+        "[0,999999999999999,1000000000000000,1.0000000000000002,0.10000000000000001,"
+        "4.9406564584124654e-324,-1.7976931348623157e+308]",
+        "the storage spelling matches the previous writer");
+}
+
+KACHA_V2_TEST(json, object_storage_stays_independent_after_copy_and_move)
+{
+    const auto source = JsonValue::Object({{"inner", JsonValue::Object({{"a", JsonValue::Number(1)}})}});
+    auto copy = source;
+    copy.MutableObject().at("inner").MutableObject()["a"] = JsonValue::Number(2);
+    const auto moved = std::move(copy);
+    RequireEqual(WriteJson(source, -1), "{\"inner\":{\"a\":1}}", "a copy owns its object keys");
+    RequireEqual(WriteJson(moved, -1), "{\"inner\":{\"a\":2}}", "moving keeps the edited object");
+
+    auto scalar = JsonValue::Number(3);
+    const auto other = scalar;
+    Require(scalar.AsObject().empty(), "a scalar has an empty object view by default");
+    scalar.MutableObject()["extra"] = JsonValue::Number(4);
+    Require(other.AsObject().empty() && scalar.AsObject().size() == 1, "the empty view stays shared only for reads");
+    Require(scalar.Find("extra") == nullptr && WriteJson(scalar, -1) == "3", "mutation preserves the scalar type");
+}
 
 // ---- 受け付ける形 ----
 

@@ -72,7 +72,7 @@ using kachakacha::v2::domain::WireTransformMethod;
 //! 部品 1 つに線と同じ変換を掛けた新しい部品を作る。元の部品はここでは隠さない(呼ぶ側が決める)。
 //! replacesSource: 動かす・回す(元を置き換える)なら真。
 //! 名前: 動かす・回すは元の名前のまま、写す・鏡・並べるは「〜 コピー」「〜 鏡」。
-//! 用途(完成品/治具など)・材料・グループは元から引き継ぐ。
+//! 用途と材料は引き継ぐ。置換は元の所属、新しい複製は確定時の作業先を使う。
 bool V2MainWindow::TransformOnePart(const TransformWireDefinition& definition,
     const EntityId& partId, const QString& labelJa, bool replacesSource)
 {
@@ -125,11 +125,12 @@ bool V2MainWindow::TransformOnePart(const TransformWireDefinition& definition,
               base + (definition.method == WireTransformMethod::Mirror ? " 鏡" : " コピー"));
     entity.partRole = source->partRole;
     entity.manufacturing = source->manufacturing;
-    entity.groupId = source->groupId;
+    if (replacesSource) entity.groupId = source->groupId;
     entity.createdBy = feature.id;
     feature.outputs.push_back(FeatureOutput{"part", entity.id, EntityKind::Part});
-    const auto added = session_->GetDocument().Run(
-        AddFeatureCommand(feature, {entity}, labelJa.toStdString()));
+    using kachakacha::v2::document::OutputGroup;
+    const auto added = session_->GetDocument().Run(AddFeatureCommand(feature, {entity}, labelJa.toStdString(),
+        replacesSource ? OutputGroup::PreserveExplicit : OutputGroup::ActiveByDefault));
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
         return false;

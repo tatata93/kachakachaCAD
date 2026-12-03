@@ -1,5 +1,6 @@
 #include "kachakacha/modeling/SnapEngine.h"
 
+#include "kachakacha/geometry/CurveControlBounds.h"
 #include "kachakacha/geometry/CurveSampling.h"
 
 #include <algorithm>
@@ -428,8 +429,17 @@ std::vector<SnapCandidate> CollectSnapCandidates(const SnapScene& scene,
     // Intersection candidates must be near the pointer on BOTH curves. Retain a
     // same radius as Collector, including the held-target margin and roundoff.
     if(std::getenv("KACHACAD_TRACE_RENDER"))std::fprintf(stderr,"snap curves=%zu nearby=%zu\n",scene.curves.size(),nearby.size());
+    std::vector<geometry::Bounds3> spatialBounds;
+    if (!settings.includeScreenIntersections) {
+        spatialBounds.reserve(nearby.size());
+        for (const auto* curve : nearby) {
+            spatialBounds.push_back(geometry::detail::CurveControlBounds(curve->segment));
+        }
+    }
     for (std::size_t a = 0; a < nearby.size(); ++a) {
         for (std::size_t b = a + 1; b < nearby.size(); ++b) {
+            if (!spatialBounds.empty() && !geometry::detail::BoundsMayTouch(
+                    spatialBounds[a], spatialBounds[b], tolerance.modelLinearMm)) continue;
             // 2曲線は ID の小さいほうを先にする。場面の並び順で持ち主や番号が入れ替わらない。
             const SnapCurve* first = nearby[a];
             const SnapCurve* second = nearby[b];
@@ -446,6 +456,7 @@ std::vector<SnapCandidate> CollectSnapCandidates(const SnapScene& scene,
                     return l.secondParameter < r.secondParameter;
                 });
             for (std::size_t index = 0; index < crossings.size(); ++index) {
+                if (!crossings[index].real && !settings.includeScreenIntersections) continue;
                 SnapCandidate source = From(first->entityId, first->segmentId,
                     static_cast<std::int64_t>(index));
                 source.otherEntityId = second->entityId;
@@ -596,6 +607,7 @@ std::optional<SnapCandidate> SnapHysteresis::Resolve(const SnapScene& scene,
         return std::nullopt;
     }
     SnapSettings withHold = settings;
+    withHold.includeScreenIntersections = false;
     withHold.heldSnap = held_;
     held_ = ChooseSnap(CollectSnapCandidates(scene, mapping, pointer, withHold, tolerance),
         withHold);

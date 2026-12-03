@@ -5,6 +5,7 @@
 #include "V2ThickenPreviewState.h"
 #include "V2GeometryJob.h"
 #include "V2DocumentOpen.h"
+#include "V2Autosave.h"
 #include "V2ToolBindings.h"
 #include "V2InstructionMode.h"
 #include "V2GptSurfaceTool.h"
@@ -65,6 +66,7 @@
 #include <QPalette>
 #include <QPoint>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QSizePolicy>
 #include <QStatusBar>
 #include <QString>
@@ -208,6 +210,7 @@ V2MainWindow::V2MainWindow()
     SetMode(UiMode::Drawing);
     ApplyTheme(UiTheme::Windows95);
     V2ToolSelection::Caption(*this,documentPath_);
+    V2Autosave::Attach(*this);
     resize(1180, 760);
 }
 
@@ -739,12 +742,8 @@ bool V2MainWindow::ImportKcdFile(const QString& path)
         ReportDiagnostics(imported.Diagnostics());
         return false;
     }
-    AdoptDocument(imported.Value().snapshot);
-    if (session_->GetDocument().Snapshot().entities.size() < 3
-        && !imported.Value().snapshot.entities.empty()) {
-        return false;   // ResetTo が断った(原点の3面すら無い)。
-    }
-    documentPath_.clear();V2ToolSelection::Caption(*this,documentPath_);
+    if (!V2DocumentOpen::Adopt(*this, imported.Value().snapshot)) return false;
+    documentPath_.clear();V2Autosave::PathChanged(*this);V2ToolSelection::Caption(*this,documentPath_);
     for (const auto& note : imported.Value().notes) {
         AddDiagnostic(QString::fromStdString(note.code + " " + note.summaryJa + " "
             + note.detailsJa));
@@ -766,10 +765,9 @@ bool V2MainWindow::OpenDocumentFile(const QString& path)
 
 void V2MainWindow::RunFileCommand(std::string_view id)
 {
-    using kachakacha::v2::io::DocumentFile;
     if (id == "file.new") {
-        AdoptDocument(kachakacha::v2::document::DocumentSnapshot{});
-        documentPath_.clear();V2ToolSelection::Caption(*this,documentPath_);
+        if (!V2DocumentOpen::Adopt(*this, kachakacha::v2::document::DocumentSnapshot{})) return;
+        documentPath_.clear();V2Autosave::PathChanged(*this);V2ToolSelection::Caption(*this,documentPath_);
         viewport_->SetViewDirection(ViewDirection::Isometric);
         viewport_->FitToDocument();
         SetStatus(QStringLiteral("新しい文書にしました。"));
@@ -784,6 +782,8 @@ void V2MainWindow::RunFileCommand(std::string_view id)
         }
         return;
     }
+    V2Autosave::SetManualSaveActive(*this, true);
+    const auto finish = qScopeGuard([this] { V2Autosave::SetManualSaveActive(*this, false); });
     QString path = documentPath_;
     if (id == "file.save_as" || path.isEmpty()) {
         path = AskForPath(true);
@@ -795,20 +795,24 @@ void V2MainWindow::RunFileCommand(std::string_view id)
             path += QStringLiteral(".kcd2");
         }
     }
-    DocumentFile file=V2DocumentOpen::FileForSave(*this);
-    if(file.metadata.title.empty())file.metadata.title = path.toStdString();
+    if (V2Autosave::IsRecoveryPath(path)) {
+        SetStatus(QStringLiteral("復元用コピーの保存先です。別のフォルダーを選んでください。"));
+        return;
+    }
+    const auto file = V2DocumentOpen::FileForSave(*this, path);
     const auto archive = kachakacha::v2::io::SaveDocument(file);
     if (!archive.HasValue()) {
         ReportDiagnostics(archive.Diagnostics());
         return;
     }
-    const auto written = kachakacha::v2::io::WriteFileAtomically(path.toStdString(),
+    const auto written = kachakacha::v2::io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(path),
         archive.Value());
     if (!written.HasValue()) {
         ReportDiagnostics(written.Diagnostics());
         return;
     }
     documentPath_ = path;V2ToolSelection::Caption(*this,documentPath_);
+    V2Autosave::ManuallySaved(*this, archive.Value());
     V2DocumentOpen::CacheSaved(*this, archive.Value());
     SetStatus(QStringLiteral("%1 へ保存しました。").arg(path));
 }
@@ -1087,6 +1091,11 @@ void V2MainWindow::RunCommand(std::string_view id)
                 .arg(QString::fromUtf8(std::string(id).c_str())));
         return;
     }
+    // Keep the current tool until document adoption succeeds.
+    if (id.starts_with("file.")) {
+        if (!V2InstructionMode::Run(*this, id)) RunFileCommand(id);
+        return;
+    }
     if (gptFabrication_ != nullptr && gptFabrication_->Active() && id != "fabrication.gpt_create"
         && id.substr(0, 5) != "view.") { gptFabrication_->End(); }
     if (gptSurface_ != nullptr && gptSurface_->Active() && id != "surface.gpt_create"
@@ -1104,8 +1113,7 @@ void V2MainWindow::RunCommand(std::string_view id)
         return;
     }
     // 表示・検索・保存は入力を保ち、別の編集命令は構えを解く。
-    if (!id.starts_with("view.") && id != "tools.search"
-        && id != "file.save" && id != "file.save_as") ClearPendingCommand();
+    if (!id.starts_with("view.") && id != "tools.search") ClearPendingCommand();
     if (id == "edit.undo" || id == "edit.redo") {
         RunHistoryCommand(id == "edit.undo");
         return;
@@ -1117,10 +1125,6 @@ void V2MainWindow::RunCommand(std::string_view id)
     if (id == "view.fit_all") {
         viewport_->FitToDocument();
         SetStatus(QStringLiteral("全体を表示しました。"));
-        return;
-    }
-    if (id.rfind("file.", 0) == 0) {
-        RunFileCommand(id);
         return;
     }
     if (IsFabricationCommand(id)) {

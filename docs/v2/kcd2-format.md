@@ -965,6 +965,8 @@ meet_lines coincident tangent curvature corner_chamfer corner_fillet`。
 材料と積層は Feature ではなく Entity の `manufacturing`(`materialName` `layerCount` など)に持つ
 (V1 の plate の材料と plate_laminate に当たる)。
 
+`create_guide_surface` の `definition` は `selectedOpeningsOnly: true` があるとき、明示した閉じた穴輪郭だけを支持面の曲率上に作る。この鍵がなければ支持面の既存穴を含む従来の切り出しを再現する。
+
 `create_guide_surface` の `definition` も実装済みで、`method`(GuideSurfaceMethod の番号: 0 平面、
 1 ルールド、2 ロフト、3 案内付きロフト、4 曲線網、5 境界埋め、6 離した面、7 回転体)、`chains`、
 `roles`、`offsetDistanceMm` に加えて、2026-09-11 から回転体の `revolveAxisPoint`

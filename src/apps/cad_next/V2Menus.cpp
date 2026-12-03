@@ -30,7 +30,7 @@ void V2MainWindow::AddMenuCommands(QMenu* menu, std::initializer_list<std::strin
             continue;
         }
         QAction* action = menu->addAction(QString::fromUtf8(std::string(command->labelJa).c_str()));
-        if(id.starts_with("draw."))action->setIcon(V2ToolIcon(id,command->labelJa));
+        if(id.starts_with("draw.") || id == "file.settings") action->setIcon(V2ToolIcon(id,command->labelJa));
         action->setToolTip(QString::fromUtf8(std::string(command->operationGuideJa).c_str()));
         if (!command->defaultShortcut.empty()) {
             action->setShortcut(
@@ -50,7 +50,7 @@ void V2MainWindow::BuildMenus()
     };
 
     QMenu* file = menuBar()->addMenu(QStringLiteral("ファイル(&F)"));
-    addCommands(file, {"file.new", "file.open", "file.save", "file.save_as"});
+    addCommands(file, {"file.new", "file.open", "file.save", "file.save_as", "file.settings"});
     file->addSeparator();
     auto* instructions=file->addMenu(QStringLiteral("組み立て説明書"));
     addCommands(instructions,{"instructions.scene_editor","instructions.sheet_editor","instructions.paper","instructions.place_scene","instructions.insert_image","instructions.new_page","instructions.duplicate","instructions.capture","instructions.move",
@@ -67,7 +67,7 @@ void V2MainWindow::BuildMenus()
         "wire.array_circular", "wire.intersection_points", "wire.center_points",
         "wire.key_points", "wire.spaced_points", "wire.corner_chamfer", "wire.corner_fillet",
         "wire.set_datum", "wire.clear_datum", "wire.move", "wire.copy",
-        "wire.mirror", "wire.rotate", "wire.scale", "wire.project", "wire.project_surface",
+        "wire.mirror", "wire.rotate", "wire.scale", "wire.project_surface", "wire.project",
         "wire.wrap_project"});
     QMenu* groups = edit->addMenu(QStringLiteral("グループ(&G)"));
     addCommands(groups, {"group.set_active", "group.create", "group.dissolve",
@@ -81,7 +81,7 @@ void V2MainWindow::BuildMenus()
         "grid.move_origin"});
 
     QMenu* shape = menuBar()->addMenu(QStringLiteral("形(&M)"));
-    addCommands(shape, {"surface.gpt_create", "surface.from_lines", "surface.create", "surface.match", "surface.bridge",
+    addCommands(shape, {"surface.from_lines", "surface.gpt_create", "surface.create", "surface.match", "surface.bridge",
         "surface.refit", "surface.mirror", "surface.iso_curves", "guide.revolve",
         "guide.set_method", "guide.add_row", "guide.append_row", "guide.row_up",
         "guide.row_down", "guide.row_remove", "guide.row_reverse", "guide.build",

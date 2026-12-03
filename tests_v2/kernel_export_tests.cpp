@@ -4,6 +4,7 @@
 // 出せない形は断り、0バイトのファイルを残さない。
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/io/AtomicFile.h"
+#include "kachakacha/kernel/OcctBoolean.h"
 #include "kachakacha/kernel/OcctExtrude.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
@@ -15,9 +16,11 @@
 #include "kachakacha/kernel/OcctShapeTransfer.h"
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
 #include <BRep_Builder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -26,6 +29,10 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepLib.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_BSplineCurve.hxx>
+#include <Geom_Circle.hxx>
+#include <gp_Circ.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom2d_Curve.hxx>
 #include <NCollection_Array1.hxx>
@@ -33,7 +40,9 @@
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
 #include <gp_Dir2d.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopLoc_Location.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepTools.hxx>
 #include <TopoDS_Compound.hxx>
@@ -49,7 +58,9 @@
 #include <GProp_GProps.hxx>
 #endif
 
+#include <array>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -162,6 +173,48 @@ KACHA_V2_TEST(kernel_export_absent, カーネルが無い版は書き出さず�
 }
 
 #else
+
+KACHA_V2_TEST(kernel_export, stl_keeps_planar_tip_between_tangent_curves)
+{
+    using namespace kachakacha::v2::kernel;
+    const auto edgeFromTip = [](double shoulder, double end, double tangentLength) {
+        NCollection_Array1<gp_Pnt> poles(1, 4);
+        poles.SetValue(1, gp_Pnt(17, 13, 5));
+        poles.SetValue(2, gp_Pnt(17 + tangentLength, 13, 5));
+        poles.SetValue(3, gp_Pnt(18.3, 13 + shoulder, 5));
+        poles.SetValue(4, gp_Pnt(19, 13 + end, 5));
+        return BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Edge();
+    };
+    // The two exact curves only meet at the tip. At 0.02 mm the ordinary
+    // mesher's independent chords cross, leaving open planar caps.
+    const auto bottom = edgeFromTip(0.0, 0.5, 0.66);
+    const auto top = edgeFromTip(0.05, 0.55, 0.72);
+    const auto end = BRepBuilderAPI_MakeEdge(BRep_Tool::Pnt(TopExp::LastVertex(bottom)),
+        BRep_Tool::Pnt(TopExp::LastVertex(top))).Edge();
+    BRepBuilderAPI_MakeWire wire(bottom, end, TopoDS::Edge(top.Reversed()));
+    Require(wire.IsDone(), "tangent tip wire is valid");
+    const BRepBuilderAPI_MakeFace face(wire.Wire(), true);
+    const auto handle = StoreShape(BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 0.3)).Shape());
+    const auto source = CaptureOutputShape(handle);
+    const auto exact = CheckSolidForExport(handle, 1e-6);
+    Require(source.HasValue() && exact.HasValue() && exact.Value().Ok(), "fixture is a closed native solid");
+    const auto stl = BuildBinaryStl(handle, 0.02);
+    Require(stl.HasValue(), "both caps pass the float STL closure and winding check");
+
+    const auto& data = stl.Value();
+    double signedVolume = 0.0;
+    Require(data.size() > 84 && (data.size() - 84) % 50 == 0, "binary STL has whole triangles");
+    for (std::size_t offset = 84; offset < data.size(); offset += 50) {
+        float p[9];
+        std::memcpy(p, data.data() + offset + 12, sizeof(p));
+        signedVolume += Dot(Vector3{p[0], p[1], p[2]},
+            Cross(Vector3{p[3], p[4], p[5]}, Vector3{p[6], p[7], p[8]})) / 6.0;
+    }
+    RequireNear(signedVolume, exact.Value().volumeMm3, 2e-5, "both caps retain the exact solid's volume");
+    const auto after = CaptureOutputShape(handle);
+    Require(after.HasValue() && after.Value() == source.Value(), "meshing leaves the native shape unchanged");
+    ReleaseShape(handle);
+}
 
 KACHA_V2_TEST(kernel_export, stl_refuses_edge_touching_solids_but_keeps_independent_parts)
 {
@@ -679,6 +732,48 @@ KACHA_V2_TEST(kernel_export, trimmed_native_extents_keep_holes_and_interior_surf
     kernel::ReleaseShape(handle);
 }
 
+KACHA_V2_TEST(kernel_export, step_curve_comparison_checks_all_spans_and_orientation)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    // Only the middle knot spans contain the bump, between the stations that
+    // a uniform 24-sample comparison would evaluate.
+    constexpr std::array knots{0., .501, .502, .503, .504, .505, 1.};
+    constexpr std::array multiplicities{4, 1, 1, 1, 1, 1, 4};
+    NCollection_Array1<double> nativeKnots(1, 7);
+    NCollection_Array1<int> nativeMultiplicities(1, 7);
+    std::vector<double> expandedKnots;
+    for (std::size_t i = 0; i < knots.size(); ++i) {
+        nativeKnots(static_cast<int>(i) + 1) = knots[i];
+        nativeMultiplicities(static_cast<int>(i) + 1) = multiplicities[i];
+        expandedKnots.insert(expandedKnots.end(), multiplicities[i], knots[i]);
+    }
+    const auto splineEdge = [&](double bump) {
+        NCollection_Array1<gp_Pnt> poles(1, 9);
+        for (int i = 0; i < 9; ++i) {
+            const double x = 10. * (expandedKnots[i + 1] + expandedKnots[i + 2] + expandedKnots[i + 3]) / 3.;
+            poles(i + 1) = gp_Pnt(x, i == 4 ? bump : 0., 0.);
+        }
+        const occ::handle<Geom_BSplineCurve> curve =
+            new Geom_BSplineCurve(poles, nativeKnots, nativeMultiplicities, 3);
+        return BRepBuilderAPI_MakeEdge(curve).Edge();
+    };
+    const auto line = BRepBuilderAPI_MakeEdge(gp_Pnt(0, 0, 0), gp_Pnt(10, 0, 0)).Edge();
+    const auto displaced = BRepBuilderAPI_MakeEdge(gp_Pnt(0, .001, 0), gp_Pnt(10, .001, 0)).Edge();
+    constexpr double tolerance = 1e-5;
+    Require(!kernel::detail::StepEdgeDistanceBound(line, splineEdge(.001), tolerance),
+        "a deviation between sparse samples must be rejected");
+    Require(!kernel::detail::StepEdgeDistanceBound(line, displaced, tolerance),
+        "a shifted edge must be rejected");
+    const auto bound = kernel::detail::StepEdgeDistanceBound(line, splineEdge(1e-6), tolerance);
+    Require(bound && *bound >= 2e-6 / 3. && *bound < tolerance,
+        "the Bernstein bound covers the narrow deviation and fits the budget");
+    const occ::handle<Geom_Circle> circle = new Geom_Circle(gp_Circ(gp_Ax2(), 3.));
+    const auto forward = BRepBuilderAPI_MakeEdge(circle).Edge();
+    const auto reversed = BRepBuilderAPI_MakeEdge(circle->Reversed()).Edge();
+    const auto reversedBound = kernel::detail::StepEdgeDistanceBound(forward, reversed, tolerance);
+    Require(reversedBound && *reversedBound < 1e-8, "the same closed curve can be reversed");
+}
+
 KACHA_V2_TEST(kernel_export, legacy_offset_refusal_preserves_original)
 {
     using namespace kachakacha::v2;
@@ -726,6 +821,49 @@ KACHA_V2_TEST(kernel_export, binary_ipc_preserves_native_geometry_and_rejects_co
     Require(original.HasValue()&&kernel::CaptureOutputShape(recovered.Value()).Value()==original.Value(),
         "complex curved skins and all native trims survive without STEP healing or approximation");
     kernel::ReleaseShape(complex);kernel::ReleaseShape(recovered.Value());
+}
+
+KACHA_V2_TEST(kernel_export, nested_single_volume_and_mixed_component_validation)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto box = BRepPrimAPI_MakeBox(6, 7, 8).Shape();
+    BRep_Builder builder;
+    TopoDS_Compound inner, wrapped;
+    builder.MakeCompound(inner);
+    builder.Add(inner, box.Reversed());
+    inner.Reverse();
+    builder.MakeCompound(wrapped);
+    builder.Add(wrapped, inner);
+    gp_Trsf translation;
+    translation.SetTranslation(gp_Vec(103, -71, 12));
+    const TopLoc_Location location(translation);
+    wrapped.Move(location);
+
+    const auto wrappedHandle = kernel::StoreShape(wrapped);
+    const auto original = kernel::CaptureOutputShape(wrappedHandle);
+    const auto found = kernel::BooleanSolidComponents(wrappedHandle);
+    Require(found.HasValue() && found.Value().size() == 1, "one oriented solid in nested containers");
+    TopoDS_Shape component;
+    Require(kernel::LookupShape(found.Value().front(), component), "component remains live");
+    Require(component.IsEqual(box.Moved(location)),
+        "component includes both reversals and inherited placement");
+    const auto check = CheckSolidForExport(wrappedHandle, 1e-6);
+    Require(check.HasValue() && check.Value().Ok(), "the nested solid passes full export checks");
+    RequireNear(check.Value().volumeMm3, 336.0, 1e-8, "the wrapped volume matches the solid volume");
+    RequireEqual(kernel::CaptureOutputShape(wrappedHandle).Value(), original.Value(),
+        "component extraction and validation retain the original native form");
+
+    TopoDS_Compound mixed;
+    builder.MakeCompound(mixed);
+    builder.Add(mixed, box);
+    builder.Add(mixed, BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), 2, 2, 2).Shape().Reversed());
+    const auto mixedHandle = kernel::StoreShape(mixed);
+    const auto negative = CheckSolidForExport(mixedHandle, 1e-6);
+    Require(negative.HasValue() && negative.Value().closed && negative.Value().volumeMm3 > 0
+        && !negative.Value().positiveVolume, "a positive aggregate must not hide a reversed component");
+    kernel::ReleaseShape(mixedHandle);
+    kernel::ReleaseShape(found.Value().front());
+    kernel::ReleaseShape(wrappedHandle);
 }
 
 #endif // KACHACAD_V2_WITH_OCCT

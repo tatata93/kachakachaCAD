@@ -21,6 +21,7 @@
 
 #include "V2Viewport.h"
 #include "V2ReferencePlanePicking.h"
+#include <QApplication>
 #include <QBrush>
 #include <QColor>
 #include <QCursor>
@@ -54,6 +55,7 @@ void V2Viewport::focusOutEvent(QFocusEvent* event)
     // S の吸着抑止と Shift の拘束が残らないよう、両方を解除する。
     SetSnapSuppressedByKey(false);
     SetAxisConstraintByKey(false);
+    EndCameraDrag();
     QWidget::focusOutEvent(event);
 }
 
@@ -167,9 +169,11 @@ void V2Viewport::SetAxisConstraintByKey(bool constrained)
         return;
     }
     axisConstrainedByKey_ = constrained;
-    // Camera drags keep tool input unchanged. Shift controls orbit there;
-    // repicking every edge at its transition causes a visible first-drag stall.
-    if(!panning_&&!gadgetDrag_&&!cubeDrag_.active)HoverAt(cursorPosition_);
+    // Axis constraint only affects a preview with an existing drawing point.
+    // Shift before an orbit in selection mode needs no geometry query.
+    if (session_->PlacedPointCount() > 0 && !panning_ && !gadgetDrag_ && !cubeDrag_.active) {
+        HoverAt(cursorPosition_);
+    }
 }
 
 //! 吸着のあとに点を寄せる(Shift の拘束と、直角スナップ)。当て方は core が決める。
@@ -422,7 +426,7 @@ std::vector<QString> V2Viewport::CandidateLabels() const
     return labels;
 }
 
-bool V2Viewport::SelectCandidate(std::size_t index)
+bool V2Viewport::SelectCandidate(std::size_t index, Qt::KeyboardModifiers modifiers)
 {
     if (index >= cycle_.candidates.size()) {
         return false;
@@ -446,8 +450,12 @@ bool V2Viewport::SelectCandidate(std::size_t index)
     picked=AsSolidIfProfileTaken(picked);
     lastToolPick_=toolPickToggle_&&picked?std::optional{picked->entityId}:std::nullopt;
     lastToolPickPoint_=toolPickToggle_&&picked?std::optional{picked->hitPoint}:std::nullopt;
+    using namespace kachakacha::v2;
+    const bool addPoint = picked && picked->kind == app::SelectionElementKind::Vertex
+        && session_->CurrentTool() == modeling::DrawingTool::Select && !toolPickActive_
+        && modifiers.testFlag(Qt::ControlModifier);
     const auto mode = ModeForTogglePick(picked, ModeForToolPick(picked,
-        kachakacha::v2::app::SelectionMode::Replace));
+        addPoint ? app::SelectionMode::Toggle : app::SelectionMode::Replace));
     const bool smooth=V2UseLogicalCurvePicks(*this,*session_);
     SetSelection(smooth?V2ApplySmoothCurvePick(*this,*session_,selection_,picked,mode)
         :kachakacha::v2::app::ApplySelection(selection_,picked,mode));
@@ -477,10 +485,10 @@ bool V2Viewport::StepBackInputPoint()
 void V2Viewport::PressRightWithoutMoving()
 {
     // 場所を渡されなければ、最後にカーソルがあった場所で同じことをする。
-    PressRightWithoutMoving(cursorPosition_);
+    PressRightWithoutMoving(cursorPosition_, QApplication::keyboardModifiers());
 }
 
-void V2Viewport::PressRightWithoutMoving(const QPointF& position)
+void V2Viewport::PressRightWithoutMoving(const QPointF& position, Qt::KeyboardModifiers modifiers)
 {
     if (!contextMenu_) return;
     cursorPosition_=position;
@@ -494,12 +502,17 @@ void V2Viewport::PressRightWithoutMoving(const QPointF& position)
     const auto previousCandidates=cycle_.candidates;
     const auto labels = selecting && cycle_.candidates.size() >= 2
         ? CandidateLabels() : std::vector<QString>{};
+    const bool offeredPoint = AppendOrdinaryPointCandidate(position);
+    const QScopedValueRollback pointChoice(ordinaryCurvePointCandidate_,
+        offeredPoint ? std::optional{previousCandidates.size()} : std::nullopt);
     const QScopedValueRollback<bool> menuOpen(candidateMenuOpen_,true);
     const auto chosen = contextMenu_(mapToGlobal(position.toPoint()), labels);
     if (chosen.has_value() && *chosen >= 0) {
-        (void)SelectCandidate(static_cast<std::size_t>(*chosen));
+        (void)SelectCandidate(static_cast<std::size_t>(*chosen), modifiers);
         if(!PointInputActive()&&V2DrawingSelection::CanSelect(*session_,*this))V2DrawingSelection::Of(*this).Select();
-    } else if (SameCandidateOrder(previousCandidates,cycle_.candidates)) {
+    } else if ((offeredPoint && cycle_.candidates.size() == previousCandidates.size() + 1)
+        || SameCandidateOrder(previousCandidates, cycle_.candidates)) {
+        cycle_.candidates = previousCandidates;
         cycle_.index=previousIndex;SyncHoverWithCandidate();update();
     }
 }
@@ -1237,6 +1250,7 @@ void V2Viewport::mouseMoveEvent(QMouseEvent* event)
 {
     // A modal preview can consume the release; never continue a box without its button.
     if (boxSelect_.active && !(event->buttons() & Qt::LeftButton)) CancelBoxSelect();
+    if (panning_ && !(event->buttons() & Qt::MiddleButton)) EndCameraDrag();
     // Shift はマウスの便りにも乗っているので、作図拘束へ反映する。
     // 一時スナップ解除の S は修飾キーではないため、キーイベントで保持する。
     SetAxisConstraintByKey((event->modifiers() & Qt::ShiftModifier) != 0);
@@ -1422,7 +1436,7 @@ void V2Viewport::mouseReleaseEvent(QMouseEvent* event)
         // 引きずった後の解放では献立を出さない。出すと、画面をなぞっただけで
         // メニューが飛び出す。押しただけのときが右クリックである。
         if (kind == kachakacha::v2::app::PointerGesture::Click) {
-            PressRightWithoutMoving(event->position());
+            PressRightWithoutMoving(event->position(), event->modifiers());
         }
         return;
     }
@@ -1462,9 +1476,7 @@ void V2Viewport::mouseReleaseEvent(QMouseEvent* event)
         if (event->button() != Qt::MiddleButton) {
             return;   // 画面を動かし終えるのは中ボタンだけ。
         }
-        panning_ = false;
-        orbiting_ = false;
-        RefreshCursorShape();
+        EndCameraDrag();
         return;
     }
     if (gadgetDrag_.has_value()) {

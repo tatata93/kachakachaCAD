@@ -19,6 +19,7 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -100,8 +101,10 @@ private:
     static QWidget* MakeVector3Row(QWidget* parent, Vector3Fields& fields, double step);
     static void SetVector3(const Vector3Fields& fields,
         const kachakacha::v2::geometry::Vector3& value);
-    [[nodiscard]] static kachakacha::v2::geometry::Vector3 ReadVector3(
-        const Vector3Fields& fields);
+    void LoadNumber(QDoubleSpinBox* field, double value);
+    void LoadVector3(const Vector3Fields& fields, const kachakacha::v2::geometry::Vector3& value);
+    [[nodiscard]] double ReadNumber(const QDoubleSpinBox* field) const;
+    [[nodiscard]] kachakacha::v2::geometry::Vector3 ReadVector3(const Vector3Fields& fields) const;
 
     QLabel* selection_ = nullptr;
     QStackedWidget* pages_ = nullptr;   //!< 0: なし 1: 平面 2: 線
@@ -139,4 +142,6 @@ private:
     std::function<void(bool)> closeGapHandler_;
     kachakacha::v2::app::WireEditShape shape_ = kachakacha::v2::app::WireEditShape::Line;
     std::vector<kachakacha::v2::base::EntityId> planeIds_;
+    struct LoadedNumber { double original; double displayed; };
+    std::map<const QDoubleSpinBox*, LoadedNumber> loadedNumbers_;
 };

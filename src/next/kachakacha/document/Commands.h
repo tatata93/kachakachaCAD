@@ -6,10 +6,16 @@
 
 namespace kachakacha::v2::document {
 
+enum class OutputGroup {
+    ActiveByDefault,
+    PreserveExplicit,
+};
+
 //! 1つのFeatureと、その出力Entityを足す。
 class AddFeatureCommand final : public DocumentCommand {
 public:
-    AddFeatureCommand(Feature feature, std::vector<Entity> outputs, std::string label);
+    AddFeatureCommand(Feature feature, std::vector<Entity> outputs, std::string label,
+        OutputGroup group = OutputGroup::ActiveByDefault);
     [[nodiscard]] std::string Label() const override { return label_; }
     [[nodiscard]] std::vector<Diagnostic> Apply(DocumentSnapshot& candidate) const override;
 
@@ -17,6 +23,7 @@ private:
     Feature feature_;
     std::vector<Entity> outputs_;
     std::string label_;
+    OutputGroup group_;
 };
 
 //! 下流をどう扱うか。黙って消さない。

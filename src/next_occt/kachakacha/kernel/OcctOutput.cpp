@@ -18,6 +18,10 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctCurveConversion.h"
 #include "kachakacha/kernel/OcctBoundaryCurves.h"
+#include "kachakacha/kernel/OcctStlPlanarTips.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
+#include <functional>
+#include <set>
 #include <BRepTools.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -175,7 +179,8 @@ struct StepSolidFacts {
     mutable Bnd_Box bounds;
     std::vector<TopoDS_Shape> solids;
     bool valid=true;
-    void Add(const TopoDS_Shape& shape, const SolidExportCheck* checked=nullptr) {
+    void Add(const TopoDS_Shape& shape, const SolidExportCheck* checked=nullptr,
+        const std::function<std::optional<double>(const TopoDS_Shape&)>& recoverVolume={}) {
         const auto first=solids.size();
         for(TopExp_Explorer e(shape,TopAbs_SOLID);e.More();e.Next()) {
             ++count;
@@ -186,8 +191,16 @@ struct StepSolidFacts {
         }
         if(checked) { volume+=checked->volumeMm3; valid=valid&&checked->Ok(); return; }
         for(std::size_t i=first;i<solids.size();++i) {
-            GProp_GProps props;detail::VolumeProperties(solids[i],props);
-            volume+=props.Mass();valid=valid&&props.Mass()>0;
+            double component=0.;
+            try {
+                GProp_GProps props;detail::VolumeProperties(solids[i],props);
+                component=props.Mass();
+            } catch (const Standard_Failure&) {
+                const auto measured = recoverVolume ? recoverVolume(solids[i]) : std::nullopt;
+                if (!measured) throw;
+                component=*measured;
+            }
+            volume+=component;valid=valid&&component>0;
         }
     }
     void MeasureBounds() const {
@@ -231,12 +244,21 @@ void CacheStep(const std::string& key, const std::string& content) {
     }
     entries.push_back({key, content});
 }
-bool StepRetainsSolids(const std::string& content,const StepSolidFacts& source,std::string& reason) {
+bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
+    STEPControl_Writer& writer, const std::vector<detail::StepSourceEdge>& edges, std::string& reason) {
     try {
     if(!source.count)return true; // Explicit surface/curve exports remain supported.
     STEPControl_Reader reader;std::istringstream in(content);
     if(reader.ReadStream("output-validation.step",in)!=IFSelect_RetDone||!reader.TransferRoots())return false;
-    StepSolidFacts restored;restored.Add(reader.OneShape());
+    std::optional<detail::StepSourceEdges> originalEdges;
+    std::set<int> remeasuredGroups;
+    auto recoverVolume = [&](const TopoDS_Shape& solid) -> std::optional<double> {
+        if (edges.empty()) return std::nullopt;
+        if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
+        return detail::MeasureCertifiedStepVolume(reader, solid, *originalEdges, remeasuredGroups);
+    };
+    StepSolidFacts restored;
+    restored.Add(reader.OneShape(), nullptr, recoverVolume);
     reason="valid="+std::to_string(restored.valid)+" solids="+std::to_string(source.count)+"/"+std::to_string(restored.count)
         +" volume="+std::to_string(source.volume)+"/"+std::to_string(restored.volume);
     if(!restored.valid||restored.count!=source.count
@@ -267,7 +289,8 @@ bool StepRetainsSolids(const std::string& content,const StepSolidFacts& source,s
     }catch(const Standard_Failure& failure){reason=failure.GetMessageString();return false;}
 }
 
-std::string StepText(const std::vector<TopoDS_Shape>& shapes,bool divide) {
+std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shapes, bool divide,
+    const StepSolidFacts& source, std::string& reason) {
     STEPControl_Writer writer;
     BRep_Builder builder;TopoDS_Compound selection;builder.MakeCompound(selection);
     TopoDS_Shape single;
@@ -286,16 +309,21 @@ std::string StepText(const std::vector<TopoDS_Shape>& shapes,bool divide) {
             split.SetSurfaceCriterion(GeomAbs_C3);split.SetBoundaryCriterion(GeomAbs_C3);
             split.SetPCurveCriterion(GeomAbs_C3);split.SetTolerance(1e-7);
             split.SetSurfaceSegmentMode(true);split.Perform();
-            if(split.Result().IsNull()||!BRepCheck_Analyzer(split.Result()).IsValid())return {};
+            if(split.Result().IsNull()||!BRepCheck_Analyzer(split.Result()).IsValid())return std::nullopt;
             shape=split.Result();
         }
         single=shape;builder.Add(selection,shape);
     }
     // Transfer the complete forest once. Repeated Transfer calls reprocess an
     // ever-growing STEP model; a compound keeps separate solids without fusing.
-    if(writer.Transfer(shapes.size()==1?single:TopoDS_Shape(selection),STEPControl_AsIs)!=IFSelect_RetDone)return {};
-    std::ostringstream out;if(writer.WriteStream(out)!=IFSelect_RetDone)return {};
-    return out.str();
+    const auto forest = shapes.size() == 1 ? single : TopoDS_Shape(selection);
+    const auto edges = divide ? std::vector<detail::StepSourceEdge>{} : detail::CollectStepSourceEdges(forest);
+    if (writer.Transfer(forest, STEPControl_AsIs) != IFSelect_RetDone) return std::nullopt;
+    std::ostringstream out;
+    if (writer.WriteStream(out) != IFSelect_RetDone) return std::nullopt;
+    auto content = std::move(out).str();
+    if (!StepRetainsSolids(content, source, writer, edges, reason)) return std::string{};
+    return content;
 }
 gp_Trsf Placement(const OutputPlacement& placement) {
     gp_Trsf trsf;
@@ -441,17 +469,18 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 checked=check.Value();
             }
             source.Add(shape,checked?&*checked:nullptr);shapes.push_back(shape);}
-        auto content=StepText(shapes,false);if(content.empty())return Failed<std::string>();
         stage="STEPの再読込検証";
         std::string reason;
-        if(!StepRetainsSolids(content,source,reason)) {
-            content=StepText(shapes,true);
-            if(content.empty()||!StepRetainsSolids(content,source,reason))return Result<std::string>::Failure(base::MakeError(
+        auto content = CheckedStepText(shapes, false, source, reason);
+        if (!content) return Failed<std::string>();
+        if (content->empty()) {
+            content = CheckedStepText(shapes, true, source, reason);
+            if (!content || content->empty()) return Result<std::string>::Failure(base::MakeError(
             "EXP-P003","STEPを再読込すると立体の形または閉鎖性が変わります。",
             "このSTEPは保存しません。元のKCDを保ち、形状を整理するかSTLを選んでください。 "+reason));
         }
-        CacheStep(key, content);
-        return Result<std::string>::Success(std::move(content));
+        CacheStep(key, *content);
+        return Result<std::string>::Success(std::move(*content));
     }catch(const Standard_Failure& failure){return Result<std::string>::Failure(base::MakeError(
         "EXP-P003","STEPの形状を確認できなかったため、保存しませんでした。",stage+": "+failure.GetMessageString()));}
     catch(const std::exception& failure){return Result<std::string>::Failure(base::MakeError(
@@ -486,8 +515,20 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
         const auto mesh=BuildShapeMesh(handle,deflection);
         if(!mesh.HasValue())return Result<std::string>::Failure(mesh.Diagnostics());
         if(mesh.Value().triangles.empty())return Result<std::string>::Failure(base::MakeError("EXP-P002","線や点はSTLにできません。","STEPかKCDを選ぶか、対象を外してください。"));
-        const auto triangles=StlTriangles(mesh.Value());
-        const auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
+        auto triangles=StlTriangles(mesh.Value());
+        auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
+#ifdef KACHACAD_V2_WITH_OCCT
+        if(!problem.empty()) {
+            const auto retry=detail::BuildStlPlanarTipMesh(handle,deflection);
+            if(!retry.triangles.empty()) {
+                auto candidate=StlTriangles(retry);
+                if(ClosedStlProblem(candidate).empty()) {
+                    triangles=std::move(candidate);
+                    problem.clear();
+                }
+            }
+        }
+#endif
         if(!problem.empty())return Result<std::string>::Failure(base::MakeError("EXP-P001",
             "STLの三角形が閉じた立体を表していません。対象 "+std::to_string(outputIndex),
             "辺だけで接する部品や接合方向を確認してください。 / "+problem));

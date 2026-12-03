@@ -1,6 +1,7 @@
 #include "V2NumericSpinBox.h"
 #include "V2MainWindow.h"
 #include "V2ExtrudeDock.h"
+#include "V2ContactStopInput.h"
 #include "V2PanelFrame.h"
 
 #include "kachakacha/app/ExtrudeOptions.h"
@@ -62,6 +63,12 @@ void V2ExtrudeDock::BuildHeaderAndInputRows(QVBoxLayout* layout)
     state_ = new QLabel(body_);
     state_->setWordWrap(true);
     layout->addWidget(state_);
+    auto* surfaceThickness = new QPushButton(QStringLiteral("面に沿う厚み"), body_);
+    surfaceThickness->setObjectName(QStringLiteral("extrudeSurfaceThickness"));
+    layout->addWidget(surfaceThickness);
+    QObject::connect(surfaceThickness, &QPushButton::clicked, this, [this] {
+        if (chooseSurfaceThickness) chooseSurfaceThickness();
+    });
     auto* note = new QLabel(QStringLiteral(
         "押す面・閉じた輪郭を選び、方向と距離を設定します。線上のクリックで1本ずつ追加・解除、内側のクリックで領域を選べます。"),
         body_);
@@ -104,10 +111,9 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
     form_ = new QFormLayout();
     form_->setContentsMargins(0, 0, 0, 0);
     form_->setSpacing(3);
-    distance_ = new V2NumericSpinBox(body_);
+    distance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     distance_->setObjectName(QStringLiteral("extrudeDistance"));
     distance_->setRange(-100000.0, 100000.0);
-    distance_->setDecimals(3);
     distance_->setSingleStep(1.0);
     distance_->setSuffix(QStringLiteral(" mm"));
     distance_->setValue(10.0);
@@ -125,9 +131,10 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
     }
     form_->addRow(QStringLiteral("範囲"), extent_);
     form_->addRow(QStringLiteral("距離"), distance_);
-    secondDistance_ = new V2NumericSpinBox(body_);
+    BuildContactStopRow();
+    secondDistance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
+    secondDistance_->setObjectName(QStringLiteral("extrudeSecondDistance"));
     secondDistance_->setRange(0.0, 100000.0);
-    secondDistance_->setDecimals(3);
     secondDistance_->setSingleStep(1.0);
     secondDistance_->setSuffix(QStringLiteral(" mm"));
     secondDistance_->setValue(10.0);
@@ -1012,6 +1019,15 @@ void V2ExtrudeDock::SetReversed(bool reversed)
     reverse_->setChecked(reversed);
 }
 
+void V2ExtrudeDock::BuildContactStopRow()
+{
+    if (auto* window = dynamic_cast<V2MainWindow*>(parentWidget())) {
+        contactStop_ = new V2ContactStopInput(*window, body_, "extrudeContactStop");
+        contactStop_->changed = [this] { if (!loading_ && optionHandler_) optionHandler_(); };
+        form_->addRow(contactStop_);
+    }
+}
+
 void V2ExtrudeDock::BuildStopRows()
 {
     form_->setRowWrapPolicy(QFormLayout::WrapLongRows);
@@ -1036,10 +1052,10 @@ void V2ExtrudeDock::BuildStopRows()
     QObject::connect(stopPick_, &QPushButton::clicked, this, [this] { if (stopPickHandler_) stopPickHandler_(); });
     QObject::connect(clear, &QPushButton::clicked, this, [this] { target_->setCurrentIndex(-1); });
     form_->addRow(stopRow_);
-    stopOffset_ = new V2NumericSpinBox(body_);
+    stopOffset_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     stopOffset_->setObjectName(QStringLiteral("extrudeStopOffset"));
     stopOffset_->setRange(-100000.0, 100000.0);
-    stopOffset_->setDecimals(3); stopOffset_->setSingleStep(0.1);
+    stopOffset_->setSingleStep(0.1);
     stopOffset_->setSuffix(QStringLiteral(" mm"));
     stopOffset_->setToolTip(QStringLiteral("押し出し方向へ終端を移動。正は奥、負は手前。0は指定面まで。曲面の法線方向の距離ではありません。"));
     form_->addRow(QStringLiteral("終端オフセット"), stopOffset_);

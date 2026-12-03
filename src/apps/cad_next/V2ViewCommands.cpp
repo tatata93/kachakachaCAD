@@ -242,7 +242,9 @@ void V2MainWindow::AdoptTreeSelection()
         && (viewport_->PickPending() || viewport_->ReferencePickPending());
     const bool toolInput=!V2ToolSelection::Active(*viewport_) && viewport_->ToolPickActive();
     const auto clickedKey=entityTree_->property("explicitPickKey").toString();
-    if((picking||toolInput) && clickedKey.isEmpty())return; // Wait for the actual clicked row.
+    const bool bulkLoopInput=!picking && toolInput && loopFaces_ && loopFaces_->Active()
+        && entityTree_->property("explicitBulkSelection").toBool();
+    if((picking||toolInput) && clickedKey.isEmpty() && !bulkLoopInput)return;
     const auto idOf = [this](QTreeWidgetItem* item) {
         for (const auto& [row, id] : entityItems_) {
             if (row == item) {
@@ -271,7 +273,7 @@ void V2MainWindow::AdoptTreeSelection()
             for(auto* parent=row->parent();parent;parent=parent->parent())
                 if(parent==item){add(id);break;}
     };
-    if(picking||toolInput) {
+    if(picking||(toolInput&&!bulkLoopInput)) {
         const auto previousIds=viewport_->Selection().entityIds;
         // Existing role inputs may still be highlighted during Ctrl-add. They
         // must not be replayed into this role before the newly clicked object.
@@ -802,6 +804,14 @@ std::optional<int> V2MainWindow::ShowSelectMenuWithCandidates(const QPoint& at,
             menu.addSeparator();
         }
     }
+    const auto point = viewport_->OrdinaryCurvePointCandidate();
+    QAction* choosePoint = nullptr;
+    if (point) {
+        choosePoint = menu.addAction(QStringLiteral("この位置の点を選ぶ"));
+        choosePoint->setObjectName(QStringLiteral("ordinaryCurvePoint"));
+        connect(choosePoint, &QAction::hovered, viewport_, [this, point] { viewport_->PreviewCandidate(*point); });
+        menu.addSeparator();
+    }
     const std::vector<QAction*> candidateActions = BuildSelectMenu(menu, candidateLabels);
     if (menu.isEmpty()) {
         return std::nullopt;
@@ -812,6 +822,7 @@ std::optional<int> V2MainWindow::ShowSelectMenuWithCandidates(const QPoint& at,
         viewport_->PreviewCandidate(static_cast<std::size_t>(previousCandidate));
         return std::nullopt;
     }
+    if (chosen == choosePoint) return static_cast<int>(*point);
     for (const auto& [action, role] : roleActions) {
         if (action == chosen) {
             SetSurfaceWireRole(roleTarget, role);

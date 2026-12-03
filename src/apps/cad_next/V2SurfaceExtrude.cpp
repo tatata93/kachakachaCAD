@@ -101,6 +101,7 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
         viewport_->ShowExtrudeHandle(initial, {});
         ShowExtrudeShelf(plan);
     }
+    if (HandleContactStopExtrude(confirm, found->second)) return true;
     kachakacha::v2::app::ExtrudeHandle handle;
     handle.origin = viewport_->ExtrudeHandleOrigin();
     handle.direction = ExtrudeDirectionNow();
@@ -139,8 +140,7 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
     extrudeDock_->ShowStatusLines({QStringLiteral("指定した終端で押し出します。体積 %1 mm3")
         .arg(built.Value().totalVolumeMm3, 0, 'f', 3)}, true);
     if (!confirm) return true;
-    // Retain the result across shelf updates, and stop selection callbacks from
-    // rebuilding it with every document revision made by this transaction.
+    // Keep the shown result alive during document adoption.
     const auto committedPreview = extrudeSnapshot_->nativePreview;
     viewport_->HideExtrudeHandle();
     bool kept = false;

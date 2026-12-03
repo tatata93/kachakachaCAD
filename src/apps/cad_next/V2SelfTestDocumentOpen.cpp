@@ -16,6 +16,8 @@
 #include "kachakacha/geometry/CurveSegment.h"
 #include <QApplication>
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QDataStream>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
@@ -25,8 +27,11 @@
 #include <QObject>
 #include <QProcess>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 #include <QImage>
 #include <QColor>
@@ -156,6 +161,33 @@ bool SameMesh(const modeling::ShapeMesh& a,const modeling::ShapeMesh& b) {
     }
     return true;
 }
+bool OpenWithWorkerCacheStage(V2MainWindow& w, const QString& path, const QString& tracePath,
+                              const QString& expectedStage)
+{
+    const auto previous = qgetenv("KACHACAD_OPEN_TRACE_DIR");
+    if (!qputenv("KACHACAD_OPEN_TRACE_DIR", tracePath.toUtf8())) return false;
+    const auto restoreTrace = qScopeGuard([&] {
+        if (previous.isNull()) qunsetenv("KACHACAD_OPEN_TRACE_DIR");
+        else qputenv("KACHACAD_OPEN_TRACE_DIR", previous);
+    });
+    if (!w.OpenDocumentFile(path)) return false;
+
+    // Observe the worker's actual cache decision after it exits. A fast worker
+    // can finish before the next modal progress timer tick.
+    QStringList stages;
+    for (const auto& entry : QDir(tracePath).entryInfoList({"load-*.jsonl"}, QDir::Files)) {
+        QFile trace(entry.absoluteFilePath());
+        if (!trace.open(QIODevice::ReadOnly)) return false;
+        while (!trace.atEnd()) {
+            const auto event = QJsonDocument::fromJson(trace.readLine()).object();
+            if (event.value("scope").toString() != "worker") continue;
+            const auto stage = event.value("stage").toString();
+            if (stage == "read-cache-hit" || stage == "read-cache-miss") stages.append(stage);
+        }
+    }
+    return Explain(("document worker cache stages: expected " + expectedStage + ", observed " + stages.join(", ")).toUtf8().constData(),
+        stages == QStringList{expectedStage});
+}
 bool Cache(V2MainWindow& w) {
     CacheScope scope;if(!scope.folder.isValid())return false;
     w.RunCommand("file.new");if(!DrawRectangleByHand(w)||!ClickOnAnyCurve(w,Qt::NoModifier))return false;
@@ -169,25 +201,114 @@ bool Cache(V2MainWindow& w) {
     auto changed=V2DocumentOpen::FileForSave(w);changed.metadata.description="different file bytes";
     const auto bytes=io::SaveDocument(changed);
     if(!Explain("any source byte change invalidates cached result",bytes.HasValue()&&!V2DocumentCache::Read(bytes.Value())))return false;
-    bool hit=false;QTimer timer;timer.setInterval(1);
-    QObject::connect(&timer,&QTimer::timeout,&w,[&]{auto* job=QApplication::activeModalWidget();
-        if(job&&job->property("calculationPhase").toString().contains(QStringLiteral("内容が一致")))hit=true;});
-    QElapsedTimer elapsed;elapsed.start();timer.start();const bool opened=w.OpenDocumentFile(path);timer.stop();
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const bool opened = OpenWithWorkerCacheStage(w, path, scope.folder.filePath("warm-open-trace"), "read-cache-hit");
     std::cout<<"cached saved document open="<<elapsed.elapsed()<<" ms\n";
-    if(!Explain("cache restores exact native shape with editable history",opened&&hit&&w.KernelShapeCount()==1&&w.RebuildProblems().isEmpty()))return false;
+    if(!Explain("cache restores exact native shape with editable history",opened&&w.KernelShapeCount()==1&&w.RebuildProblems().isEmpty()))return false;
     if(!Explain("warm open restores all display triangles, face indices, normals and curves",w.Viewport().ShapeViews().size()==1
         &&SameMesh(cached->meshes.begin()->second,w.Viewport().ShapeViews().front().mesh)))return false;
     const auto cachePath=scope.folder.filePath(V2DocumentCache::Key(original.Value())+".bin");
     QFile corrupted(cachePath);if(!corrupted.open(QIODevice::ReadWrite)||!corrupted.seek(corrupted.size()-1))return false;
     const char byte=char(corrupted.read(1).at(0)^0x7f);corrupted.seek(corrupted.size()-1);corrupted.write(&byte,1);corrupted.close();
     if(!Explain("corrupted cache rejected before native restoration",!V2DocumentCache::Read(original.Value())))return false;
-    hit=false;timer.start();elapsed.restart();const bool rebuilt=w.OpenDocumentFile(path);timer.stop();
+    elapsed.restart();
+    const bool rebuilt = OpenWithWorkerCacheStage(w, path, scope.folder.filePath("cold-open-trace"), "read-cache-miss");
     std::cout<<"cold rebuild after cache corruption="<<elapsed.elapsed()<<" ms\n";
-    return Explain("bad cache falls back to full reconstruction and leaves source intact",rebuilt&&!hit&&w.KernelShapeCount()==1
+    return Explain("bad cache falls back to full reconstruction and leaves source intact",rebuilt&&w.KernelShapeCount()==1
         &&V2DocumentCache::Read(original.Value()).has_value()&&io::ReadWholeFile(path.toStdString()).Value()==original.Value());
 }
+bool TriangleTransferFormat(const QTemporaryDir& folder) {
+    V2PreparedDocument data;
+    modeling::MeshTriangle triangle;
+    triangle.points={geometry::Vector3{1.125,-2.25,-0.0},{4.0,5.0,6.0},{-7.5,8.25,9.0}};
+    triangle.normal={-.5,.25,.125};
+    triangle.vertexNormals={geometry::Vector3{.125,.25,.5},{-.75,0.,.875},{1.,.25,-.125}};
+    // The no-face sentinel and signed zero use their original wire encodings.
+    auto& mesh=data.meshes["mesh"];
+    mesh.triangles.push_back(triangle);
+    const auto output=folder.filePath("triangle-format.bin");
+    const QString token=QStringLiteral("mesh-validation");
+    if(!WritePreparedDocument(output,token,data))return false;
+    const auto readBytes=[](const QString& path) {
+        QFile file(path);return file.open(QIODevice::ReadOnly)?file.readAll():QByteArray{};
+    };
+    QByteArray record;
+    QDataStream legacy(&record,QIODevice::WriteOnly);
+    legacy.setVersion(QDataStream::Qt_6_0);
+    legacy.setFloatingPointPrecision(QDataStream::DoublePrecision);
+    const auto writeVector=[&](const geometry::Vector3& value){legacy<<value.x<<value.y<<value.z;};
+    for(const auto& point:triangle.points)writeVector(point);
+    writeVector(triangle.normal);
+    legacy<<static_cast<quint64>(triangle.faceIndex);
+    for(const auto& normal:triangle.vertexNormals)writeVector(normal);
+    const auto written=readBytes(output);
+    const auto position=written.indexOf(record);
+    const auto accept=[] {return true;};
+    const auto opened=ReadPreparedDocument(output,token,accept);
+    if(!Explain("triangle retains legacy transfer bytes, face index and vertex normals",record.size()==176
+        && position>=0 && written.indexOf(record,position+1)<0 && opened.HasValue()
+        && opened.Value()->meshes.contains("mesh") && SameMesh(mesh,opened.Value()->meshes.at("mesh"))))return false;
+
+    QByteArray invalidValue;
+    QDataStream invalid(&invalidValue,QIODevice::WriteOnly);
+    invalid.setFloatingPointPrecision(QDataStream::DoublePrecision);
+    invalid<<std::numeric_limits<double>::infinity();
+    auto broken=written;
+    broken.replace(position,invalidValue.size(),invalidValue);
+    const auto writeTestBytes=[](const QString& path,const QByteArray& bytes) {
+        QFile file(path);return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size();
+    };
+    const auto invalidPath=folder.filePath("triangle-nonfinite.bin"),partialPath=folder.filePath("triangle-partial.bin");
+    if(!Explain("truncated and non-finite triangle values fail to restore",
+        writeTestBytes(invalidPath,broken)&&!ReadPreparedDocument(invalidPath,token,accept).HasValue()
+        &&writeTestBytes(partialPath,written.left(position+7))&&!ReadPreparedDocument(partialPath,token,accept).HasValue()))return false;
+    mesh.triangles.front().normal.x=std::numeric_limits<double>::infinity();
+    if(!Explain("failed triangle serialization leaves the previous valid file intact",
+        !WritePreparedDocument(output,token,data)&&readBytes(output)==written))return false;
+    mesh.triangles.assign(200,triangle);
+    if(!WritePreparedDocument(output,token,data))return false;
+    int pulses=0;
+    return Explain("reading a mesh still polls for cancellation within the triangle sequence",
+        !ReadPreparedDocument(output,token,[&]{++pulses;return false;}).HasValue() && pulses==1);
+}
+
+bool CachePayloadToken(const QTemporaryDir& folder)
+{
+    const std::string source="cache payload identity fixture";
+    V2PreparedDocument data;
+    data.archive="same cache contents";
+    const auto cold=folder.filePath("worker-cache-example.bin");
+    const auto warm=folder.filePath("worker-cache-reopen.bin");
+    const auto key=V2DocumentCache::Key(source);
+    if(!WritePreparedDocument(cold,"initial-worker",data,V2PreparedFile::WorkerReply))return false;
+    if(!Explain("cache rejects the wrong initial worker identity",
+            !V2DocumentCache::StoreTransfer(source,cold,"different-worker")))return false;
+    if(!V2DocumentCache::StoreTransfer(source,cold,"initial-worker"))return false;
+    const auto manifestPath=folder.filePath(key+".json");
+    QFile manifest(manifestPath);
+    if(!manifest.open(QIODevice::ReadOnly))return false;
+    auto info=QJsonDocument::fromJson(manifest.readAll()).object();
+    manifest.close();
+    if(!Explain("stored cache survives closing the original worker's lifetime",
+            QFile::remove(cold)&&V2DocumentCache::Transfer(source,warm,"new-worker")))return false;
+    const auto restored=ReadPreparedDocument(warm,"new-worker",[]{return true;});
+    if(!Explain("transferred cached payload uses the current worker identity",
+            restored.HasValue()&&restored.Value()->archive==data.archive
+            &&!ReadPreparedDocument(warm,"initial-worker",[]{return true;}).HasValue()))return false;
+    info["payloadToken"]="incorrect-token";
+    if(!manifest.open(QIODevice::WriteOnly|QIODevice::Truncate))return false;
+    const auto forged=QJsonDocument(info).toJson(QJsonDocument::Compact);
+    const bool wrote=manifest.write(forged)==forged.size();
+    manifest.close();
+    return Explain("matching cache digest with a wrong payload identity is rejected",
+        wrote&&!V2DocumentCache::HasMatchingPayload(source)&&!V2DocumentCache::Read(source)
+        &&!V2DocumentCache::Transfer(source,warm,"wrong-cache"));
+}
+
 bool TransferValidation(V2MainWindow& w) {
     CacheScope scope;if(!scope.folder.isValid())return false;
+    if(!TriangleTransferFormat(scope.folder)||!CachePayloadToken(scope.folder))return false;
     V2PreparedDocument data;data.archive=std::string(3*1024*1024,'x');
     const auto path=scope.folder.filePath("source.bin"),copy=scope.folder.filePath("copy.bin");
     if(!WritePreparedDocument(path,"source",data)||!CopyPreparedDocument(path,"source",copy,"destination"))return false;
@@ -200,6 +321,31 @@ bool TransferValidation(V2MainWindow& w) {
     int blocks=0;
     if(!Explain("cancellation after a copied block never commits partial output",!CopyPreparedDocument(path,"source",copy,"destination",[&]{return ++blocks<2;})&&blocks==2))return false;
     if(!output.open(QIODevice::ReadOnly)||output.readAll()!=before)return false;output.close();
+    const auto temporary=scope.folder.filePath("worker-result.bin");
+    const auto aborted=scope.folder.filePath("worker-cancelled.bin");
+    const auto invalid=scope.folder.filePath("worker-invalid.bin");
+    int workerBlocks=0;
+    const auto mode=V2PreparedFile::WorkerReply;
+    if(!Explain("cancelled worker copy never publishes partial data",
+        !CopyPreparedDocument(path,"source",aborted,"destination",[&]{return ++workerBlocks<2;},mode)
+        &&workerBlocks==2&&!QFile::exists(aborted)))return false;
+    if(!Explain("worker reply preserves the durable transfer bytes",
+        CopyPreparedDocument(path,"source",temporary,"destination",[]{return true;},mode)))return false;
+    QFile reply(temporary);
+    if(!reply.open(QIODevice::ReadOnly)||reply.readAll()!=before)return false;
+    reply.close();
+    if(!Explain("an existing worker result can still be safely replaced",
+        WritePreparedDocument(temporary,"replacement",data,mode)
+        &&ReadPreparedDocument(temporary,"replacement",[]{return true;}).HasValue()
+        &&!ReadPreparedDocument(temporary,"destination",[]{return true;}).HasValue()))return false;
+    if(!Explain("worker serialization publishes a readable result",WritePreparedDocument(aborted,"destination",data,mode)
+        &&ReadPreparedDocument(aborted,"destination",[]{return true;}).HasValue()))return false;
+    auto& mesh=data.meshes["invalid"];
+    mesh.triangles.emplace_back().normal.x=std::numeric_limits<double>::infinity();
+    if(!Explain("bad geometry never publishes a worker result",
+        !WritePreparedDocument(invalid,"destination",data,mode)&&!QFile::exists(invalid)))return false;
+    if(!Explain("worker cleanup removes intermediate files",
+        QDir(scope.folder.path()).entryList({"worker-*.bin.*"},QDir::Files).isEmpty()))return false;
     QFile truncated(path);if(!truncated.open(QIODevice::ReadWrite)||!truncated.resize(4))return false;truncated.close();
     if(!Explain("truncated transfer header is rejected",!CopyPreparedDocument(path,"source",copy,"destination")))return false;
     w.RunCommand("file.new");if(!DrawRectangleByHand(w)||!ClickOnAnyCurve(w,Qt::NoModifier))return false;
@@ -209,20 +355,38 @@ bool TransferValidation(V2MainWindow& w) {
     const auto key=V2DocumentCache::Key(bytes.Value());const auto cachePath=scope.folder.filePath(key+".bin");
     QFile poisoned(cachePath);if(!poisoned.open(QIODevice::ReadWrite)||!poisoned.resize(poisoned.size()-1))return false;
     poisoned.seek(0);const auto content=poisoned.readAll();poisoned.close();
-    QFile manifest(scope.folder.filePath(key+".json"));if(!manifest.open(QIODevice::WriteOnly))return false;
-    const QJsonObject info{{"key",key},{"size",double(content.size())},
-        {"sha256",QString::fromLatin1(QCryptographicHash::hash(content,QCryptographicHash::Sha256).toHex())}};
+    QFile manifest(scope.folder.filePath(key+".json"));if(!manifest.open(QIODevice::ReadOnly))return false;
+    auto info=QJsonDocument::fromJson(manifest.readAll()).object();manifest.close();
+    if(info.value("key").toString()!=key||!manifest.open(QIODevice::WriteOnly|QIODevice::Truncate))return false;
+    info["size"]=double(content.size());
+    info["sha256"]=QString::fromLatin1(QCryptographicHash::hash(content,QCryptographicHash::Sha256).toHex());
     manifest.write(QJsonDocument(info).toJson());manifest.close();
     if(!Explain("matching SHA cannot legitimize malformed cache fields",!V2DocumentCache::Transfer(bytes.Value(),copy,"destination")))return false;
     if(!w.OpenDocumentFile(model))return false;
     auto badNative=V2DocumentCache::Read(bytes.Value());if(!badNative||badNative->guides.empty())return false;
+    const auto expected = Snapshot(w);
+    const auto handles = kernel::CachedShapeCount();
+    const auto goodGuides = badNative->guides;
     auto& native=badNative->guides.begin()->second;if(native.empty())return false;native.back()^=1;
     if(!V2DocumentCache::Write(bytes.Value(),*badNative))return false;
     if(!Explain("matching outer hash cannot legitimize corrupted native shape bytes",
         V2DocumentCache::HasMatchingPayload(bytes.Value())&&!V2DocumentCache::Transfer(bytes.Value(),copy,"destination")))return false;
-    return Explain("malformed cache falls back to original model with native geometry intact",w.OpenDocumentFile(model)
-        &&w.KernelShapeCount()==1&&V2DocumentCache::Read(bytes.Value()).has_value()
-        &&io::ReadWholeFile(model.toStdString()).Value()==bytes.Value());
+    QTemporaryDir traceDirectory;
+    if (!traceDirectory.isValid()) return false;
+    const auto previousTrace = qgetenv("KACHACAD_OPEN_TRACE_DIR");
+    qputenv("KACHACAD_OPEN_TRACE_DIR", traceDirectory.path().toUtf8());
+    const bool opened = w.OpenDocumentFile(model);
+    if (previousTrace.isNull()) qunsetenv("KACHACAD_OPEN_TRACE_DIR");
+    else qputenv("KACHACAD_OPEN_TRACE_DIR", previousTrace);
+    QFile trace(traceDirectory.filePath(QStringLiteral("load-%1.jsonl").arg(QCoreApplication::applicationPid())));
+    if (!trace.open(QIODevice::ReadOnly)) return false;
+    const int expectedRetries = qEnvironmentVariableIsSet("KACHACAD_OPEN_KEEP_WORKER_CACHE_VALIDATION") ? 0 : 1;
+    if (!Explain("a rejected reader cache causes one fresh rebuild",
+            trace.readAll().count("\"stage\":\"rejected-cache-rebuild\"") == expectedRetries)) return false;
+    const auto recovered = V2DocumentCache::Read(bytes.Value());
+    return Explain("malformed cache falls back exactly, with no leaked native handles",
+        opened && w.KernelShapeCount()==1 && kernel::CachedShapeCount()==handles && Snapshot(w)==expected
+        && recovered && recovered->guides==goodGuides && io::ReadWholeFile(model.toStdString()).Value()==bytes.Value());
 }
 bool HiddenMesh(V2MainWindow& w) {
     CacheScope scope;if(!scope.folder.isValid())return false;
@@ -317,6 +481,74 @@ bool ParallelReadMode(V2MainWindow& w,bool withParts) {
 bool ParallelRead(V2MainWindow& w) {
     return ParallelReadMode(w,false)&&ParallelReadMode(w,true);
 }
+bool ForegroundRestore(V2MainWindow& w)
+{
+    CacheScope scope;
+    if (!scope.folder.isValid()) return false;
+    w.RunCommand("file.new");
+    if (!DrawRectangleByHand(w) || !ClickOnAnyCurve(w, Qt::NoModifier)) return false;
+    w.RunCommand("surface.create");
+    if (!w.HandleToolKey(Qt::Key_Return, nullptr) || w.KernelShapeCount() != 1) return false;
+
+    auto incoming = V2DocumentOpen::FileForSave(w);
+    const auto& initial = incoming.snapshot;
+    const auto source = std::find_if(initial.entities.begin(), initial.entities.end(),
+        [](const auto& entity) { return entity.kind == domain::EntityKind::GuideSurface; });
+    if (source == initial.entities.end()) return false;
+    const auto feature = std::find_if(initial.features.begin(), initial.features.end(),
+        [&](const auto& item) { return item.id == source->createdBy; });
+    if (feature == initial.features.end()) return false;
+    const auto exemplar = *source;
+    const auto producer = *feature;
+    base::DeterministicIdGenerator ids(960000);
+    constexpr int count = 80;
+    for (int i = 1; i < count; ++i) {
+        auto entity = exemplar;
+        auto clone = producer;
+        clone.id = ids.NextTyped<base::IdKind::Feature>();
+        entity.id = ids.NextTyped<base::IdKind::Entity>();
+        entity.createdBy = clone.id;
+        clone.outputs = {{"surface", entity.id, entity.kind}};
+        incoming.snapshot.features.push_back(std::move(clone));
+        incoming.snapshot.entities.push_back(std::move(entity));
+    }
+    const auto path = scope.folder.filePath("large-native.kcd2");
+    if (!Write(path, incoming)) return false;
+    const auto input = io::ReadWholeFile(path.toStdString());
+    if (!input.HasValue() || !w.OpenDocumentFile(path) || w.KernelShapeCount() != count) return false;
+    const auto expected = Snapshot(w);
+    const auto views = w.Viewport().ShapeViews();
+    if (!Explain("the cold open attaches every restored surface", views.size() == count)) return false;
+
+    if (QThread::idealThreadCount() >= 4 && !qEnvironmentVariableIsSet("KACHACAD_OPEN_SERIAL")
+        && !qEnvironmentVariableIsSet("KACHACAD_OPEN_FOREGROUND_SERIAL")) {
+        w.RunCommand("file.new");
+        if (!DrawRectangleByHand(w)) return false;
+        const auto before = Snapshot(w);
+        const auto handles = kernel::CachedShapeCount();
+        bool responded = false;
+        const auto reset = qScopeGuard([] { V2DocumentOpen::SetForegroundRestoreObserverForTest({}); });
+        V2DocumentOpen::SetForegroundRestoreObserverForTest([&] {
+            auto* job = QApplication::activeModalWidget();
+            if (!job || responded || job->objectName() != "geometryJobDialog") return;
+            auto* cancel = job->findChild<QPushButton*>("geometryJobCancel");
+            if (!cancel || !cancel->isEnabled()) return;
+            responded = true;
+            cancel->click();
+        });
+        const bool opened = w.OpenDocumentFile(path);
+        if (!Explain("cancelling foreground native restoration releases pending handles and preserves the document",
+                responded && !opened && kernel::CachedShapeCount() == handles && Snapshot(w) == before
+                    && !V2GeometryJob::Active())) return false;
+    }
+    if (!w.OpenDocumentFile(path) || Snapshot(w) != expected || w.KernelShapeCount() != count) return false;
+    const auto& warm = w.Viewport().ShapeViews();
+    return Explain("retry attaches the exact visible geometry and editable history", warm.size() == views.size()
+        && std::equal(warm.begin(), warm.end(), views.begin(), [](const auto& a, const auto& b) {
+            return a.entityId == b.entityId && a.surface == b.surface && SameMesh(a.mesh, b.mesh);
+        }) && io::ReadWholeFile(path.toStdString()).Value() == input.Value());
+}
+
 void InteractionTiming(V2MainWindow& w,const char* label,ViewDirection direction=ViewDirection::Top) {
     auto& v=w.Viewport();w.resize(1500,950);QApplication::processEvents();
     v.SetViewDirection(direction);v.SetViewCenter({0,0,0});v.SetVisibleWidthMm(35);
@@ -469,6 +701,7 @@ std::vector<SelfTestCase> DocumentOpenCases(){std::vector<SelfTestCase> cases{
     {"HP-OPEN-07 hidden native shapes mesh on first visibility",HiddenMesh},
     {"HP-OPEN-08 parallel independent surfaces match serial cold rebuild",ParallelRead},
     {"HP-OPEN-09 prepared transfer identities cancellation and poisoned cache",TransferValidation},
+    {"HP-OPEN-10 cancellation during foreground restoration releases the prepared shapes",ForegroundRestore},
     {"HP-PERF-01 dense face hover and image compositing",Interaction},
     {"HP-PROFILE-CACHE source identity geometry visibility and reload",ProfileCache}};
     if(qEnvironmentVariableIsSet("KACHACAD_OWNER_OPEN_FILE"))cases.push_back({"HP-OPEN-OWNER actual KCD load timing",OwnerRead});return cases;}

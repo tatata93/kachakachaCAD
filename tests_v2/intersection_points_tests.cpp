@@ -28,6 +28,24 @@ namespace {
 
 } // namespace
 
+KACHA_V2_TEST(intersection_points, a_projected_point_or_line_has_no_hull_interior)
+{
+    using namespace kachakacha::v2::geometry;
+    const auto mapping=MakeOrthographicMapping({50,50,0},{0,0,-1},{0,1,0},100,1000,1000);
+    const auto point=CurveSegment::MakeCubicBezier({{50,50,0},{50,50,1},{50,50,2},{50,50,3}});
+    Require(point.HasValue(),"a real spatial cubic has a point projection");
+    const auto near=ApproachToCurveOnScreen(point.Value(),mapping,{504,503},6);
+    Require(near.has_value(),"the collapsed projection remains pickable");
+    RequireNear(near->distancePx,5,1e-9,"distance to the projected point");
+    Require(!ApproachToCurveOnScreen(point.Value(),mapping,{504,503},4),"reject outside the radius");
+    const auto line=CurveSegment::MakeCubicBezier({{50,50,0},{50.1,50,1},{50.2,50,2},{50.3,50,0}});
+    Require(line.HasValue(),"a bent spatial input may project to a finite line");
+    const auto beyond=ApproachToCurveOnScreen(line.Value(),mapping,{507,500},6);
+    Require(beyond.has_value(),"the endpoint remains pickable along the projected line");
+    RequireNear(beyond->distancePx,4,1e-9,"distance to the finite projected line");
+    RequireNear(beyond->parameter,1,1e-9,"nearest endpoint parameter");
+}
+
 KACHA_V2_TEST(intersection_points, finite_curve_plane_roots_preserve_exact_curve_positions)
 {
     using namespace kachakacha::v2::geometry;

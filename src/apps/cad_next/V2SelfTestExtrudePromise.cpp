@@ -17,7 +17,16 @@
 #include "kachakacha/modeling/ExtrudeInput.h"
 #include "kachakacha/modeling/ToolController.h"
 
+#include <QApplication>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QEvent>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QLocale>
 #include <QPointF>
+#include <QLabel>
+#include <QPushButton>
 #include <QString>
 
 #include <algorithm>
@@ -399,8 +408,9 @@ namespace {
     initial.customDirection = {0.0, 0.0, 7.0};
     initial.reversed = true;
     initial.extent = ExtrudeExtentMode::SymmetricDistance;
-    initial.distanceMm = 3.25;
-    initial.secondDistanceMm = 1.5;
+    initial.distanceMm = 3.250000219;
+    initial.secondDistanceMm = 1.500000037;
+    initial.targetOffsetMm = -0.125000314;
     initial.booleanMode = ExtrudeBooleanMode::SubtractFromPart;
     initial.hasSelectedPart = true;
     initial.makePart = true;
@@ -429,9 +439,80 @@ namespace {
     if (!Explain("演算も残る", answered.booleanMode == initial.booleanMode)) {
         return false;
     }
+    if (!Explain("詳細を開くだけで距離やオフセットが丸まらない",
+            answered.distanceMm == initial.distanceMm
+                && answered.secondDistanceMm == initial.secondDistanceMm
+                && answered.targetOffsetMm == initial.targetOffsetMm)) {
+        return false;
+    }
     return Explain("作るものも残る",
         answered.makePart == initial.makePart
             && answered.makeEndProfileWire == initial.makeEndProfileWire);
+}
+
+[[nodiscard]] bool EnterPreciseDistance(QDoubleSpinBox& field, double distanceMm)
+{
+    auto* editor = field.findChild<QLineEdit*>();
+    if (editor == nullptr) {
+        return false;
+    }
+
+    const double before = field.value();
+    editor->selectAll();
+    editor->insert(field.locale().toString(distanceMm, 'f', 9));
+    if (!Explain("入力途中の数値は確定値を変えない", field.value() == before)) {
+        return false;
+    }
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(&field, &enter);
+    return Explain("入力欄で小数9桁の距離が確定する", field.value() == distanceMm);
+}
+
+[[nodiscard]] bool CasePreciseDistanceSurvivesSaveAndReopen(V2MainWindow& window)
+{
+    using kachakacha::v2::domain::ExtrudeDefinition;
+    using kachakacha::v2::modeling::ExtrudeExtentMode;
+
+    constexpr double forwardMm = 0.200497651;
+    constexpr double backwardMm = 0.123456789;
+
+    window.RunCommand("file.new");
+    if (!Explain("閉じた矩形を引ける", DrawClosedRectangle(window))) {
+        return false;
+    }
+    window.RunCommand("part.extrude");
+    auto& dock = window.ExtrudeDock();
+    dock.ChooseExtent(ExtrudeExtentMode::TwoDistances);
+    auto* forward = window.findChild<QDoubleSpinBox*>(QStringLiteral("extrudeDistance"));
+    auto* backward = window.findChild<QDoubleSpinBox*>(QStringLiteral("extrudeSecondDistance"));
+    if (!Explain("両側の距離を入力できる", forward != nullptr && backward != nullptr)
+        || !EnterPreciseDistance(*forward, forwardMm)
+        || !EnterPreciseDistance(*backward, backwardMm)) {
+        return false;
+    }
+
+    const auto hasPreciseExtrusion = [&] {
+        const auto snapshot = window.Session().GetDocument().Snapshot();
+        return std::any_of(snapshot.features.begin(), snapshot.features.end(), [&](const auto& feature) {
+            const auto* extrude = std::get_if<ExtrudeDefinition>(&feature.definition);
+            return extrude != nullptr && extrude->distance.value == forwardMm
+                && extrude->secondDistanceMm == backwardMm
+                && extrude->extentMode == static_cast<int>(ExtrudeExtentMode::TwoDistances);
+        });
+    };
+
+    dock.PressConfirm();
+    if (!Explain("両側の入力距離で立体ができる", CountParts(window) == 1 && hasPreciseExtrusion())) {
+        return false;
+    }
+    window.RunCommand("edit.undo");
+    if (!Explain("取り消すと立体が消える", CountParts(window) == 0)) {
+        return false;
+    }
+    window.RunCommand("edit.redo");
+    return Explain("やり直しと保存・再読込でも両側の距離を保つ",
+        hasPreciseExtrusion() && window.SaveAndReopen(QStringLiteral("precise-extrude-distance.kcd2"))
+            && CountParts(window) == 1 && hasPreciseExtrusion());
 }
 
 //! Codex P1-EXTRUDE-R6 B2 / R7 B1 B2。詳細の窓で選んだ向きが、
@@ -557,6 +638,78 @@ namespace {
             && window.ExtrudeChoice().direction == ExtrudeDirectionMode::CustomXYZ);
 }
 
+[[nodiscard]] bool CaseContactExtrudeAdoptsPartImmediately(V2MainWindow& window)
+{
+    using modeling::ExtrudeBooleanMode;
+    using modeling::ExtrudeDirectionMode;
+    window.RunCommand("file.new");
+    if (!DrawClosedRectangle(window)) return false;
+    const auto source = window.Viewport().Selection().entityIds.front();
+    window.RunCommand("part.extrude");
+    if (!window.ExtrudeDock().PickDirection(ExtrudeDirectionMode::WorldZ)) return false;
+    window.ExtrudeDock().TypeDistanceMm(3.0);
+    window.ConfirmExtrude();
+    if (!Explain("対照の部品を作成", CountParts(window) == 1)) return false;
+    app::ExtrudePlan target;
+    for (const auto& entity : window.Session().GetDocument().Snapshot().entities)
+        if (entity.kind == domain::EntityKind::Part) target.targetSolid = entity.id;
+    app::ExtrudeChoice cut;
+    cut.booleanMode = ExtrudeBooleanMode::AddToPart;
+    const auto existing = window.BooleanTargetShapeFor(cut, target);
+    if (!existing || !existing->Valid()) return false;
+    window.RunCommand("selection.activate");
+    if (!window.SelectTreeRowForEntity(source)) return false;
+    window.RunCommand("part.extrude");
+    if (!window.ExtrudeDock().PickDirection(ExtrudeDirectionMode::WorldZ)) return false;
+    window.ExtrudeDock().TypeDistanceMm(-4.0);
+    auto* stop = window.findChild<QComboBox*>("extrudeContactStop");
+    auto* pick = window.findChild<QPushButton*>("extrudeContactStopPick");
+    auto* stopCount = window.findChild<QLabel*>("extrudeContactStopCount");
+    const auto* entity = window.Session().GetDocument().FindEntity(target.targetSolid);
+    if (!stop || !stop->isVisible() || !pick || !stopCount || !entity) return false;
+    const auto partName = QString::fromStdString(entity->displayName);
+    stop->setCurrentIndex(1);
+    pick->click();
+    app::PickCandidate selected;
+    selected.entityId = target.targetSolid;
+    selected.kind = app::SelectionElementKind::Face;
+    selected.pickedFaceIndex = 0;
+    auto& viewport = window.Viewport();
+    if (!viewport.AcceptElementPick(selected)) return false;
+    if (!Explain("確定前も指定フェイスだけを着色する",
+        viewport.FaceRoleColorOf(selected.entityId, 0).has_value()
+            && !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
+    selected.pickedFaceIndex = 1;
+    if (!viewport.AcceptElementPick(selected)) return false;
+    if (!Explain("全体を選ぶ前は複数の個別フェイスが残る",
+        stopCount->text() == QStringLiteral("2件選択") && !viewport.FaceRoleColorOf(selected.entityId, 2))) return false;
+    auto whole = selected;
+    whole.kind = app::SelectionElementKind::Object;
+    whole.pickedFaceIndex.reset();
+    if (!viewport.AcceptElementPick(whole) || !viewport.AcceptElementPick(selected)) return false;
+    if (!Explain("全体に含まれる個別フェイスを重複して指定しない",
+        stopCount->text() == partName && viewport.FaceRoleColorOf(selected.entityId, 2).has_value())) return false;
+    if (!viewport.AcceptElementPick(whole)) return false;
+    if (!Explain("全体を外すと含まれていた個別フェイスも残らない",
+        stopCount->text() == QStringLiteral("未指定") && !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
+    if (!viewport.AcceptElementPick(selected)) return false;
+    viewport.CancelReferencePick();
+    stop->setCurrentIndex(2);
+    if (!Explain("自動へ切り替えると指定したフェイスの色が消える",
+        !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
+    if (!Explain("下見中は部品を増やさない", CountParts(window) == 1)) return false;
+    window.ConfirmExtrude();
+    const auto retained = window.BooleanTargetShapeFor(cut, target);
+    if (!Explain("既存部品の形を再構築せず、確定した立体を描画",
+        CountParts(window) == 2 && window.KernelShapeCount() == 2
+            && window.Viewport().ShapeViewCount() == 2
+            && retained && retained->value == existing->value)) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("一度で元に戻る", CountParts(window) == 1)) return false;
+    window.RunCommand("edit.redo");
+    return Explain("保存した結果からやり直せる", CountParts(window) == 2 && window.KernelShapeCount() == 2);
+}
+
 } // namespace
 
 std::vector<SelfTestCase> ExtrudePromiseCases()
@@ -570,8 +723,11 @@ std::vector<SelfTestCase> ExtrudePromiseCases()
         {"輪郭と作業平面が別の向きでも棚の表示どおりに押せる",
             CaseDirectionFollowsWhatTheShelfShows},
         {"詳細の窓は渡した決めごとをそのまま見せる", CaseDialogKeepsWhatItWasGiven},
+        {"押し出しの小数9桁の距離を確定と保存で保つ", CasePreciseDistanceSurvivesSaveAndReopen},
         {"詳細の窓で選んだ向きが矢印と確定と次回まで通る",
             CaseDialogDirectionReachesTheShape},
+        {"接触停止の確定直後に立体が見え既存部品が再構築されない",
+            CaseContactExtrudeAdoptsPartImmediately},
     };
 }
 

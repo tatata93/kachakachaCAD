@@ -4,26 +4,32 @@
 #include <algorithm>
 #include <string>
 #include <array>
+#include <type_traits>
+#include <vector>
 
 #ifdef KACHACAD_V2_WITH_OCCT
 
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctSolidTopology.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepGProp.hxx>
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include <GProp_GProps.hxx>
 #include <Standard_Failure.hxx>
+#include <TopoDS_Edge.hxx>
+#include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
-#include <TopoDS_Iterator.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
@@ -97,35 +103,81 @@ bool HasOverlapWitness(const TopoDS_Shape& first,const TopoDS_Shape& second,doub
     return false;
 }
 
-// A pure container does not change a solid's material. Some native Booleans
-// nevertheless lose the larger operand when a container's sole solid has a
-// reversed relative orientation. Pass that same solid with the accumulated
-// location/orientation; never rewrite the cached source or discard siblings.
-TopoDS_Shape BooleanOperand(const TopoDS_Shape& source)
+bool PreservesCurvedTrim(const TopoDS_Shape& raw, const TopoDS_Shape& simplified)
 {
-    auto candidate=source;
-    while(candidate.ShapeType()==TopAbs_COMPOUND||candidate.ShapeType()==TopAbs_COMPSOLID) {
-        TopoDS_Iterator children(candidate,true,true);
-        if(!children.More())return source;
-        const auto child=children.Value();children.Next();
-        if(children.More())return source;
-        candidate=child;
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> rawFaces;
+    TopExp::MapShapes(raw, TopAbs_FACE, rawFaces);
+    std::vector<TopoDS_Face> changedFaces;
+    bool changedCurvedFace = false;
+    for (TopExp_Explorer faces(simplified, TopAbs_FACE); faces.More(); faces.Next()) {
+        if (rawFaces.Contains(faces.Current())) continue;
+        const auto face = TopoDS::Face(faces.Current());
+        changedFaces.push_back(face);
+        changedCurvedFace = changedCurvedFace || BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane;
     }
-    if(candidate.ShapeType()!=TopAbs_SOLID
-        ||(candidate.Orientation()!=TopAbs_FORWARD&&candidate.Orientation()!=TopAbs_REVERSED))return source;
-    return candidate;
+    if (!changedCurvedFace) return true;
+
+    // A face can gain a new pcurve even when its 3D edge comes from the raw result.
+    for (const auto& face : changedFaces) {
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            const auto edge = TopoDS::Edge(edges.Current());
+            if (BRep_Tool::Degenerated(edge)) continue;
+            if (!BRep_Tool::SameRange(edge) || !BRep_Tool::SameParameter(edge)) return false;
+            BRepLib_CheckCurveOnSurface check(edge, face);
+            check.Perform();
+            if (!check.IsDone() || !std::isfinite(check.MaxDistance())
+                || check.MaxDistance() > BRep_Tool::Tolerance(edge)) return false;
+        }
+    }
+    return true;
+}
+
+TopoDS_Shape SimplifiedCutResult(BRepAlgoAPI_Cut& operation)
+{
+    const auto raw = operation.Shape();
+    operation.SimplifyResult(true, true);
+    const auto simplified = operation.Shape();
+    if (raw.IsNull() || simplified.IsNull() || simplified.IsSame(raw)) return simplified;
+    try {
+        if (PreservesCurvedTrim(raw, simplified)) return simplified;
+    } catch (const Standard_Failure&) {
+        // An unmeasurable trim gives no basis for choosing the simplified result.
+    }
+    return raw;
 }
 
 template<class Operation>
 TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape& other,
     std::string& stoppedAt,const char* failure)
 {
-    TopTools_ListOfShape arguments,tools;arguments.Append(BooleanOperand(base));tools.Append(BooleanOperand(other));
+    // Native operations can lose an operand with a reversed solid inside a
+    // container. Supply the same oriented solid and keep mixed shapes intact.
+    constexpr bool isCut = std::is_same_v<Operation, BRepAlgoAPI_Cut>;
+    auto target = detail::UnwrapSingleSolid(base);
+    auto tool = detail::UnwrapSingleSolid(other);
+    if constexpr (isCut) {
+        // SimplifyResult can attach pcurves to shared edges even in safe input
+        // mode. Isolate the topology while sharing the input geometry.
+        const bool sameOperand = target.IsEqual(tool);
+        target = BRepBuilderAPI_Copy(target, false, false).Shape();
+        tool = sameOperand ? target : BRepBuilderAPI_Copy(tool, false, false).Shape();
+    }
+    TopTools_ListOfShape arguments,tools;
+    arguments.Append(target);
+    tools.Append(tool);
     Operation operation;operation.SetArguments(arguments);operation.SetTools(tools);
     operation.SetNonDestructive(true);operation.Build();
-    if(operation.IsDone())operation.SimplifyResult(true,true);
-    stoppedAt=operation.IsDone()?std::string():failure;
-    return operation.IsDone()?operation.Shape():TopoDS_Shape();
+    if (!operation.IsDone()) {
+        stoppedAt = failure;
+        return {};
+    }
+    stoppedAt.clear();
+    if constexpr (isCut) {
+        return SimplifiedCutResult(operation);
+    } else {
+        operation.SimplifyResult(true, true);
+        return operation.Shape();
+    }
 }
 
 //! 演算ごとに OCCT の道具で形を作る。止まったら空の形と、どこで止まったかの一言。
@@ -187,6 +239,8 @@ Result<std::vector<KernelShapeHandle>> BooleanSolidComponents(KernelShapeHandle 
     TopoDS_Shape source;
     if(!LookupShape(result,source))return Out::Failure(MakeError(kBooleanTargetMissing,"結果の立体がありません。",{}));
     try {
+        const auto single = detail::UnwrapSingleSolid(source);
+        if (single.ShapeType() == TopAbs_SOLID) return Out::Success({StoreShape(single)});
         std::vector<std::pair<std::array<double,6>,TopoDS_Shape>> solids;
         for(TopExp_Explorer e(source,TopAbs_SOLID);e.More();e.Next()) {
             Bnd_Box box;BRepBndLib::AddOptimal(e.Current(),box,false,false);
@@ -322,7 +376,7 @@ Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
         double sum = before, largest = before;
         if (!std::isfinite(before) || before <= 0) return Out::Failure(MakeError(kBooleanFailed, "土台の体積が不正です。", {}));
         TopTools_ListOfShape arguments, others;
-        arguments.Append(BooleanOperand(base));
+        arguments.Append(detail::UnwrapSingleSolid(base));
         for (const auto handle : tools) {
             TopoDS_Shape shape;
             if (!LookupShape(handle, shape)) return Out::Failure(MakeError(kBooleanTargetMissing, "相手の部品がありません。", {}));
@@ -330,7 +384,7 @@ Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
             if (!std::isfinite(volume) || volume <= 0) return Out::Failure(MakeError(kBooleanFailed, "相手の体積が不正です。", {}));
             sum += volume;
             largest = std::max(largest, volume);
-            others.Append(BooleanOperand(shape));
+            others.Append(detail::UnwrapSingleSolid(shape));
         }
         BRepAlgoAPI_Fuse fuse;
         fuse.SetArguments(arguments);

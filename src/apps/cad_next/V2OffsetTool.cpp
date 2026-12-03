@@ -3,6 +3,7 @@
 #include <QWidget>
 #include "V2OffsetTool.h"
 #include "V2WireEditEvaluation.h"
+#include "V2DrawingCommit.h"
 #include "V2DrawingPlaneProjection.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
@@ -12,15 +13,46 @@
 #include "kachakacha/document/FeatureReevaluation.h"
 #include "kachakacha/geometry/CurveProjection.h"
 #include "kachakacha/geometry/CurveSampling.h"
+#include <algorithm>
+#include <cmath>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QVBoxLayout>
 #include <QCloseEvent>
 using namespace kachakacha::v2;
 namespace {
+using Curves = std::vector<geometry::CurveSegment>;
+using CurveResult = base::Result<Curves>;
+using Frame = modeling::WorkPlaneFrame;
+using FrameResult = base::Result<Frame>;
+
 V2OffsetTool* Active(V2MainWindow& w){return dynamic_cast<V2OffsetTool*>(w.OperationHost().TemporaryPage());}
+
+bool SameCurve(const geometry::CurveSegment& first, const geometry::CurveSegment& second)
+{
+    return first.Kind() == second.Kind() && first.ControlPoints() == second.ControlPoints()
+        && first.Center() == second.Center() && first.Normal() == second.Normal()
+        && first.ReferenceDirection() == second.ReferenceDirection()
+        && first.Radius() == second.Radius() && first.StartAngleRad() == second.StartAngleRad()
+        && first.SweepAngleRad() == second.SweepAngleRad();
+}
+
+bool SameTarget(const std::optional<Frame>& first, const std::optional<Frame>& second)
+{
+    if (!first || !second) return first.has_value() == second.has_value();
+    return first->origin == second->origin && first->normal == second->normal
+        && first->uAxis == second->uAxis && first->vAxis == second->vAxis;
+}
+
+bool SameTolerance(const geometry::GeometryTolerance& first, const geometry::GeometryTolerance& second)
+{
+    return first.numericEpsilon == second.numericEpsilon && first.modelLinearMm == second.modelLinearMm
+        && first.modelAngularRad == second.modelAngularRad && first.interactiveJoinMm == second.interactiveJoinMm;
+}
+
 base::Result<std::vector<geometry::CurveSegment>> PreviewOffsets(V2MainWindow& w,
     const domain::TransformWireDefinition& definition,V2DrawingProjectionStats* stats=nullptr) {
     using Out=base::Result<std::vector<geometry::CurveSegment>>;
@@ -28,13 +60,15 @@ base::Result<std::vector<geometry::CurveSegment>> PreviewOffsets(V2MainWindow& w
     const auto tolerance=w.Session().GetDocument().Snapshot().settings.tolerance;
     const auto evaluate=[&](const auto& curves) {
         V2DrawingProjectionStats part;
-        const auto prepared=V2OffsetTool::PrepareCurves(w,curves,stats?&part:nullptr);
+        const auto made = V2OffsetTool::Evaluate(w, definition, curves, tolerance, stats ? &part : nullptr);
         if(stats){
             const double squares=stats->rmsErrorMm*stats->rmsErrorMm*stats->samples+part.rmsErrorMm*part.rmsErrorMm*part.samples;
-            stats->samples+=part.samples;stats->maximumErrorMm=std::max(stats->maximumErrorMm,part.maximumErrorMm);
+            stats->samples += part.samples;
+            stats->curveConversionBoundMm = std::max(stats->curveConversionBoundMm, part.curveConversionBoundMm);
+            stats->maximumSampleErrorMm = std::max(stats->maximumSampleErrorMm, part.maximumSampleErrorMm);
             stats->rmsErrorMm=stats->samples?std::sqrt(squares/stats->samples):0;
         }
-        return prepared.HasValue()?v2ui::EvaluateWireEdit(definition,prepared.Value(),tolerance):Out::Failure(prepared.Diagnostics());
+        return made;
     };
     if(selection.entityIds.size()<=1) return evaluate(app::SelectedCurves(selection,w.Session().Scene()));
     std::vector<geometry::CurveSegment> combined;
@@ -53,6 +87,39 @@ base::Result<std::vector<geometry::CurveSegment>> PreviewOffsets(V2MainWindow& w
     return Out::Success(std::move(combined),std::move(diagnostics));
 }
 }
+
+// Only the most recent group is kept. Geometry, plane and tolerances must match
+// before its projection can be reused, even if the document or selection changed.
+struct V2OffsetTool::GeometryMemo {
+    struct Offset {
+        geometry::Vector3 normal;
+        double distanceMm;
+        CurveResult result;
+    };
+
+    GeometryMemo(const Curves& curves, const std::optional<Frame>& frame,
+        const geometry::GeometryTolerance& tolerances)
+        : input(curves), target(frame), tolerance(tolerances),
+          projected(target ? V2ProjectDrawingCurves(input, *target, tolerance, &statistics)
+                           : CurveResult::Success(input)) {}
+
+    bool Matches(const Curves& curves, const std::optional<Frame>& frame,
+        const geometry::GeometryTolerance& tolerances) const
+    {
+        return SameTarget(target, frame) && SameTolerance(tolerance, tolerances)
+            && std::equal(input.begin(), input.end(), curves.begin(), curves.end(), SameCurve);
+    }
+
+    Curves input;
+    std::optional<Frame> target;
+    geometry::GeometryTolerance tolerance;
+    V2DrawingProjectionStats statistics;
+    CurveResult projected;
+    std::optional<Offset> offset;
+};
+
+V2OffsetTool::~V2OffsetTool() = default;
+
 void V2OffsetTool::Open(V2MainWindow& w) {
     if(Active(w))return;
     w.RunCommand("selection.activate");
@@ -85,17 +152,45 @@ V2OffsetTool::V2OffsetTool(V2MainWindow& w):QWidget(&w),window_(w) {
     connect(clear,&QPushButton::clicked,this,[this]{Key(window_,Qt::Key_Escape);});
     connect(done,&QPushButton::clicked,this,[this]{window_.RunCommand("selection.activate");});
 }
-base::Result<std::vector<geometry::CurveSegment>> V2OffsetTool::PrepareCurves(V2MainWindow& w,const std::vector<geometry::CurveSegment>& curves,V2DrawingProjectionStats* stats) {
-    using Out=base::Result<std::vector<geometry::CurveSegment>>;
-    const auto* tool=Active(w);if(!tool||tool->plane_->currentIndex()==0)return Out::Success(curves);
-    auto frame=w.Viewport().WorkPlane();
-    if(tool->plane_->currentIndex()>=2){
-        const auto parsed=base::Uuid::Parse(tool->plane_->currentData().toString().toStdString());
-        const auto chosen=parsed?w.WorkPlaneFrameOf(base::EntityId(*parsed)):std::nullopt;
-        if(!chosen)return Out::Failure(base::MakeError("GEO-E005","指定した加工平面がありません。","別の候補を選んでください。"));
-        frame=*chosen;
+FrameResult V2OffsetTool::TargetFrame() const
+{
+    if (plane_->currentIndex() < 2) return FrameResult::Success(window_.Viewport().WorkPlane());
+    const auto parsed = base::Uuid::Parse(plane_->currentData().toString().toStdString());
+    const auto chosen = parsed ? window_.WorkPlaneFrameOf(base::EntityId(*parsed)) : std::nullopt;
+    if (chosen) return FrameResult::Success(*chosen);
+    return FrameResult::Failure(base::MakeError("GEO-E005", "指定した加工平面がありません。", "別の候補を選んでください。"));
+}
+
+V2OffsetTool::GeometryMemo& V2OffsetTool::Prepare(const Curves& curves,
+    const std::optional<Frame>& target, const geometry::GeometryTolerance& tolerance)
+{
+    if (!memo_ || !memo_->Matches(curves, target, tolerance))
+        memo_ = std::make_unique<GeometryMemo>(curves, target, tolerance);
+    return *memo_;
+}
+
+CurveResult V2OffsetTool::Evaluate(V2MainWindow& w, const domain::TransformWireDefinition& definition,
+    const Curves& curves, const geometry::GeometryTolerance& tolerance, V2DrawingProjectionStats* stats)
+{
+    auto* tool = Active(w);
+    if (!tool) return v2ui::EvaluateWireEdit(definition, curves, tolerance);
+
+    std::optional<Frame> target;
+    if (tool->plane_->currentIndex() != 0) {
+        const auto plane = tool->TargetFrame();
+        if (!plane.HasValue()) return CurveResult::Failure(plane.Diagnostics());
+        target = plane.Value();
     }
-    return V2ProjectDrawingCurves(curves,frame,w.Session().GetDocument().Snapshot().settings.tolerance,stats);
+    auto& memo = tool->Prepare(curves, target, tolerance);
+    if (stats) *stats = memo.statistics;
+    if (!memo.projected.HasValue()) return CurveResult::Failure(memo.projected.Diagnostics());
+
+    const double distance = definition.scalarArgument.value;
+    if (!memo.offset || memo.offset->normal != definition.vectorArgument || memo.offset->distanceMm != distance) {
+        memo.offset.emplace(GeometryMemo::Offset{definition.vectorArgument, distance,
+            v2ui::EvaluateWireEdit(definition, memo.projected.Value(), tolerance)});
+    }
+    return memo.offset->result;
 }
 base::Result<modeling::WorkPlaneFrame> V2OffsetTool::PlaneFor(V2MainWindow& w,const std::vector<geometry::CurveSegment>& curves) {
     auto frame=w.Viewport().WorkPlane();auto* tool=Active(w);const int index=tool?tool->plane_->currentIndex():0;
@@ -103,17 +198,27 @@ base::Result<modeling::WorkPlaneFrame> V2OffsetTool::PlaneFor(V2MainWindow& w,co
         const auto whole=app::SelectedWholeCurves(w.Viewport().Selection(),w.Session().Scene());
         if(whole.size()>1){const auto inferred=app::EditingPlane(whole,frame);if(inferred.HasValue())frame=inferred.Value();}
     }
-    if(index>=2){
-        const auto parsed=base::Uuid::Parse(tool->plane_->currentData().toString().toStdString());
-        const auto chosen=parsed?w.WorkPlaneFrameOf(base::EntityId(*parsed)):std::nullopt;
-        if(!chosen)return base::Result<modeling::WorkPlaneFrame>::Failure(base::MakeError("GEO-E005","指定した加工平面がありません。","別の候補を選んでください。"));
-        frame=*chosen;
-    }
-    const auto prepared=PrepareCurves(w,curves);
-    if(!prepared.HasValue())return base::Result<modeling::WorkPlaneFrame>::Failure(prepared.Diagnostics());
-    return app::EditingPlane(prepared.Value(),frame,index==0);
+    if (index == 0) return app::EditingPlane(curves, frame, true);
+    const auto target = tool->TargetFrame();
+    if (!target.HasValue()) return target;
+    const auto& prepared = tool->Prepare(curves, target.Value(),
+        w.Session().GetDocument().Snapshot().settings.tolerance).projected;
+    if (!prepared.HasValue()) return FrameResult::Failure(prepared.Diagnostics());
+    return app::EditingPlane(prepared.Value(), target.Value(), false);
 }
 void V2OffsetTool::Refresh(V2MainWindow& w){if(auto* tool=Active(w))tool->Preview();}
+void V2OffsetTool::AdoptAddedWires(V2MainWindow& w, std::span<const base::EntityId> created,
+    const std::function<void()>& adopt)
+{
+    // The shelf clears the selection after confirmation, so there is no need
+    // to notify the unchanged input selection before publishing the new rows.
+    if (auto* tool=Active(w); tool && tool->confirming_) {
+        v2ui::NotifyDrawingAppend(w.Viewport(), w.Session(), created, adopt);
+    } else {
+        adopt();
+    }
+}
+
 void V2OffsetTool::Preview() {
     auto& view=window_.Viewport();view.HideToolPreview();
     status_->setToolTip({});
@@ -140,8 +245,12 @@ void V2OffsetTool::Preview() {
         text+=QStringLiteral("\n元の線は保持。平面への移動（標本）：最大 %1 mm / RMS %2 mm").arg(maximum,0,'g',8).arg(count?std::sqrt(squares/count):0,0,'g',8);
     }
     QString details;
-    if(projection.samples)text+=QStringLiteral("\n平面投影の曲線近似：偏差上限 %1 mm / RMS（標本）%2 mm")
-        .arg(projection.maximumErrorMm,0,'g',8).arg(projection.rmsErrorMm,0,'g',8);
+    if (projection.samples) {
+        text += QStringLiteral("\n正射影との差（標本） 最大 %1 mm / RMS %2 mm\n投影曲線を編集用曲線へ変換した偏差上界 %3 mm")
+            .arg(projection.maximumSampleErrorMm, 0, 'g', 8)
+            .arg(projection.rmsErrorMm, 0, 'g', 8)
+            .arg(projection.curveConversionBoundMm, 0, 'g', 8);
+    }
     for(const auto& diagnostic:made.Diagnostics()) {
         const auto line=QString::fromStdString(diagnostic.summaryJa);
         details+=line+QStringLiteral("\n");
@@ -158,7 +267,11 @@ void V2OffsetTool::Confirm() {
     domain::TransformWireDefinition d;d.method=domain::WireTransformMethod::Offset;d.vectorArgument=plane.Value().normal;d.scalarArgument.value=distance_->value();
     if(!PreviewOffsets(window_,d).HasValue()){Preview();return;}
     if(!window_.ParameterDock().Apply(app::ParameterId::OffsetDistanceMm,QString::number(distance_->value()))){status_->setText(QStringLiteral("距離を適用できません。値を見直してください。"));return;}
-    const auto revision=window_.Session().GetDocument().Revision();window_.RunCommand("wire.offset");
+    const auto revision=window_.Session().GetDocument().Revision();
+    {
+        QScopedValueRollback confirming(confirming_, true);
+        window_.RunCommand("wire.offset");
+    }
     if(window_.Session().GetDocument().Revision()!=revision)window_.Viewport().SetSelection({});
     Preview();
 }

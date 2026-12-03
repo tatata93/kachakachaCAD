@@ -9,7 +9,7 @@
 //! 下に キャンセル / 確定。
 //!
 //! 何を面にするか・作り方・ずれは core(app/LoopFaces)が線のつながりから決める。
-//! ここは映して押すだけ。行(輪・ずれ)は毎回作り直す(数が変わるので)。
+//! ここは映して押すだけ。輪の行は項目構成が変わるまで再利用する。
 
 #include <QDockWidget>
 #include <QString>
@@ -22,6 +22,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QVBoxLayout;
 class QWidget;
@@ -40,6 +41,7 @@ struct V2LoopFaceRow {
     int number = 1;                       //!< ① から
     std::vector<QString> methodChoicesJa; //!< 作り方の選択肢(表示名)
     int styleIndex = -1;                   //!< -1: 張り方の選択なし、0..3: Coons/Stretch/Curved/Dome
+    bool styleEnabled = true;             //!< 新たに張る方法を選ぶと張り方を変更できる。
     int methodIndex = 0;                  //!< いま選ばれている選択肢
     int edgeCount = 0;                    //!< 辺(側)の数(ロフトなら断面の数)
     int lineCount = 0;                    //!< 線の本数(辺の数と違えば「辺 4(線 5)」と出す)
@@ -70,8 +72,9 @@ struct V2LoopFacesView {
 class V2LoopFacesDock final : public QDockWidget {
 public:
     explicit V2LoopFacesDock(QWidget* parent);
+    void SetAlternativeMethods(QMenu* menu);
 
-    //! 計画を映す。行は毎回作り直す(輪の数が変わる)。
+    //! 計画を映す。構成が同じ輪の行はフォーカスを保ったまま更新する。
     void ShowView(const V2LoopFacesView& view);
     void SetProgressText(const QString& text);
     //! 直前の操作(UI 設計 2-6): 「直前: 面にする(3 枚)」と [開いて直す]。作ったあとに出す。
@@ -146,6 +149,7 @@ private:
     };
 
     void RebuildFaceRows(const std::vector<V2LoopFaceRow>& faces);
+    void RefreshFaceRows(const std::vector<V2LoopFaceRow>& faces);
     void EnsureSelectionControls();
     void RebuildGapSection(const V2LoopFacesView& view);
     [[nodiscard]] FaceRowWidgets MakeFaceRow(const V2LoopFaceRow& face);

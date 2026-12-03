@@ -785,6 +785,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctSurfaceRegion.cpp
     src/next_occt/kachakacha/kernel/OcctCurvedEmboss.cpp
     src/next_occt/kachakacha/kernel/OcctExtrudeToFace.cpp
+    src/next_occt/kachakacha/kernel/OcctContactStop.cpp
     src/next_occt/kachakacha/kernel/OcctPlanarExtrudeClosure.cpp
     src/next_occt/kachakacha/kernel/OcctFaceAdjacency.cpp
     src/next_occt/kachakacha/kernel/OcctFaceQuery.cpp
@@ -799,6 +800,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctTrimmedExtents.cpp
     src/next_occt/kachakacha/kernel/OcctFiniteDistance.cpp
     src/next_occt/kachakacha/kernel/OcctMeshPlanarFaces.cpp
+    src/next_occt/kachakacha/kernel/OcctStlPlanarTips.cpp
     src/next_occt/kachakacha/kernel/OcctMassProperties.cpp
     src/next_occt/kachakacha/kernel/OcctThicken.cpp
     src/next_occt/kachakacha/kernel/OcctSpanThicken.cpp
@@ -821,6 +823,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctBoolean.cpp
     src/next_occt/kachakacha/kernel/OcctImage.cpp
     src/next_occt/kachakacha/kernel/OcctOutput.cpp
+    src/next_occt/kachakacha/kernel/OcctStepRoundTrip.cpp
     src/next_occt/kachakacha/kernel/OcctContact.cpp
     src/next_occt/kachakacha/kernel/OcctRegionSplit.cpp
     src/next_occt/kachakacha/kernel/OcctLocalTrim.cpp
@@ -1101,6 +1104,7 @@ kachakacha_add_v2_test(sub_document_tests tests_v2/sub_document_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_wire_projection_tests tests_v2/kernel_wire_projection_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_surface_analysis_tests tests_v2/kernel_surface_analysis_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_extrude_tests tests_v2/kernel_extrude_tests.cpp)
+    kachakacha_add_v2_kernel_test(kernel_contact_stop_matrix_tests tests_v2/kernel_contact_stop_matrix_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_plane_closure_tests tests_v2/kernel_plane_closure_tests.cpp)
     target_compile_definitions(kachakacha_v2_kernel_plane_closure_tests PRIVATE
         KACHACAD_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests_v2/fixtures")
@@ -1177,6 +1181,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2SelfTestUnfold.cpp
         src/apps/cad_next/V2SelfTestThicken.cpp
         src/apps/cad_next/V2SelfTestDocumentOpen.cpp
+        src/apps/cad_next/V2SelfTestAutosave.cpp
         src/apps/cad_next/V2SelfTestSurfaceEdit.cpp
         src/apps/cad_next/V2SelfTestGenericShapes.cpp
         src/apps/cad_next/V2SelfTestUiReplay.cpp
@@ -1214,6 +1219,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2SurfaceExtrude.cpp
         src/apps/cad_next/V2SurfaceExtrudeSource.cpp
         src/apps/cad_next/V2ExtrudeReferences.cpp
+        src/apps/cad_next/V2ContactStopInput.cpp
+        src/apps/cad_next/V2ContactStopExtrude.cpp
         src/apps/cad_next/V2ArrayCommands.cpp
         src/apps/cad_next/V2ArrayDock.cpp
         src/apps/cad_next/V2ArrayDock.h
@@ -1428,6 +1435,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2DimensionUi.cpp
         src/apps/cad_next/V2DimensionDraw.cpp
         src/apps/cad_next/V2MeasureOverlay.cpp
+        src/apps/cad_next/V2SelectionMeasurement.cpp
         src/apps/cad_next/V2MeasureDock.cpp
         src/apps/cad_next/V2MeasureDock.h
         src/apps/cad_next/V2EditDock.cpp
@@ -1445,6 +1453,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2ToolLifecycle.cpp
         src/apps/cad_next/V2CommandState.cpp
         src/apps/cad_next/V2MainWindow.cpp
+        src/apps/cad_next/V2Autosave.cpp
+        src/apps/cad_next/V2Autosave.h
         src/apps/cad_next/V2ModeBar.cpp
         src/apps/cad_next/V2ManualStates.cpp
         src/apps/cad_next/V2FabricationCommands.cpp
@@ -1494,6 +1504,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
             COMMAND_EXPAND_LISTS)
     endif()
     if(WIN32)
+        target_link_libraries(kachakacha_cad_next PRIVATE bcrypt)
         # Keep the developer executable's image formats consistent with windeployqt packages.
         foreach(KACHACAD_IMAGE_PLUGIN QJpegPlugin QGifPlugin QICNSPlugin QICOPlugin QTgaPlugin QTiffPlugin QWbmpPlugin QWebpPlugin)
             if(TARGET Qt6::${KACHACAD_IMAGE_PLUGIN})

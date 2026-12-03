@@ -5,14 +5,17 @@
 #include "kachakacha/app/GuideTableBuild.h"
 #include "kachakacha/app/OuterLoopSplit.h"
 #include "kachakacha/geometry/ArcBuilders.h"
+#include "kachakacha/geometry/CurveRange.h"
 #include "kachakacha/geometry/WireEdit.h"
 #include "kachakacha/app/SceneBuilder.h"
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/io/DocumentFile.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 using kachakacha::v2::app::AppendSelectionToRow;
 using kachakacha::v2::app::AutoSectionTable;
@@ -45,14 +48,14 @@ struct Fixture {
     DeterministicIdGenerator ids{7};
     Document document{ids.NextTyped<kachakacha::v2::base::IdKind::Document>()};
 
-    EntityId AddLine(Vector3 a, Vector3 b, const std::string& name)
+    EntityId AddCurve(CurveSegment curve, const std::string& name)
     {
         Feature feature;
         feature.id = ids.NextTyped<kachakacha::v2::base::IdKind::Feature>();
         feature.type = FeatureType::CreateWire;
         feature.displayName = name;
         CreateWireDefinition definition;
-        definition.segments.push_back(CurveSegment::MakeLine(a, b).Value());
+        definition.segments.push_back(std::move(curve));
         definition.segmentIds.push_back(ids.NextTyped<kachakacha::v2::base::IdKind::Segment>());
         feature.definition = definition;
         Entity entity;
@@ -64,6 +67,11 @@ struct Fixture {
         const auto result = document.Run(AddFeatureCommand(feature, {entity}, name));
         Require(result.committed, "線が入る: " + name);
         return entity.id;
+    }
+
+    EntityId AddLine(Vector3 a, Vector3 b, const std::string& name)
+    {
+        return AddCurve(CurveSegment::MakeLine(a, b).Value(), name);
     }
 
     [[nodiscard]] kachakacha::v2::modeling::SnapScene Scene()
@@ -103,6 +111,42 @@ KACHA_V2_TEST(guide_table_build, split_interval_and_reverse_survive_saved_defini
     Require(geometry::Distance(curve.StartPoint(), {8, 0, 0}) < 1e-8
         && geometry::Distance(curve.EndPoint(), {3, 0, 0}) < 1e-8,
         "区間と向きが同じに戻る");
+}
+
+KACHA_V2_TEST(guide_table_build, reversed_spline_boundary_ranges_keep_the_source_reference)
+{
+    using namespace kachakacha::v2;
+    Fixture fixture;
+    const auto spline = CurveSegment::MakeCubicBSpline({{-8, 0, 0}, {-5, 0, 0}, {-2, 1, 0},
+        {2, 3, 0}, {5, 3, 0}, {8, 3, 0}}).Value();
+    const auto id = fixture.AddCurve(spline, "opening spline");
+    const auto scene = fixture.Scene();
+    auto range = geometry::ExtractCurveRange(spline, 0.12, 0.92).Value();
+    Require(range.size() == 3, "partial ends and a full interior span");
+    std::reverse(range.begin(), range.end());
+    for (auto& segment : range) segment = geometry::ReverseCurve(segment).Value();
+
+    GuideTable table;
+    table.method = GuideSurfaceMethod::BoundaryFill;
+    modeling::GuideTableRow row;
+    row.role = ChainRole::BoundarySide;
+    row.sourceWireIds = {id};
+    row.segments = range;
+    table.rows.push_back(row);
+    const auto definition = DefinitionFromGuideTable(table, scene, 1e-6);
+    Require(definition.HasValue(), "exact fragments refer to the original spline");
+    const auto& refs = definition.Value().chains.front();
+    Require(refs.segments.size() == 3 && std::all_of(refs.segments.begin(), refs.segments.end(),
+        [&](const auto& ref) { return ref.entityId == id && ref.segmentId == scene.curves.front().segmentId; }),
+        "each fragment references the same stored source segment");
+    Require(refs.reversed == std::vector<bool>{true, true, true}, "saved curve directions");
+    const auto restored = GuideTableFromDefinition(fixture.document, {}, definition.Value());
+    Require(restored.HasValue() && restored.Value().rows.at(0).segments.size() == range.size(), "rebuild the saved ranges");
+    for (std::size_t i = 0; i < range.size(); ++i) {
+        const auto& segment = restored.Value().rows[0].segments[i];
+        for (double t : {0.0, 0.25, 0.5, 0.75, 1.0})
+            Require(geometry::Distance(segment.Evaluate(t), range[i].Evaluate(t)) < 1e-8, "reopened fragment matches");
+    }
 }
 
 KACHA_V2_TEST(guide_table_build, dense_rail_references_prefer_exact_segments)

@@ -140,6 +140,31 @@ struct SceneBuilder {
 
 } // namespace
 
+KACHA_V2_TEST(snap, automatic_snap_keeps_real_crossing_and_held_identity)
+{
+    SceneBuilder scene;
+    scene.AddLine({40,50,0},{62,50,0});
+    scene.AddLine({50,39,0},{50,63,0});
+    for (int layer=1; layer<=12; ++layer)
+        scene.AddLine({50,38,double(layer)},{50,64,double(layer)});
+    scene.EnablePlane();
+    const auto mapping=TopView();
+    const auto pointer=At(mapping,{50,50,0});
+    const auto tolerance=Tolerance();
+    SnapSettings settings;
+    const auto all=CollectSnapCandidates(scene.scene,mapping,pointer,settings,tolerance);
+    Require(HasKind(all,SnapKind::ScreenIntersection),"the full list retains crossings at different depths");
+    const auto expected=ChooseSnap(all,settings);
+    Require(expected && expected->kind==SnapKind::Intersection,"the real crossing is the automatic snap");
+    settings.includeScreenIntersections=false;
+    settings.heldSnap=expected;
+    const auto filtered=CollectSnapCandidates(scene.scene,mapping,pointer,settings,tolerance);
+    const auto chosen=ChooseSnap(filtered,settings);
+    Require(!HasKind(filtered,SnapKind::ScreenIntersection),"automatic snapping omits visual-only candidates");
+    Require(chosen && chosen->held && kachakacha::v2::modeling::SameSnapTarget(*chosen,*expected),
+        "the real crossing retains both source intervals and its held identity");
+}
+
 // ---------------------------------------------------------------- 画面への写し方
 KACHA_V2_TEST(screen, 平行投影で往復できる)
 {

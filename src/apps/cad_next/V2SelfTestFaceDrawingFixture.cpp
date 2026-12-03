@@ -3,8 +3,16 @@
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "V2SurfaceDock.h"
+#include "V2OffsetTool.h"
+#include "V2ParameterDock.h"
 #include <QApplication>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QString>
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <vector>
 
@@ -64,6 +72,82 @@ void Setup(V2MainWindow& w)
     w.Viewport().SetViewDirection(ViewDirection::Top);
     w.Viewport().SetViewCenter({0, 0, 12});
     w.Viewport().SetVisibleWidthMm(90);
+}
+
+bool OffsetUsesCurrentInputs(V2MainWindow& w)
+{
+    Setup(w);
+    auto& viewport = w.Viewport();
+    auto frame = modeling::WorkPlaneFrame{};
+    frame.origin.z = 2;
+    const auto lineA = geometry::CurveSegment::MakeLine({-8, -5, 12}, {8, -5, 12}).Value();
+    const auto lineB = geometry::CurveSegment::MakeLine({-7, 11, 15}, {10, 11, 15}).Value();
+    const auto first = w.AddPlainWire({lineA}, "元の線 A", false);
+    const auto second = w.AddPlainWire({lineB}, "元の線 B", false);
+    const auto narrowCircle = w.AddPlainWire({geometry::CurveSegment::MakeCircle({13, 11, 15},
+        {0, 0, 1}, {1, 0, 0}, .3).Value()}, "小さい円", false);
+    if (first.IsNil() || second.IsNil() || narrowCircle.IsNil()
+        || !w.SaveAndReopen("offset-current-source.kcd2")) return false;
+    viewport.SetWorkPlane(frame);
+    V2OffsetTool::Open(w);
+    auto* plane = w.findChild<QComboBox*>("offsetPlaneChoice");
+    auto* distance = w.findChild<QDoubleSpinBox*>("offsetDistance");
+    auto* confirm = w.findChild<QPushButton*>("offsetConfirm");
+    if (!plane || !distance || !confirm) return false;
+    plane->setCurrentIndex(1);
+    viewport.SetSelection(app::SelectionSet{{first}});
+    distance->setValue(.25);
+    if (!Explain("最初の入力で下見が出る", !viewport.ToolPreview().empty())) return false;
+
+    viewport.SetSelection(app::SelectionSet{{second}});
+    frame.origin.z = 7;
+    viewport.SetWorkPlane(frame);
+    auto* editor = distance->findChild<QLineEdit*>();
+    if (!editor) return false;
+    editor->setText(QStringLiteral("0.65 mm"));
+    const auto wireCount = [&w] {
+        const auto& entities = w.Session().GetDocument().Snapshot().entities;
+        return std::count_if(entities.begin(), entities.end(), [](const auto& entity) {
+            return entity.kind == EntityKind::Wire;
+        });
+    };
+    confirm->click();
+    if (!Explain("変更後の条件で1本追加する", wireCount() == 4)) return false;
+    w.RunCommand("selection.activate");
+    w.RunCommand("edit.undo");
+    if (wireCount() != 3) return false;
+    w.RunCommand("edit.redo");
+    if (!w.SaveAndReopen("offset-current-inputs.kcd2")) return false;
+
+    bool matched = false;
+    for (const auto& curve : w.Session().Scene().curves) {
+        const auto a = curve.segment.StartPoint();
+        const auto b = curve.segment.EndPoint();
+        if (curve.entityId == first) {
+            if (a != lineA.StartPoint() || b != lineA.EndPoint()) return false;
+        } else if (curve.entityId == second) {
+            if (a != lineB.StartPoint() || b != lineB.EndPoint()) return false;
+        } else if (curve.entityId != narrowCircle) {
+            matched = curve.segment.Kind() == geometry::CurveKind::Line
+                && std::abs(a.x + 7) < 1e-9 && std::abs(b.x - 10) < 1e-9
+                && std::abs(a.z - 7) < 1e-9 && std::abs(b.z - 7) < 1e-9
+                && std::abs(std::abs(a.y - 11) - .65) < 1e-9 && std::abs(a.y - b.y) < 1e-9;
+        }
+    }
+    if (!Explain("確定・再読込では最新の線、平面、確定前に入力した距離を使う",
+        matched && wireCount() == 4 && w.RebuildProblems().isEmpty())) return false;
+
+    viewport.SetWorkPlane(frame);
+    V2OffsetTool::Open(w);
+    auto* batchPlane = w.findChild<QComboBox*>("offsetPlaneChoice");
+    if (!batchPlane) return false;
+    batchPlane->setCurrentIndex(1);
+    viewport.SetSelection(app::SelectionSet{{second, narrowCircle}});
+    if (!w.ParameterDock().Apply(app::ParameterId::OffsetDistanceMm, QStringLiteral("-0.65"))) return false;
+    const auto revision = w.Session().GetDocument().Revision();
+    w.RunCommand("wire.offset");
+    return Explain("直接命令でも半径が不足すれば2選択とも追加せずに戻す",
+        wireCount() == 4 && w.Session().GetDocument().Revision() == revision);
 }
 
 }

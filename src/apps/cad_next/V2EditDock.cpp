@@ -275,9 +275,31 @@ void V2EditDock::SetVector3(const Vector3Fields& fields, const Vector3& value)
     fields[2]->setValue(value.z);
 }
 
-Vector3 V2EditDock::ReadVector3(const Vector3Fields& fields)
+void V2EditDock::LoadNumber(QDoubleSpinBox* field, double value)
 {
-    return Vector3{fields[0]->value(), fields[1]->value(), fields[2]->value()};
+    field->setValue(value);
+    // Keep the exact document value beside the rounded value shown by Qt.
+    loadedNumbers_.insert_or_assign(field, LoadedNumber{value, field->value()});
+}
+
+void V2EditDock::LoadVector3(const Vector3Fields& fields, const Vector3& value)
+{
+    LoadNumber(fields[0], value.x);
+    LoadNumber(fields[1], value.y);
+    LoadNumber(fields[2], value.z);
+}
+
+double V2EditDock::ReadNumber(const QDoubleSpinBox* field) const
+{
+    const double value = field->value();
+    const auto loaded = loadedNumbers_.find(field);
+    return loaded != loadedNumbers_.end() && value == loaded->second.displayed
+        ? loaded->second.original : value;
+}
+
+Vector3 V2EditDock::ReadVector3(const Vector3Fields& fields) const
+{
+    return {ReadNumber(fields[0]), ReadNumber(fields[1]), ReadNumber(fields[2])};
 }
 
 void V2EditDock::EnsurePointRows(std::size_t count)
@@ -311,6 +333,7 @@ void V2EditDock::EnsurePointRows(std::size_t count)
 
 void V2EditDock::ShowNothing(const QString& reason)
 {
+    loadedNumbers_.clear();
     ClearFacts();
     selection_->setText(QStringLiteral("選択なし"));
     nothing_->setText(reason.isEmpty()
@@ -323,11 +346,12 @@ void V2EditDock::ShowNothing(const QString& reason)
 
 void V2EditDock::ShowPlane(const QString& name, const PlaneEditFields& fields)
 {
+    loadedNumbers_.clear();
     ClearFacts();
     selection_->setText(QStringLiteral("作業平面: %1").arg(name));
-    SetVector3(planeOrigin_, fields.origin);
-    SetVector3(planeNormal_, fields.normal);
-    SetVector3(planeU_, fields.uDirection);
+    LoadVector3(planeOrigin_, fields.origin);
+    LoadVector3(planeNormal_, fields.normal);
+    LoadVector3(planeU_, fields.uDirection);
     pages_->setCurrentIndex(kPlanePage);
     apply_->setEnabled(true);
     message_->setText(QString());
@@ -336,6 +360,7 @@ void V2EditDock::ShowPlane(const QString& name, const PlaneEditFields& fields)
 void V2EditDock::ShowWire(const QString& name, const WireEditFields& fields,
     const LineMeasure& measure, const QString& frameName)
 {
+    loadedNumbers_.clear();
     shape_ = fields.shape;
     selection_->setText(QStringLiteral("%1: %2")
             .arg(QString::fromUtf8(std::string(
@@ -354,19 +379,19 @@ void V2EditDock::ShowWire(const QString& name, const WireEditFields& fields,
     linePanel_->setVisible(isLine);
     relocateLength_->setChecked(false);
     relocateAngle_->setChecked(false);
-    length_->setValue(measure.lengthMm);
-    angle_->setValue(measure.angleDeg);
+    LoadNumber(length_, measure.lengthMm);
+    LoadNumber(angle_, measure.angleDeg);
     angleFrame_->setText(QStringLiteral("角度は %1 の X 方向が 0°、Y 方向が 90°。").arg(frameName));
 
     const bool isArc = fields.shape == WireEditShape::Circle
         || fields.shape == WireEditShape::CircularArc;
     if (isArc) {
-        SetVector3(arcCenter_, fields.center);
-        SetVector3(arcU_, fields.uAxis);
-        SetVector3(arcV_, fields.vAxis);
-        radius_->setValue(fields.radiusMm);
-        startAngle_->setValue(fields.startAngleDeg);
-        sweepAngle_->setValue(fields.sweepAngleDeg);
+        LoadVector3(arcCenter_, fields.center);
+        LoadVector3(arcU_, fields.uAxis);
+        LoadVector3(arcV_, fields.vAxis);
+        LoadNumber(radius_, fields.radiusMm);
+        LoadNumber(startAngle_, fields.startAngleDeg);
+        LoadNumber(sweepAngle_, fields.sweepAngleDeg);
         const bool showAngles = fields.shape == WireEditShape::CircularArc;
         arcForm_->setRowVisible(startAngle_, showAngles);
         arcForm_->setRowVisible(sweepAngle_, showAngles);
@@ -379,7 +404,7 @@ void V2EditDock::ShowWire(const QString& name, const WireEditFields& fields,
             pointRows_[index].label->setText(controlPoint
                     ? QStringLiteral("制御点 %1").arg(static_cast<int>(index) + 1)
                     : QStringLiteral("点 %1").arg(static_cast<int>(index) + 1));
-            SetVector3(pointRows_[index].fields, fields.points[index]);
+            LoadVector3(pointRows_[index].fields, fields.points[index]);
         }
         geometry_->setCurrentIndex(kPointsGeometry);
     }
@@ -434,9 +459,9 @@ WireEditFields V2EditDock::WireFields() const
         fields.center = ReadVector3(arcCenter_);
         fields.uAxis = ReadVector3(arcU_);
         fields.vAxis = ReadVector3(arcV_);
-        fields.radiusMm = radius_->value();
-        fields.startAngleDeg = startAngle_->value();
-        fields.sweepAngleDeg = sweepAngle_->value();
+        fields.radiusMm = ReadNumber(radius_);
+        fields.startAngleDeg = ReadNumber(startAngle_);
+        fields.sweepAngleDeg = ReadNumber(sweepAngle_);
         return fields;
     }
     for (std::size_t index = 0; index < visiblePointRows_; ++index) {
@@ -444,10 +469,10 @@ WireEditFields V2EditDock::WireFields() const
     }
     if (shape_ == WireEditShape::Line) {
         if (relocateLength_->isChecked()) {
-            fields.lengthMm = length_->value();
+            fields.lengthMm = ReadNumber(length_);
         }
         if (relocateAngle_->isChecked()) {
-            fields.angleDeg = angle_->value();
+            fields.angleDeg = ReadNumber(angle_);
         }
     }
     return fields;

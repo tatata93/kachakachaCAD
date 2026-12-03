@@ -165,6 +165,8 @@ struct GuideSurfaceRequest {
     geometry::Vector3 revolveAxisPoint{};
     geometry::Vector3 revolveAxisDirection{0.0, 0.0, 1.0};
     double revolveAngleRad = 0.0;
+    //! SourceSurface の曲率を使い、閉じた入力が指定した開口だけを作る。
+    bool selectedOpeningsOnly = false;
 };
 
 // ---- 検査の結果 ----

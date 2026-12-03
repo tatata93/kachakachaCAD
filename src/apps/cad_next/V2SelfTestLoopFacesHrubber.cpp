@@ -9,6 +9,7 @@
 #include "kachakacha/domain/Entity.h"
 #include "kachakacha/geometry/CurveSegment.h"
 #include "kachakacha/geometry/CurveSampling.h"
+#include "kachakacha/geometry/WireEdit.h"
 #include "kachakacha/io/DocumentFile.h"
 #include "kachakacha/modeling/MeshPick.h"
 #include <QApplication>
@@ -80,6 +81,125 @@ void MouseClick(QWidget& target,const QPointF& p,Qt::KeyboardModifiers modifiers
         QApplication::sendEvent(&target,&event);
     }
 }
+
+bool OwnerPickInputs(V2MainWindow& window, const std::vector<EntityId>& inputs, bool viewportPick);
+
+bool CaseLoopFacesSplineDivider(V2MainWindow& window, bool viewportPick)
+{
+    window.RunCommand("file.new");
+    const auto spline = CurveSegment::MakeCubicBSpline({{-18, -9, 0}, {-12, -9, 0}, {-5, -11, 0},
+        {5, -11, 0}, {12, -9, 0}, {18, -9, 0}}).Value();
+    const auto start = spline.StartPoint();
+    const auto end = spline.EndPoint();
+    const auto junction = spline.Evaluate(0.58);
+    const Vector3 upperStart{start.x, 10, 0}, upperEnd{end.x, 10, 0};
+    const auto line = [](Vector3 a, Vector3 b) { return CurveSegment::MakeLine(a, b).Value(); };
+    const std::vector<CurveSegment> input{spline, line(end, upperEnd), line(upperEnd, upperStart),
+        line(upperStart, start), line(junction, {junction.x, 10, 0})};
+    std::vector<EntityId> ids;
+    for (const auto& curve : input) {
+        const auto id = window.AddPlainWire({curve}, "屋根輪郭", false);
+        if (id.IsNil()) return false;
+        ids.push_back(id);
+    }
+    const auto unrelated = window.AddPlainWire({line({-4, 18, 0}, {4, 18, 0})}, "別の線", false);
+    if (unrelated.IsNil() || !window.SaveAndReopen("spline-divider-input.kcd2")) return false;
+
+    window.resize(1600, 1000);
+    window.Viewport().SetViewDirection(ViewDirection::Top);
+    window.RunCommand("selection.activate");
+    QApplication::processEvents();
+    if (!Explain("only the five requested wires are selected", OwnerPickInputs(window, ids, viewportPick))) return false;
+    window.RunCommand("surface.from_lines");
+    QApplication::processEvents();
+    const auto& plan = window.LoopFacesTool().Plan();
+    if (!Explain("two face candidates and a surface preview at the spline junction",
+            plan && plan->faces.size() == 2 && window.Viewport().ToolPreviewFaceCount() > 0)) return false;
+    if (!window.LoopFacesTool().HandleKey(Qt::Key_Return)) return false;
+    const auto hasBothFaces = [&] { return CountOfKind(window, EntityKind::GuideSurface) == 2
+        && window.Session().GetDocument().FindEntity(unrelated); };
+    if (!Explain("both faces commit and the unselected wire remains", hasBothFaces())) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("undo restores the original spline and removes both faces",
+            CountOfKind(window, EntityKind::GuideSurface) == 0 && window.Session().GetDocument().FindEntity(ids.front()))) return false;
+    window.RunCommand("edit.redo");
+    return Explain("redo and reopen preserve both faces and the unselected wire", hasBothFaces()
+        && window.SaveAndReopen("spline-divider.kcd2") && hasBothFaces() && window.RebuildProblems().isEmpty());
+}
+
+bool CaseLoopFacesSplineOpeningAcrossDivider(V2MainWindow& window, bool dividedWire, bool viewportPick,
+    bool extraHole, bool curved = false)
+{
+    window.RunCommand("file.new");
+    const auto line = [](Vector3 a, Vector3 b) { return CurveSegment::MakeLine(a, b).Value(); };
+    const double bend = curved ? 0.005 : 0.0;
+    const auto point = [bend](double x, double y) { return Vector3{x, y, bend * x * x}; };
+    const auto across = [&](double a, double b, double y) {
+        if (!curved) return line(point(a, y), point(b, y));
+        const double step = (b - a) / 3;
+        auto firstPole = point(a + step, y);
+        auto secondPole = point(b - step, y);
+        firstPole.z = point(a, y).z + 2 * bend * a * step;
+        secondPole.z = point(b, y).z - 2 * bend * b * step;
+        return CurveSegment::MakeCubicBezier({point(a, y), firstPole, secondPole, point(b, y)}).Value();
+    };
+    const auto outer = window.AddPlainWire({across(-18, 18, -12), line(point(18, -12), point(18, 12)),
+        across(18, -18, 12), line(point(-18, 12), point(-18, -12))}, "屋根外周", false);
+    const auto spline = [&](double y, double offset) {
+        auto poles = std::vector<Vector3>{point(-10, y), point(-6, y), point(-2, y + offset),
+            point(2, y + offset), point(6, y), point(10, y)};
+        // Uniform cubic basis adds the constant second moment of the four-mm spacing.
+        for (auto& pole : poles) pole.z -= 16 * bend / 3;
+        return CurveSegment::MakeCubicBSpline(std::move(poles)).Value();
+    };
+    const auto low = spline(-3, -.5);
+    const auto high = geometry::ReverseCurve(spline(3, .5)).Value();
+    const auto hole = window.AddPlainWire({low, line(low.EndPoint(), high.StartPoint()),
+        high, line(high.EndPoint(), low.StartPoint())}, "中央の開口", false);
+    const Vector3 bottom{0, -12, 0}, top{0, 12, 0};
+    const auto demand = dividedWire ? std::vector<CurveSegment>{line(bottom, low.Evaluate(.5)),
+        line(low.Evaluate(.5), high.Evaluate(.5)), line(high.Evaluate(.5), top)} : std::vector<CurveSegment>{line(bottom, top)};
+    const auto divider = window.AddPlainWire(demand, "中央の分割線", false);
+    std::vector<EntityId> selected{outer, hole, divider};
+    if (extraHole) selected.push_back(window.AddPlainWire({CurveSegment::MakeCircle(
+        {-12, 7, 0}, {0, 0, 1}, {1, 0, 0}, 1.4).Value()}, "独立した開口", false));
+    if (std::any_of(selected.begin(), selected.end(), [](auto id) { return id.IsNil(); })
+        || !window.SaveAndReopen("spline-opening-input.kcd2")) return false;
+
+    window.resize(1600, 1000);
+    window.Viewport().SetViewDirection(ViewDirection::Top);
+    window.RunCommand("selection.activate");
+    if (!Explain("only the roof, openings, and divider are selected", OwnerPickInputs(window, selected, viewportPick))) return false;
+    window.RunCommand("surface.from_lines");
+    if (viewportPick && !window.LoopFacesTool().Dock()->ClickWholeWires()) return false;
+    QApplication::processEvents();
+    const auto& plan = window.LoopFacesTool().Plan();
+    if (plan) Note(plan->summaryJa.c_str());
+    if (!Explain("both halves have a surface preview", plan && plan->faces.size() == 2
+            && window.Viewport().ToolPreviewFaceCount() > 0)) return false;
+    if (!window.LoopFacesTool().HandleKey(Qt::Key_Return)) return false;
+    const auto aperturesAndMaterial = [&] {
+        std::vector<modeling::ShapeMesh> meshes;
+        for (const auto& view : window.Viewport().ShapeViews()) meshes.push_back(view.mesh);
+        const auto hit = [&](double x, double y) { return modeling::PickMesh(meshes, {x, y, 20}, {0, 0, -1}).has_value(); };
+        return meshes.size() == 2 && !hit(-4, 0) && !hit(4, 0) && hit(-4, 7) && hit(4, 7)
+            && hit(-12, 7) != extraHole;
+    };
+    if (!Explain("both opening halves are clear and both roof halves contain material", aperturesAndMaterial())) return false;
+    const auto imageDirectory = qEnvironmentVariable("KACHACAD_TOOL_AUDIT_DIR");
+    if (curved && !imageDirectory.isEmpty()) {
+        window.Viewport().SetViewDirection(ViewDirection::Isometric);
+        window.Viewport().FitToDocument();
+        QApplication::processEvents();
+        if (!window.grab().save(imageDirectory + "/curved-roof-opening.png")) return false;
+    }
+    window.RunCommand("edit.undo");
+    if (!Explain("one undo removes both guides", CountOfKind(window, EntityKind::GuideSurface) == 0)) return false;
+    window.RunCommand("edit.redo");
+    return Explain("redo and reopen retain the open areas and both roof halves", aperturesAndMaterial()
+        && window.SaveAndReopen("spline-opening-both.kcd2") && aperturesAndMaterial() && window.RebuildProblems().isEmpty());
+}
+
 bool CaseLoopFacesPanoramaHrubber(V2MainWindow& window,bool compound=false,bool viewportPick=false)
 {
     const QString path=qEnvironmentVariable("KACHACAD_SURFACE_TEST_FILE");
@@ -312,6 +432,104 @@ bool CaseLoopFacesOpenInner(V2MainWindow& window)
         &&CountOfKind(window,EntityKind::Wire)==3);
 }
 
+bool CaseLoopFacesSeparateOpenInner(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    const std::vector<Vector3> corners{{0,0,0}, {20,0,0}, {20,20,0}, {0,20,0}};
+    app::SelectionSet selected;
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const auto edge = CurveSegment::MakeLine(corners[i], corners[(i + 1) % corners.size()]);
+        if (!edge.HasValue()) return false;
+        const auto wire = window.Session().AddWire({edge.Value()}, false, "外周辺");
+        if (!wire.committed) return false;
+        selected.entityIds.push_back(wire.createdEntityIds.front());
+    }
+    const auto opening = CurveSegment::MakeCubicBezier({{3,3,0}, {8,3,0}, {8,7,0}, {3,7,0}});
+    if (!opening.HasValue()) return false;
+    const auto wire = window.Session().AddWire({opening.Value()}, false, "閉じていない窓の曲線");
+    if (!wire.committed) return false;
+    selected.entityIds.push_back(wire.createdEntityIds.front());
+    window.Viewport().SetSelection(selected);
+    window.RunCommand("surface.from_lines");
+    const auto revision = window.Session().GetDocument().Revision();
+    const auto& plan = window.LoopFacesTool().Plan();
+    if (!Explain("外周が一面でも選択した内部区間を残して確定を止める",
+            plan && plan->faces.empty() && !window.LoopFacesTool().Dock()->ConfirmEnabled())) return false;
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    if (!Explain("Enterを押しても面や履歴は増えない",
+            window.Session().GetDocument().Revision() == revision
+            && CountOfKind(window, EntityKind::GuideSurface) == 0)) return false;
+    selected.entityIds.pop_back();
+    window.Viewport().SetSelection(selected);
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    return Explain("内側の区間を選択解除すれば元の外周だけで面を作れる",
+        CountOfKind(window, EntityKind::GuideSurface) == 1 && CountOfKind(window, EntityKind::Wire) == 5);
+}
+
+bool CaseLoopFacesAlignsNearPlanarEnds(V2MainWindow& window)
+{
+    const auto prepare = [&](double innerHeight, bool includeInnerChord, bool outerArcOffPlane = false) {
+        window.RunCommand("file.new");
+        const auto profile = [&](double radius, double y, double z, bool includeChord, bool arcChord) {
+            constexpr double gap = 0.000017;
+            const double bottom = y - radius * 0.3;
+            std::vector<CurveSegment> curves{CurveSegment::MakeCircularArc({0,y,z}, {0,0,1},
+                {1,0,0}, radius, 0, std::acos(-1.0)).Value()};
+            curves.push_back(CurveSegment::MakeLine({-radius,y,z+gap}, {-radius,bottom,z+gap}).Value());
+            if (arcChord) {
+                const double arcRadius = radius * 1.4;
+                const double centerOffset = std::sqrt(arcRadius * arcRadius - radius * radius);
+                const double sweep = 2 * std::atan2(radius, centerOffset);
+                curves.push_back(CurveSegment::MakeCircularArc({0,bottom+centerOffset,z+gap}, {0,0,1},
+                    {1,0,0}, arcRadius, -std::acos(-1.0)/2 - sweep/2, sweep).Value());
+            } else if (includeChord)
+                curves.push_back(CurveSegment::MakeLine({-radius,bottom,z+gap}, {radius,bottom,z+gap}).Value());
+            curves.push_back(CurveSegment::MakeLine({radius,bottom,z+gap}, {radius,y,z+gap}).Value());
+            return window.Session().AddWire(std::move(curves), false, "面の試験輪郭");
+        };
+        const auto outer = profile(10, 0, 0, true, outerArcOffPlane);
+        const auto inner = profile(2, 3, innerHeight, includeInnerChord, false);
+        if (!outer.committed || !inner.committed || !window.SaveAndReopen("nearly-planar-hole.kcd2")) return false;
+        app::SelectionSet selection;
+        selection.entityIds = {outer.createdEntityIds.front(), inner.createdEntityIds.front()};
+        window.Viewport().SetSelection(std::move(selection));
+        window.RunCommand("surface.from_lines");
+        QApplication::processEvents();
+        return true;
+    };
+    const auto corrected = [&] {
+        const auto& plan = window.LoopFacesTool().Plan();
+        return plan && plan->faces.size() == 1 && plan->summaryJa.find("穴 1個") != std::string::npos
+            && plan->summaryJa.find("共通平面へ補正") != std::string::npos;
+    };
+    if (!prepare(0, true, true)) return false;
+    if (!corrected()) {
+        const auto& plan = window.LoopFacesTool().Plan();
+        if (plan) Note(plan->summaryJa.c_str());
+        return Explain("closed planar projection previews one hole with its movement bound", false);
+    }
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    if (!Explain("the face and its untouched source wires survive reopening",
+            CountOfKind(window, EntityKind::GuideSurface) == 1
+            && window.SaveAndReopen("nearly-planar-hole-result.kcd2")
+            && CountOfKind(window, EntityKind::GuideSurface) == 1
+            && CountOfKind(window, EntityKind::Wire) == 2 && window.RebuildProblems().isEmpty())) return false;
+    if (!prepare(0, false) || !Explain("a genuinely missing inner chord cannot be aligned into a hole", !corrected()))
+        return false;
+    const auto beforeOpen = window.Session().GetDocument().Snapshot();
+    if (!Explain("a projected outer cycle cannot be confirmed over the open inner chord",
+            window.LoopFacesTool().Plan() && window.LoopFacesTool().Plan()->faces.empty()
+            && window.LoopFacesTool().Plan()->summaryJa.find("内側") != std::string::npos
+            && !window.LoopFacesTool().Dock()->ConfirmEnabled())) return false;
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    if (!Explain("refusal leaves both wires and history in place",
+            window.Session().GetDocument().Revision() == beforeOpen.revision
+            && CountOfKind(window, EntityKind::GuideSurface) == 0
+            && CountOfKind(window, EntityKind::Wire) == 2)) return false;
+    if (!prepare(0.001, true)) return false;
+    return Explain("nested outlines from separate planes cannot be flattened together", !corrected());
+}
+
 bool CaseLoopFacesWholeWires(V2MainWindow& w)
 {
     const std::string original=R"({"curve":[1,2],"uuid":"a"})";
@@ -510,7 +728,21 @@ bool CaseOwnerCurvedOpening(V2MainWindow& w)
 std::vector<SelfTestCase> LoopFacesHrubberCases()
 {
     std::vector<SelfTestCase> cases{{"HP-LF-OPEN-INNER 閉じていない窓を別の閉輪で埋めない",CaseLoopFacesOpenInner}};
+    cases.push_back({"HP-LF-OPEN-INNER-SEPARATE 1枚の外周と閉じていない曲線",CaseLoopFacesSeparateOpenInner});
+    cases.push_back({"HP-LF-NEAR-PLANAR-HOLE aligns closed projected ends and preserves true gaps",CaseLoopFacesAlignsNearPlanarEnds});
     cases.push_back({"HP-LF-WHOLE-WIRES 部分区間から明示的に選択ワイヤー全体へ切り替える",CaseLoopFacesWholeWires});
+    cases.push_back({"HP-LF-SPLINE-DIVIDER explorer preview confirm undo reopen",
+        [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,false);}});
+    cases.push_back({"HP-LF-SPLINE-DIVIDER viewport preview confirm undo reopen",
+        [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,true);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves with one divider",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,false,false,false);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves with a segmented divider",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,true,true,false);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves with an independent opening",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,true,false,true);}});
+    cases.push_back({"HP-LF-SPLINE-OPENING both halves of a curved roof",
+        [](V2MainWindow& w){return CaseLoopFacesSplineOpeningAcrossDivider(w,true,false,false,true);}});
     if(qEnvironmentVariableIsSet("KACHACAD_OPENING_OWNER_FILE"))
         cases.push_back({"HP-LF-OWNER-OPENING actual curved cap and projected opening",CaseOwnerCurvedOpening});
     if(qEnvironmentVariableIsSet("KACHACAD_SURFACE_TEST_FILE")){

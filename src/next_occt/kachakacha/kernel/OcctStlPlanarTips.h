@@ -1,0 +1,15 @@
+#pragma once
+
+#ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/modeling/GuideSurfaceResult.h"
+#include "kachakacha/modeling/ShapeMesh.h"
+#include <TopoDS_Shape.hxx>
+
+namespace kachakacha::v2::kernel::detail {
+// Retry a failed solid STL mesh on a copy with synchronized boundary samples
+// at tangent tips. The caller still validates the float-coordinate triangles.
+TopoDS_Shape TessellateStlPlanarTips(const TopoDS_Shape& source, double deflection);
+[[nodiscard]] modeling::ShapeMesh BuildStlPlanarTipMesh(
+    modeling::KernelShapeHandle handle, double deflectionMm);
+}
+#endif

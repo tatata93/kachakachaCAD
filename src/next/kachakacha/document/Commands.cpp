@@ -50,10 +50,11 @@ constexpr const char* kOriginPlane = "DOC-C009";
 // ---- AddFeature ----
 
 AddFeatureCommand::AddFeatureCommand(Feature feature, std::vector<Entity> outputs,
-    std::string label)
+    std::string label, OutputGroup group)
     : feature_(std::move(feature))
     , outputs_(std::move(outputs))
     , label_(std::move(label))
+    , group_(group)
 {
 }
 
@@ -89,7 +90,7 @@ std::vector<Diagnostic> AddFeatureCommand::Apply(DocumentSnapshot& candidate) co
             // だけで部品の居場所が変わってしまう。
             if (feature_.derivedGroupId.has_value()) {
                 entity.groupId = feature_.derivedGroupId;
-            } else if (candidate.settings.activeGroupId.has_value()) {
+            } else if (group_ == OutputGroup::ActiveByDefault) {
                 entity.groupId = candidate.settings.activeGroupId;
             }
         }

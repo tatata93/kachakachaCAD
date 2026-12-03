@@ -5,6 +5,7 @@
 #include "V2MainWindow.h"
 #include "kachakacha/app/GroupTree.h"
 #include "kachakacha/kernel/OcctSurfaceRegion.h"
+#include <QString>
 #include <algorithm>
 #include <vector>
 

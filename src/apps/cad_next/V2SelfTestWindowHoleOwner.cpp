@@ -36,6 +36,7 @@
 #include "kachakacha/modeling/MeshPick.h"
 #include "kachakacha/geometry/WireEdit.h"
 #include "kachakacha/app/FabricationEvaluate.h"
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
@@ -67,6 +68,7 @@ public:
     static bool Existing(V2MainWindow& w,bool curved,bool left=false);
     static bool PreviewMeshReuse(V2MainWindow& w);
     static bool RawSelection(V2MainWindow& w,bool extra=false);
+    static bool SelectEr1OpeningInputs(V2MainWindow& w,const app::SelectionSet& exact,int route);
     static bool Er1SelectedOpenings(V2MainWindow& w,int mask,int route,bool retain=false,bool incomplete=false);
     static bool MultipleHoles(V2MainWindow& w,bool notch,bool island=false);
 };
@@ -381,15 +383,14 @@ bool V2WindowHoleExercise::SelectedOpenings(V2MainWindow& w,base::EntityId suppo
     const auto after=kernel::CaptureOutputShape(w.guideShapes_.at(support.ToString()));
     return Explain("the original native trim is unchanged",after.HasValue()&&after.Value()==original.Value());
 }
-bool V2WindowHoleExercise::Er1SelectedOpenings(V2MainWindow& w,int mask,int route,bool retain,bool incomplete)
+namespace {
+std::string Er1OpeningUuid(const char* suffix)
 {
-    using selftest::Explain;
-    const auto path=qEnvironmentVariable("KACHACAD_ER1_OPENINGS_INPUT");
-    const auto output=qEnvironmentVariable("KACHACAD_ER1_OPENINGS_OUTPUT");
-    if(path.isEmpty()||output.isEmpty()||!w.OpenDocumentFile(path))return false;
-    const auto priorProblems=w.RebuildProblems();
-    auto& document=w.Session().GetDocument();
-    const auto id=[](const char* value){return std::string("00000000-0000-4000-8000-000000")+value;};
+    return std::string("00000000-0000-4000-8000-000000")+suffix;
+}
+
+std::optional<app::SelectionSet> Er1OpeningInputRefs(int mask,bool incomplete)
+{
     using Row=std::pair<const char*,std::vector<const char*>>;
     std::vector<Row> inputs{{"006d0a",{"006d09"}},{"006d0d",{"006d0c"}},{"0004c0",{"0004bf"}},
         {"0015dc",{"0015db"}},{"006d07",{"006d02","006cfe","006cff","006d00","006d03","006d04","006d05"}},
@@ -405,28 +406,21 @@ bool V2WindowHoleExercise::Er1SelectedOpenings(V2MainWindow& w,int mask,int rout
     }
     app::SelectionSet exact;
     for(const auto& [wire,segments]:inputs) {
-        const auto entity=base::EntityId::Parse(id(wire));if(!entity)return false;
+        const auto entity=base::EntityId::Parse(Er1OpeningUuid(wire));if(!entity)return {};
         exact.entityIds.push_back(*entity);
         for(const auto* part : segments) {
-            const auto segment=base::SegmentId::Parse(id(part));if(!segment)return false;
+            const auto segment=base::SegmentId::Parse(Er1OpeningUuid(part));if(!segment)return {};
             app::SelectionRef ref;ref.entityId=*entity;ref.kind=app::SelectionElementKind::Edge;
             ref.segmentId=*segment;exact.ordered.push_back(ref);
         }
     }
-    std::vector<base::EntityId> hidden;
-    for(const auto& entity:document.Snapshot().entities)
-        if(entity.kind==domain::EntityKind::Wire||entity.kind==domain::EntityKind::GuideSurface)
-            if(std::find(exact.entityIds.begin(),exact.entityIds.end(),entity.id)==exact.entityIds.end())hidden.push_back(entity.id);
-    if(!document.Run(document::SetVisibilityCommand(hidden,domain::Visibility::Hidden)).committed
-        ||!document.Run(document::SetVisibilityCommand(exact.entityIds,domain::Visibility::Visible)).committed)return false;
-    w.AdoptCurrentDocument();w.RefreshShapeViews();w.RefreshEntityList();
-    w.resize(1600,1000);w.Viewport().SetViewDirection(ViewDirection::Front);
-    w.Viewport().SetSelection(exact);w.RunCommand("view.fit_selection");
-    const auto source=base::EntityId::Parse(id("0022cf"));if(!source)return false;
-    const auto captureNative=[&](base::EntityId entity){return kernel::CaptureOutputShape(w.guideShapes_.at(entity.ToString()));};
-    const auto sourceBytes=captureNative(*source);if(!sourceBytes.HasValue())return false;
-    const int originalCount=selftest::CountOfKind(w,domain::EntityKind::GuideSurface);
-    const auto revision=document.Revision();
+    return exact;
+}
+}
+
+bool V2WindowHoleExercise::SelectEr1OpeningInputs(V2MainWindow& w,const app::SelectionSet& exact,int route)
+{
+    using selftest::Explain;
     if(route==0) {
         w.RunCommand("surface.from_lines");
     } else {
@@ -491,6 +485,35 @@ bool V2WindowHoleExercise::Er1SelectedOpenings(V2MainWindow& w,int mask,int rout
             if(!chosen)return Explain(target.segmentId->ToString().c_str(),false);
         }
     }
+    return true;
+}
+
+bool V2WindowHoleExercise::Er1SelectedOpenings(V2MainWindow& w,int mask,int route,bool retain,bool incomplete)
+{
+    using selftest::Explain;
+    const auto path=qEnvironmentVariable("KACHACAD_ER1_OPENINGS_INPUT");
+    const auto output=qEnvironmentVariable("KACHACAD_ER1_OPENINGS_OUTPUT");
+    if(path.isEmpty()||output.isEmpty()||!w.OpenDocumentFile(path))return false;
+    const auto priorProblems=w.RebuildProblems();
+    auto& document=w.Session().GetDocument();
+    const auto selection=Er1OpeningInputRefs(mask,incomplete);
+    if(!selection)return false;
+    const auto& exact=*selection;
+    std::vector<base::EntityId> hidden;
+    for(const auto& entity:document.Snapshot().entities)
+        if(entity.kind==domain::EntityKind::Wire||entity.kind==domain::EntityKind::GuideSurface)
+            if(std::find(exact.entityIds.begin(),exact.entityIds.end(),entity.id)==exact.entityIds.end())hidden.push_back(entity.id);
+    if(!document.Run(document::SetVisibilityCommand(hidden,domain::Visibility::Hidden)).committed
+        ||!document.Run(document::SetVisibilityCommand(exact.entityIds,domain::Visibility::Visible)).committed)return false;
+    w.AdoptCurrentDocument();w.RefreshShapeViews();w.RefreshEntityList();
+    w.resize(1600,1000);w.Viewport().SetViewDirection(ViewDirection::Front);
+    w.Viewport().SetSelection(exact);w.RunCommand("view.fit_selection");
+    const auto source=base::EntityId::Parse(Er1OpeningUuid("0022cf"));if(!source)return false;
+    const auto captureNative=[&](base::EntityId entity){return kernel::CaptureOutputShape(w.guideShapes_.at(entity.ToString()));};
+    const auto sourceBytes=captureNative(*source);if(!sourceBytes.HasValue())return false;
+    const int originalCount=selftest::CountOfKind(w,domain::EntityKind::GuideSurface);
+    const auto revision=document.Revision();
+    if(!SelectEr1OpeningInputs(w,exact,route))return false;
     QApplication::processEvents();
     if(document.Revision()!=revision)return false;
     auto* dock=w.LoopFacesTool().Dock();

@@ -809,6 +809,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctBilinearSupport.cpp
     src/next_occt/kachakacha/kernel/OcctThickenToFace.cpp
     src/next_occt/kachakacha/kernel/OcctCorrectedThicken.cpp
+    src/next_occt/kachakacha/kernel/OcctDirectionalThicken.cpp
     src/next_occt/kachakacha/kernel/OcctFoldedBandThicken.cpp
     src/next_occt/kachakacha/kernel/OcctFoldedBandOffset.cpp
     src/next_occt/kachakacha/kernel/OcctPlanarSheetThicken.cpp

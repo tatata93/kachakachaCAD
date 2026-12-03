@@ -2,6 +2,7 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctThicken.h"
 #include "kachakacha/kernel/OcctCorrectedThicken.h"
+#include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
@@ -54,6 +55,7 @@
 #include <gp_Dir2d.hxx>
 #include <gp_Pnt2d.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <GCE2d_MakeSegment.hxx>
 #include <NCollection_Array2.hxx>
 #include <STEPControl_Reader.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -587,6 +589,62 @@ KACHA_V2_TEST(thicken_quality, correction_option_keeps_exact_radius_when_possibl
     const auto holeSource=kernel::StoreShape(maker.Face());
     Require(!kernel::detail::CorrectedThicken(holeSource,.3,fabrication::ThicknessPlacement::Inside,{}).HasValue(),"unsupported correction never fills an inner boundary");
     kernel::ReleaseShape(holeSource);
+}
+KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_opening)
+{
+    for (const double rise : {.025, .30}) {
+        // The shallow parabola still focuses its .30 mm normal offset.
+        // A translated cap keeps the aperture clear and leaves the exterior
+        // intact. The steep parabola exceeds the permitted direction cone.
+        NCollection_Array2<gp_Pnt> poles(1, 3, 1, 2);
+        for (int u = 1; u <= 3; ++u) for (int v = 1; v <= 2; ++v)
+            poles(u, v) = gp_Pnt(.11 * (u - 1), 4. * (v - 1), u == 2 ? -rise : rise);
+        const occ::handle<Geom_BezierSurface> bezier = new Geom_BezierSurface(poles);
+        const auto support = GeomConvert::SurfaceToBSplineSurface(bezier);
+        BRepBuilderAPI_MakeFace face(support, 0, 1, 0, 1, 1e-7);
+        const gp_Pnt2d corners[]{ {.4,.35}, {.4,.65}, {.6,.65}, {.6,.35} };
+        BRepBuilderAPI_MakeWire aperture;
+        for (int i = 0; i < 4; ++i)
+            aperture.Add(BRepBuilderAPI_MakeEdge(GCE2d_MakeSegment(corners[i],corners[(i + 1) % 4]).Value(),
+                support).Edge());
+        Require(aperture.IsDone() && BRepLib::BuildCurves3d(aperture.Wire()), "native trimmed aperture");
+        face.Add(aperture.Wire());
+        Require(BRepCheck_Analyzer(face.Face()).IsValid(), "source has a valid opening");
+        const auto source = kernel::StoreShape(face.Face());
+        const auto before = kernel::CaptureOutputShape(source);
+        constexpr auto side = fabrication::ThicknessPlacement::Outside;
+        const auto strict = kernel::ThickenSurface(source, .30, side, {});
+        Require(!strict.HasValue(), "constant normal offset crosses a focal distance");
+        const auto corrected = kernel::ThickenSurface(source, .30, side, {}, true);
+        Require(kernel::CaptureOutputShape(source).Value() == before.Value(), "exterior and hole stay exact");
+        if (rise > .025) {
+            Require(!corrected.HasValue(), "grazing normals cannot bypass the deviation limit");
+        } else {
+            Diagnose(corrected);
+            Require(corrected.HasValue() && corrected.Value().corrected, "explicit correction generates the sheet");
+            TopoDS_Shape solid;
+            Require(kernel::LookupShape(corrected.Value().handle, solid), "native closed sheet");
+            IntCurvesFace_ShapeIntersector ray;
+            ray.Load(solid, 1e-8);
+            ray.Perform(gp_Lin(gp_Pnt(.11, 2, 0), gp_Dir(0, 0, 1)), -.01, .31);
+            Require(ray.NbPnt() == 0, "the prescribed opening goes through both skins");
+            ray.Perform(gp_Lin(gp_Pnt(.11, .8, 0), gp_Dir(0, 0, 1)), -.01, .31);
+            Require(ray.NbPnt() == 2, "material away from the opening has two skins");
+            test::RequireNear(ray.WParameter(1), 0, 1e-7, "the original outer skin stays at its original position");
+            test::RequireNear(ray.WParameter(2), .30, 1e-7, "the new skin lies on the requested material side");
+            kernel::ReleaseShape(corrected.Value().handle);
+            const auto distant = kernel::StoreShape(BRepBuilderAPI_MakeFace(
+                gp_Pln(gp_Pnt(0,0,1), gp_Dir(0,0,1)), -1, 1, -1, 5).Face());
+            const auto withStop = kernel::ThickenUntilContact(source, .30, side, {{distant, {}}}, {}, true);
+            Require(withStop.HasValue(), "contact mode preserves the valid corrected sheet");
+            Require(std::any_of(withStop.Diagnostics().begin(), withStop.Diagnostics().end(), [](const auto& info) {
+                return info.summaryJa.find("近似補正") != std::string::npos;
+            }), "the contact preview identifies the opposite-skin correction");
+            kernel::ReleaseShape(withStop.Value().handle);
+            kernel::ReleaseShape(distant);
+        }
+        kernel::ReleaseShape(source);
+    }
 }
 KACHA_V2_TEST(thicken_quality, intersection_partition_preserves_dense_native_surface_domains_and_source)
 {

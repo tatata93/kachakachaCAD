@@ -526,6 +526,7 @@ struct StoppedShape {
     bool changed = false;
     bool relievedJunction = false;
     double edgeProjectionBoundMm = 0;
+    bool correctedOpposite = false;
 };
 
 constexpr double kContactJunctionReliefMm = 0.001;
@@ -978,7 +979,7 @@ base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
 
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
-    double fallbackThickness = 0)
+    double fallbackThickness = 0, bool correctedOpposite = false)
 {
     using Result = base::Result<StoppedShape>;
     StoppedShape result{nominal};
@@ -1080,6 +1081,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             result = {*clipped, true};
         }
     }
+    result.correctedOpposite = correctedOpposite;
     return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance);
 }
 
@@ -1197,7 +1199,8 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const auto sweep = ThicknessTravel(source, thickness, placement, tolerance.modelLinearMm);
     const double fallbackThickness = nominal.Value().corrected ? 0 :
         (placement == fabrication::ThicknessPlacement::Inside ? -thickness : thickness);
-    auto stopped = TrimAtContacts(shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness);
+    auto stopped = TrimAtContacts(shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness,
+        nominal.Value().corrected);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (source.ShapeType() == TopAbs_FACE && travel && stopped.HasValue() && stopped.Value().changed) {
         const double linear = tolerance.modelLinearMm;
@@ -1229,7 +1232,7 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         const ShapeGuard guard{StoreShape(candidate)};
         const auto check = CheckSolidForExport(guard.handle, linear);
         if (check.HasValue() && check.Value().Ok())
-            return Result::Success({candidate, true, true});
+            return Result::Success({candidate, true, true, 0, nominal.Value().corrected});
     }
     return stopped;
 }
@@ -1299,6 +1302,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
         bool shortened = first.Value().changed;
         bool relieved = first.Value().relievedJunction;
         double edgeProjectionBoundMm = first.Value().edgeProjectionBoundMm;
+        bool correctedOpposite = first.Value().correctedOpposite;
         if (centered) {
             const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
                 fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite);
@@ -1310,6 +1314,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
             shortened = shortened || second.Value().changed;
             relieved = relieved || second.Value().relievedJunction;
             edgeProjectionBoundMm = std::max(edgeProjectionBoundMm, second.Value().edgeProjectionBoundMm);
+            correctedOpposite = correctedOpposite || second.Value().correctedOpposite;
         }
         const auto handle = StoreShape(shape);
         const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, centered || shortened);
@@ -1326,6 +1331,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
             for (const auto& wire : wires.Value()) result.edges.insert(result.edges.end(), wire.begin(), wire.end());
         std::string message = shortened ? "最初に接触した位置で厚みを切り詰めました。"
             : "指定した厚みの範囲に、接触停止で切り詰める箇所はありません。";
+        if (correctedOpposite) message += "\n反対面に近似補正を適用したうえで接触を計算しました。";
         if (relieved) message += "\n線で接していた箇所に、半径0.001 mmの逃げを設けました。";
         if (edgeProjectionBoundMm > 0) {
             std::ostringstream boundText;

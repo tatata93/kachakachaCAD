@@ -268,7 +268,7 @@ bool Measure(const Surface& base,NormalField& field,const Surface& first,const S
             if(offset==0)continue;
             for(const auto& n:directions) {
                 const double error=p.Translated(n*offset).Distance(skin->Value(u,v));
-                if(!std::isfinite(error)||error>thickness*.75)return false;
+                if(!std::isfinite(error)||error>thickness*kCorrectedOffsetErrorFraction)return false;
                 result.maxOffsetDeviationMm=std::max(result.maxOffsetDeviationMm,error);sum+=error*error;++count;
             }
             // Zero derivatives at a spline corner can be a valid endpoint

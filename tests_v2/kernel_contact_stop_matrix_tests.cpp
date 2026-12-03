@@ -547,6 +547,15 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedThicknessAtJoinedSolidEntrances)
     kernel::ReleaseShape(mixed.Value());
     targets.front().face.reset();
 
+    // The first entrance of the boxes cannot replace a separate, nearer sheet.
+    const auto nearerSheet = TestFace(ShapeKind::Plane, -1, 11, .18);
+    auto withSheet = targets;
+    withSheet.push_back({kernel::StoreShape(nearerSheet), {}});
+    const auto againstSheet = Run(Operation::Thickness, source, withSheet);
+    Require(againstSheet.HasValue(), FailureOf(againstSheet));
+    VerifyRays(face, {nearerSheet}, againstSheet.Value(), Operation::Thickness, false);
+    kernel::ReleaseShape(againstSheet.Value());
+
     // Removing the thin stock alone would leave a second interval on some
     // normals. A successful result must still end at the first entrance.
     const auto thinOnly = Run(Operation::Thickness, source, {targets.front()});

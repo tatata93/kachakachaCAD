@@ -528,6 +528,7 @@ struct StoppedShape {
     bool changed = false;
     bool relievedJunction = false;
     double edgeProjectionBoundMm = 0;
+    std::optional<double> verifiedVolumeMm3;
 };
 
 constexpr double kContactJunctionReliefMm = 0.001;
@@ -979,6 +980,78 @@ base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
     return Result::Success(std::move(result));
 }
 
+bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& sheet, const Bnd_Box& range,
+    const TopLoc_Location& frame, const Bnd_Box& localRange, double tolerance)
+{
+    for (TopExp_Explorer faces(sheet, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        Bnd_Box bounds;
+        BRepBndLib::Add(face, bounds, false);
+        if (range.IsOut(bounds) || localRange.IsOut(ContactBoundsInFrame(face, frame))) continue;
+        TopoDS_Shape patch;
+        if (InsidePatch(stock, face, tolerance, patch, true) != Contact::None) return true;
+    }
+    return false;
+}
+
+bool AllFacesBelongToSolids(const TopoDS_Shape& obstacle)
+{
+    if (obstacle.ShapeType() == TopAbs_SOLID) return true;
+    ContactShapeSet allFaces, solidFaces;
+    TopExp::MapShapes(obstacle, TopAbs_FACE, allFaces);
+    for (TopExp_Explorer solids(obstacle, TopAbs_SOLID); solids.More(); solids.Next()) {
+        TopExp::MapShapes(solids.Current(), TopAbs_FACE, solidFaces);
+    }
+    return !solidFaces.IsEmpty() && allFaces.Extent() == solidFaces.Extent();
+}
+
+std::optional<StoppedShape> TryWholeSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const std::vector<ContactStopTarget>& targets, const Bnd_Box& range,
+    const TopLoc_Location& frame, const Bnd_Box& localRange, double signedThickness, double tolerance)
+try {
+    if (std::any_of(targets.begin(), targets.end(), [](const auto& target) { return target.face.has_value(); }))
+        return {};
+    std::vector<TopoDS_Shape> solids, sheets;
+    for (const auto& target : targets) {
+        TopoDS_Shape obstacle;
+        if (!LookupShape(target.shape, obstacle)) return {};
+        Bnd_Box bounds;
+        BRepBndLib::Add(obstacle, bounds, false);
+        if (range.IsOut(bounds)) continue;
+        if (!TopExp_Explorer(obstacle, TopAbs_SOLID).More()) {
+            sheets.push_back(obstacle);
+            continue;
+        }
+        if (!AllFacesBelongToSolids(obstacle)) return {};
+        solids.push_back(obstacle);
+    }
+    // For large groups, avoid paying for an additional Boolean pass before the
+    // existing per-face contact checks. The regular path has no such limit.
+    if (solids.size() < 2 || solids.size() > 5) return {};
+    for (const auto& sheet : sheets) {
+        if (SheetTouchesNormalStock(stock, sheet, range, frame, localRange, tolerance)) return {};
+    }
+
+    SolidContactSet contacts;
+    for (const auto& obstacle : solids) {
+        // Tangent solids can imprint a new edge without removing any material.
+        if (OverlapsSolid(stock, obstacle, tolerance)) contacts.obstacles.Add(obstacle);
+    }
+    if (contacts.obstacles.Extent() < 2) return {};
+    const auto clipped = CutAtSolidEntrances(stock, source, contacts, signedThickness, tolerance);
+    if (!clipped) return {};
+    const auto checked = FinalizeContactStop({*clipped, true}, solids, tolerance, false);
+    if (!checked.HasValue()) return {};
+    auto result = checked.Value();
+    const ShapeGuard guard{StoreShape(result.shape)};
+    const auto solid = CheckSolidForExport(guard.handle, tolerance);
+    if (!solid.HasValue() || !solid.Value().Ok()) return {};
+    result.verifiedVolumeMm3 = solid.Value().volumeMm3;
+    return result;
+} catch (const Standard_Failure&) {
+    return {};
+}
+
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
     double fallbackThickness = 0)
@@ -993,6 +1066,11 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     const bool makesShadow = !std::holds_alternative<std::monostate>(sweep);
     const auto frame = makesShadow ? std::nullopt : ThicknessContactFrame(source);
     const auto localRange = frame ? ContactBoundsInFrame(nominal, *frame) : Bnd_Box{};
+    if (frame && fallbackThickness != 0) {
+        if (auto clipped = TryWholeSolidEntrances(nominal, source, targets, range, *frame, localRange,
+                fallbackThickness, tolerance))
+            return Result::Success(std::move(*clipped));
+    }
     std::vector<TopoDS_Shape> solidTargets;
     std::vector<TopoDS_Face> separators;
     SolidContactSet solidContacts;
@@ -1331,7 +1409,9 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
             edgeProjectionBoundMm = std::max(edgeProjectionBoundMm, second.Value().edgeProjectionBoundMm);
         }
         const auto handle = StoreShape(shape);
-        const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, centered || shortened);
+        const auto volume = !centered && first.Value().verifiedVolumeMm3
+            ? base::Result<double>::Success(*first.Value().verifiedVolumeMm3)
+            : StoppedVolume(handle, tolerance.modelLinearMm, centered || shortened);
         if (!volume.HasValue()) {
             ReleaseShape(handle);
             return Result::Failure(volume.Diagnostics());

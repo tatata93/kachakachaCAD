@@ -1019,6 +1019,29 @@ bool Smoke(V2MainWindow& w)
         &&!replay.Act({{"op","remember"},{"kind",2},{"as","not-created"},{"new",true}});
 }
 
+bool PreciseDrawingCoordinates(V2MainWindow& w)
+{
+    Replay replay{w,QString(),{},{},0};
+    constexpr geometry::Vector3 center{-1.123456789,8.765432109,0};
+    constexpr double radius=1.234567891;
+    if(!replay.Act({{"op","tool"},{"command","draw.line"}})
+        ||!replay.Act({{"op","tab"},{"widget","drawingInputModes"},{"index",1}})
+        ||!replay.Act({{"op","combo"},{"widget","drawingCoordinateKind"},{"index",2}})
+        ||!replay.Act({{"op","number"},{"widget","drawingCoordinateP1_0"},{"value",center.x}})
+        ||!replay.Act({{"op","number"},{"widget","drawingCoordinateP1_1"},{"value",center.y}})
+        ||!replay.Act({{"op","number"},{"widget","drawingCoordinateRadius"},{"value",radius}})
+        ||CountOfKind(w,domain::EntityKind::Wire)!=0
+        ||!replay.Act({{"op","click"},{"widget","drawingCreateCoordinates"}}))return false;
+    const auto& curves=w.Session().Scene().curves;
+    if(!Explain("coordinate input creates one analytic wire",curves.size()==1))return false;
+    const auto& segment=curves.front().segment;
+    const auto first=segment.Evaluate(0.0);
+    const auto opposite=segment.Evaluate(0.5);
+    return Explain("the stored circle keeps the entered center and radius",
+        geometry::Distance((first+opposite)*0.5,center)<1e-9
+        &&std::abs(geometry::Distance(first,opposite)*0.5-radius)<1e-9);
+}
+
 bool NestedMenuInput(V2MainWindow& w)
 {
     w.RunCommand("file.new");
@@ -1275,6 +1298,7 @@ template<std::size_t... I> constexpr auto Runners(std::index_sequence<I...>)
 std::vector<SelfTestCase> UiReplayCases()
 {
     std::vector<SelfTestCase> cases{{"HP-REPLAY visible coordinate entry and rejected hidden operations",Smoke},
+        {"HP-REPLAY precise direct drawing coordinates and radius",PreciseDrawingCoordinates},
         {"HP-REPLAY nested menu input preserves contents and history",NestedMenuInput},
         {"HP-REPLAY real workplane and extrusion settings require confirmation",RealSettings},
         {"HP-REPLAY point normal workplane through visible numeric fields",PointNormalSettings},

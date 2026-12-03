@@ -37,6 +37,9 @@ namespace {
 //! 作り方カードを 1 行に並べる枚数。380px の棚に収まる数。
 constexpr int kMethodCardsPerRow = 3;
 
+// Preserve sub-micron input when rebuilding a measured plane or joining wires.
+constexpr int kDirectWireDecimalPlaces = 9;
+
 using kachakacha::v2::app::DirectWireIsPlanar;
 using kachakacha::v2::app::DirectWireKind;
 using kachakacha::v2::app::DirectWireKinds;
@@ -552,8 +555,8 @@ void V2DrawingDock::BuildDirectWireRows(QFormLayout* form)
     wireRadius_ = new V2NumericSpinBox(body_);
     wireRadius_->setObjectName(QStringLiteral("drawingCoordinateRadius"));
     // 0 も入れられる。断るのは core(UI-D002)で、欄が黙って 0.001 に寄せない。
+    wireRadius_->setDecimals(kDirectWireDecimalPlaces);
     wireRadius_->setRange(0.0, 100000.0);
-    wireRadius_->setDecimals(3);
     wireRadius_->setSingleStep(1.0);
     wireRadius_->setSuffix(QStringLiteral(" mm"));
     wireRadius_->setValue(10.0);
@@ -577,8 +580,8 @@ std::array<QDoubleSpinBox*, 3> V2DrawingDock::AddVectorRow(QFormLayout* form,
     std::array<QDoubleSpinBox*, 3> fields{};
     for (std::size_t index = 0; index < 3; ++index) {
         auto* field = new V2NumericSpinBox(row);
+        field->setDecimals(kDirectWireDecimalPlaces);
         field->setRange(-100000.0, 100000.0);
-        field->setDecimals(3);
         field->setAccessibleName(label+QStringLiteral(" %1").arg(index+1));
         field->setSingleStep(1.0);
         rowLayout->addWidget(field);

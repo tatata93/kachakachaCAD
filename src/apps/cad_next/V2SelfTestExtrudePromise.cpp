@@ -697,6 +697,17 @@ namespace {
     stop->setCurrentIndex(2);
     if (!Explain("自動へ切り替えると指定したフェイスの色が消える",
         !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
+    const auto revision = window.Session().GetDocument().Revision();
+    window.ExtrudeDock().TypeDistanceMm(2.0);
+    const auto* status = window.findChild<QLabel*>("extrudeResult");
+    const auto stopName = QStringLiteral("停止先「%1」").arg(partName);
+    const auto message = QStringLiteral("材料の開始側を占有する部品を状態欄に表示する / %1")
+        .arg(status ? status->text() : QStringLiteral("状態欄なし"));
+    if (!Explain(message.toUtf8().constData(), status && status->text().contains(stopName))) return false;
+    window.ConfirmExtrude();
+    if (!Explain("停止先に全体が重なる失敗では文書が変わらない",
+        window.Session().GetDocument().Revision() == revision && CountParts(window) == 1)) return false;
+    window.ExtrudeDock().TypeDistanceMm(-4.0);
     if (!Explain("下見中は部品を増やさない", CountParts(window) == 1)) return false;
     window.ConfirmExtrude();
     const auto retained = window.BooleanTargetShapeFor(cut, target);

@@ -568,6 +568,26 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedThicknessAtJoinedSolidEntrances)
     }
     kernel::ClearShapeCache();
 }
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, RefusedContactsIdentifyTheRelevantTarget)
+{
+    base::DeterministicIdGenerator ids;
+    const auto owner = ids.NextTyped<base::IdKind::Entity>();
+    const auto other = ids.NextTyped<base::IdKind::Entity>();
+    const auto far = kernel::StoreShape(TestFace(ShapeKind::Plane, -1, 11, 2));
+    const auto curved = kernel::StoreShape(TestFace(ShapeKind::Curved, 0, 10, 0));
+    const auto patch = kernel::StoreShape(TestFace(ShapeKind::Curved, 2, 8, .16));
+    const auto plane = kernel::StoreShape(TestFace(ShapeKind::Plane, 0, 10, 0));
+    const auto occupied = kernel::StoreShape(BRepPrimAPI_MakeBox(gp_Pnt(-1,-1,0), gp_Pnt(11,11,.5)).Solid());
+
+    const auto thickness = Run(Operation::Thickness, curved, {{far,{},other}, {patch,{},owner}});
+    Require(!thickness.HasValue() && thickness.FirstDiagnostic().code == "KER-E006", FailureOf(thickness));
+    Require(thickness.FirstDiagnostic().entityIds == std::vector{owner}, "only the intersecting partial face is named");
+    const auto extrusion = Run(Operation::Extrusion, plane, {{occupied,{},owner}, {far,{},other}});
+    Require(!extrusion.HasValue() && extrusion.FirstDiagnostic().code == "KER-E006", FailureOf(extrusion));
+    Require(extrusion.FirstDiagnostic().entityIds == std::vector{owner}, "only the part occupying the start is named");
+    kernel::ClearShapeCache();
+}
 #endif
 
 KACHA_V2_TEST_MAIN("kernel_contact_stop_matrix_tests")

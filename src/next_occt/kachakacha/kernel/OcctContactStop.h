@@ -5,6 +5,8 @@
 
 namespace kachakacha::v2::kernel {
 
+inline constexpr char kContactStopFailure[] = "KER-E006";
+
 struct ContactStopTarget {
     modeling::KernelShapeHandle shape;
     std::optional<std::size_t> face;

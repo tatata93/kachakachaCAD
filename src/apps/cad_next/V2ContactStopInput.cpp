@@ -154,6 +154,21 @@ void V2ContactStopInput::AcceptPick(const std::optional<app::PickCandidate>& pic
     if (isVisible() && !window_.Viewport().ReferencePickPending()) Arm();
 }
 
+base::Diagnostic V2ContactStopInput::NameDiagnosticStops(base::Diagnostic diagnostic) const
+{
+    if (diagnostic.code != kernel::kContactStopFailure) return diagnostic;
+    const auto& document = window_.Session().GetDocument();
+    std::string names;
+    for (const auto owner : diagnostic.entityIds) {
+        const auto* entity = document.FindEntity(owner);
+        if (!entity) continue;
+        if (!names.empty()) names += "、";
+        names += "「" + entity->displayName + "」";
+    }
+    if (!names.empty()) diagnostic.detailsJa += "\n停止先" + names;
+    return diagnostic;
+}
+
 base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(
     const std::vector<base::EntityId>& sources) const
 {

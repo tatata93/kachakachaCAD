@@ -121,12 +121,7 @@ auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
         source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
     if (result.HasValue()) return result;
     auto diagnostics = result.Diagnostics();
-    for (auto& diagnostic : diagnostics) {
-        for (const auto id : diagnostic.entityIds) {
-            const auto* entity = window.Session().GetDocument().FindEntity(id);
-            if (entity) diagnostic.detailsJa += "\n停止先「" + entity->displayName + "」";
-        }
-    }
+    for (auto& diagnostic : diagnostics) diagnostic = contact.NameDiagnosticStops(std::move(diagnostic));
     return base::Result<kernel::ThickenedSolid>::Failure(std::move(diagnostics));
 }
 }

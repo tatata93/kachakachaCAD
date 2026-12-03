@@ -228,6 +228,7 @@ V2ExtrudeDock::V2ExtrudeDock(QWidget* parent)
     // 3. 状態と、下の3つのボタン(UI の正本「3. 状態」と actions)。
     layout->addWidget(MakePanelSectionTitle(body_, QStringLiteral("状態")));
     result_ = new QLabel(body_);
+    result_->setObjectName(QStringLiteral("extrudeResult"));
     result_->setWordWrap(true);
     layout->addWidget(result_);
 

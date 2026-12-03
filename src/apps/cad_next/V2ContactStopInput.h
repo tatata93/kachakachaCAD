@@ -19,6 +19,8 @@ public:
     using Targets = std::vector<kachakacha::v2::kernel::ContactStopTarget>;
     [[nodiscard]] kachakacha::v2::base::Result<Targets> Resolve(
         const std::vector<kachakacha::v2::base::EntityId>& sources) const;
+    [[nodiscard]] kachakacha::v2::base::Diagnostic NameDiagnosticStops(
+        kachakacha::v2::base::Diagnostic diagnostic) const;
     void RememberPreviewTargets(const Targets& targets);
     [[nodiscard]] bool PreviewTargetsMatch(const std::vector<kachakacha::v2::base::EntityId>& sources) const;
     [[nodiscard]] kachakacha::v2::base::EntityId AddFixedPart(

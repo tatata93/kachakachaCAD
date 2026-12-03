@@ -118,8 +118,9 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
             extrudeSnapshot_->nativePreviewKey = key;
             extrudeSnapshot_->nativePreviewMeshes.clear();
         } else {
-            refuse(QString::fromStdString(built.Diagnostics().empty() ? built.FirstSummaryJa()
-                : built.FirstSummaryJa() + " " + built.Diagnostics().front().detailsJa));
+            const auto diagnostic = contact->NameDiagnosticStops(built.FirstDiagnostic());
+            refuse(QString::fromStdString(diagnostic.detailsJa.empty() ? diagnostic.summaryJa
+                : diagnostic.summaryJa + '\n' + diagnostic.detailsJa));
             return true;
         }
     }

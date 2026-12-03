@@ -288,6 +288,14 @@ app::LoopFacePlan NetworkDisplayPlan(const std::vector<modeling::GuideTable>& ta
     return plan;
 }
 
+bool NetworkHasOpenings(const std::vector<modeling::GuideTable>& tables)
+{
+    return std::any_of(tables.begin(),tables.end(),[](const auto& table){
+        return std::any_of(table.rows.begin(),table.rows.end(),
+            [](const auto& row){return row.role==modeling::ChainRole::HoleBoundary;});
+    });
+}
+
 // Work on exact original curve values. A duplicate and a dangling overlap tail
 // must not turn an otherwise closed window into a branched chain. This does not
 // join near endpoints, refit splines, edit source wires, or raise the cycle limit.
@@ -890,14 +898,13 @@ bool V2LoopFacesTool::TryNetworkPlan()
     // an actual gap. Examine only the adopted outlines, excluding overlap
     // tails, then retain the existing explicit gap-repair UI when needed.
     if(NetworkBoundaryHasGap(network,tolerance.modelLinearMm))return false;
-    const bool holes=std::any_of(network.tables.begin(),network.tables.end(),[](const auto& table){
-        return std::any_of(table.rows.begin(),table.rows.end(),[](const auto& row){return row.role==modeling::ChainRole::HoleBoundary;});
-    });
-    if (!compound&&!holes&&!notch) return false;
+    const bool ordinaryNetwork=compound||notch||NetworkHasOpenings(network.tables);
+    if(network.tables.size()==1&&!ordinaryNetwork)return false;
     // Independent groups have already checked their own tails and duplicates,
     // and reject every unexplained planner remainder. A tail outside an inner
     // loop must not be reclassified against the containing outer loop.
     if(!independent&&!NetworkOmissionsAllowed(network,tolerance)){
+        if(!ordinaryNetwork)return false;
         // This is a handled refusal. Returning false would let PlanLoopFaces
         // accept the same outer loop again and silently fill the open window.
         return blockOpenInner();
@@ -905,10 +912,12 @@ bool V2LoopFacesTool::TryNetworkPlan()
     networkTables_ = std::move(network.tables);
     if(omitted&&!closed.empty())networkUnusedJa_=QStringLiteral("重複の余り %1区間（許容 %2 mm以内。元の線と曲線形式は保持）")
         .arg(static_cast<int>(omitted)).arg(tolerance.interactiveJoinMm,0,'f',3);
-    for(auto& table:networkTables_) {
-        const bool opening=notch||std::any_of(table.rows.begin(),table.rows.end(),[](const auto& row){return row.role==modeling::ChainRole::HoleBoundary;});
-        AttachSourceSupports(table,opening);
+    if(!AttachNetworkSupports(notch)){
+        missingOpeningBoundary=true;
+        networkTables_.clear();
+        return blockOpenInner();
     }
+    if(!compound&&!notch&&!NetworkHasOpenings(networkTables_)){networkTables_.clear();return false;}
     for (const auto& selection : selections_) {
         const auto count = std::count_if(network.unusedSegments.begin(), network.unusedSegments.end(),
             [&](const auto& part) { return part.sourceWireId == selection.sourceWireId; });

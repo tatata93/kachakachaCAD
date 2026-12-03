@@ -74,7 +74,11 @@ private:
     void ApplyStyle(int face,int style,bool all);
     [[nodiscard]] bool Replan(bool confirming = true);
     [[nodiscard]] bool TryNetworkPlan();
-    void AttachSourceSupports(kachakacha::v2::modeling::GuideTable& table,bool opening);
+    void AttachSourceSupports(kachakacha::v2::modeling::GuideTable& table,bool opening,bool sharedOnly=false);
+    std::vector<kachakacha::v2::modeling::KernelShapeHandle> SourceHandles(
+        const kachakacha::v2::modeling::GuideTable& table) const;
+    bool AttachNetworkSupports(bool notch);
+    bool ResolveSupportedOpenings(std::vector<kachakacha::v2::modeling::GuideTable>& tables);
     [[nodiscard]] bool HasSource(std::size_t face) const;
     [[nodiscard]] bool PreservesSource(std::size_t face) const;
     [[nodiscard]] bool SetSourceMethod(std::size_t face, int index);

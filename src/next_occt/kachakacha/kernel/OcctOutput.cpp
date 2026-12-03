@@ -173,6 +173,12 @@ std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles) {
     return {};
 }
 #ifdef KACHACAD_V2_WITH_OCCT
+bool ValidOutputShape(const TopoDS_Shape& shape)
+{
+    const bool parallel = TopExp_Explorer(shape, TopAbs_SOLID).More();
+    return BRepCheck_Analyzer(shape, true, parallel).IsValid();
+}
+
 struct StepSolidFacts {
     int count=0;
     double volume=0;
@@ -186,7 +192,7 @@ struct StepSolidFacts {
             ++count;
             // A broken imported pcurve can make integration take minutes.
             // Reject invalid topology before attempting any mass/extrema work.
-            if(!checked&&!BRepCheck_Analyzer(e.Current()).IsValid()) { valid=false; return; }
+            if(!checked&&!ValidOutputShape(e.Current())) { valid=false; return; }
             solids.push_back(e.Current());
         }
         if(checked) { volume+=checked->volumeMm3; valid=valid&&checked->Ok(); return; }
@@ -309,7 +315,7 @@ std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shap
             split.SetSurfaceCriterion(GeomAbs_C3);split.SetBoundaryCriterion(GeomAbs_C3);
             split.SetPCurveCriterion(GeomAbs_C3);split.SetTolerance(1e-7);
             split.SetSurfaceSegmentMode(true);split.Perform();
-            if(split.Result().IsNull()||!BRepCheck_Analyzer(split.Result()).IsValid())return std::nullopt;
+            if(split.Result().IsNull()||!ValidOutputShape(split.Result()))return std::nullopt;
             shape=split.Result();
         }
         single=shape;builder.Add(selection,shape);
@@ -338,7 +344,7 @@ gp_Trsf Placement(const OutputPlacement& placement) {
 Result<std::string> CaptureOutputShape(KernelShapeHandle handle) {
 #ifdef KACHACAD_V2_WITH_OCCT
     try {
-        TopoDS_Shape shape;if(!LookupShape(handle,shape)||shape.IsNull()||!BRepCheck_Analyzer(shape).IsValid())return Failed<std::string>();
+        TopoDS_Shape shape;if(!LookupShape(handle,shape)||shape.IsNull()||!ValidOutputShape(shape))return Failed<std::string>();
         std::ostringstream out;BRepTools::Write(shape,out);return Result<std::string>::Success(out.str());
     }catch(...){return Failed<std::string>();}
 #else
@@ -349,7 +355,7 @@ Result<KernelShapeHandle> RestoreOutputShape(const std::string& brep) {
 #ifdef KACHACAD_V2_WITH_OCCT
     try {
         std::istringstream in(brep);TopoDS_Shape shape;BRep_Builder builder;BRepTools::Read(shape,in,builder);
-        if(shape.IsNull()||!BRepCheck_Analyzer(shape).IsValid())return Failed<KernelShapeHandle>();
+        if(shape.IsNull()||!ValidOutputShape(shape))return Failed<KernelShapeHandle>();
         return Result<KernelShapeHandle>::Success(StoreShape(shape));
     }catch(...){return Failed<KernelShapeHandle>();}
 #else
@@ -368,7 +374,7 @@ Result<KernelShapeHandle> PlaceOutputShape(KernelShapeHandle handle,const Output
         BRepBuilderAPI_Copy copy(shape,true,false);
         if(!copy.IsDone())return Failed<KernelShapeHandle>();
         BRepBuilderAPI_Transform moved(copy.Shape(),Placement(placement),false);
-        if(!moved.IsDone()||!BRepCheck_Analyzer(moved.Shape()).IsValid())return Failed<KernelShapeHandle>();
+        if(!moved.IsDone()||!ValidOutputShape(moved.Shape()))return Failed<KernelShapeHandle>();
         return Result<KernelShapeHandle>::Success(StoreShape(moved.Shape()));
     }catch(...){return Failed<KernelShapeHandle>();}
 #else
@@ -461,7 +467,7 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
         if (!key.empty()) if (const auto cached = CachedStep(key)) return Result<std::string>::Success(*cached);
         if(handles.empty())return Failed<std::string>();
         StepSolidFacts source;std::vector<TopoDS_Shape> shapes;
-        for(const auto handle:handles){TopoDS_Shape shape;if(!LookupShape(handle,shape)||shape.IsNull()||!BRepCheck_Analyzer(shape).IsValid())return Failed<std::string>();
+        for(const auto handle:handles){TopoDS_Shape shape;if(!LookupShape(handle,shape)||shape.IsNull()||!ValidOutputShape(shape))return Failed<std::string>();
             std::optional<SolidExportCheck> checked;
             if(TopExp_Explorer(shape,TopAbs_SOLID).More()) {
                 const auto check=CheckSolidForExport(handle,1e-6);

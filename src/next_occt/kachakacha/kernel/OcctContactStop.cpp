@@ -1233,7 +1233,13 @@ SweepDirection ThicknessTravel(const TopoDS_Shape& source, double thickness,
     const bool reverse = (face.Orientation() == TopAbs_REVERSED)
         != (placement == fabrication::ThicknessPlacement::Inside);
     const double signedLength = reverse ? -thickness : thickness;
-    if (surface.GetType() == GeomAbs_Plane) return gp_Vec(surface.Plane().Axis().Direction()) * signedLength;
+    if (surface.GetType() == GeomAbs_Plane) {
+        const auto plane = surface.Plane();
+        // A reflected plane can have an indirect basis. Its axis can point
+        // opposite the parameter normal that the thickness operation uses.
+        const auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+        return normal * signedLength;
+    }
     return RadialThicknessTravel(face, surface, signedLength, tolerance);
 }
 

@@ -13,6 +13,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
@@ -27,10 +28,12 @@
 #include <TopoDS.hxx>
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Sphere.hxx>
+#include <gp_Trsf.hxx>
 
 #include <algorithm>
 #include <cmath>
@@ -162,6 +165,28 @@ void Compare(ShapeKind sourceKind, ShapeKind targetKind, bool partial)
     kernel::ClearShapeCache();
 }
 } // namespace
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, ReflectedPlanarThicknessUsesTheSameDirectionForMaterialAndContact)
+{
+    gp_Trsf reflection;
+    reflection.SetMirror(gp_Ax2(gp_Pnt(0,0,0),gp_Dir(1,0,0)));
+    const auto reflect = [&](const TopoDS_Face& face) {
+        return TopoDS::Face(BRepBuilderAPI_Transform(face,reflection,true,false).Shape());
+    };
+    for (const bool reversed : {false,true}) {
+        auto source = reflect(TestFace(ShapeKind::Plane,0,10,0));
+        if (reversed) source.Reverse();
+        Require(!BRepAdaptor_Surface(source).Plane().Position().Direct(),
+            "the restored support has an indirect parameter basis");
+        const auto stop = reflect(TestFace(ShapeKind::Plane,2,8,reversed ? .16 : -.16));
+        const auto sourceHandle = kernel::StoreShape(source);
+        const auto stopHandle = kernel::StoreShape(stop);
+        const auto result = Run(Operation::Thickness,sourceHandle,{{stopHandle,{}}});
+        Require(result.HasValue(),FailureOf(result));
+        VerifyRays(source,{stop},result.Value(),Operation::Thickness,true);
+        kernel::ClearShapeCache();
+    }
+}
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, SelectedSolidEntranceStopsOnlyItsCoveredStartingRays)
 {

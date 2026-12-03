@@ -167,6 +167,40 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToPlane)
     Compare(ShapeKind::Plane,ShapeKind::Plane,true);
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, FinitePlanesStopSlightlyCurvedThickness)
+{
+    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+    for (int u=1; u<=3; ++u) for (int v=1; v<=3; ++v)
+        poles.SetValue(u,v,gp_Pnt(5*(u-1),5*(v-1),.00003*(u==3)+.00002*(v==3)));
+    const Handle(Geom_BezierSurface) patch = new Geom_BezierSurface(poles);
+    const auto source = BRepBuilderAPI_MakeFace(patch,0,1,0,1,1e-7).Face();
+    for (const double side : {1.,-1.}) {
+        auto start = source;
+        if (side < 0) start.Reverse();
+        BRepBuilderAPI_MakeFace nearWithOpening(gp_Pln(gp_Pnt(0,0,side*.10),gp_Dir(0,0,1)),
+            2,6,2,8);
+        const auto z = side*.10;
+        BRepBuilderAPI_MakePolygon opening(gp_Pnt(2.35,3.25,z),gp_Pnt(2.35,4.25,z),
+            gp_Pnt(3.05,4.25,z),gp_Pnt(3.05,3.25,z),true);
+        nearWithOpening.Add(opening.Wire());
+        const auto near = nearWithOpening.Face();
+        const auto far = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,side*.20),gp_Dir(0,0,1)),
+            4,8,2,8).Face();
+        const auto input = kernel::StoreShape(start);
+        std::vector<kernel::ContactStopTarget> stops{{kernel::StoreShape(far),{}},{kernel::StoreShape(near),{}}};
+        for (int order = 0; order < 2; ++order) {
+            const auto result = kernel::ThickenUntilContact(input,.30,fabrication::ThicknessPlacement::Outside,
+                stops,geometry::GeometryTolerance{},false);
+            Require(result.HasValue(),FailureOf(result));
+            Require(result.FirstSummaryJa().find("位置ずれ上限") != std::string::npos,
+                "the fallback reports its limit at the finite edge");
+            VerifyRays(start,{near,far},result.Value().handle,Operation::Thickness,true);
+            std::reverse(stops.begin(),stops.end());
+        }
+    }
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarThicknessWithALineOnlyJunction)
 {
     const auto source = TestFace(ShapeKind::Plane,0,10,0);

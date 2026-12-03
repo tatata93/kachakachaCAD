@@ -178,7 +178,7 @@ void V2LoopFacesTool::Start()
     window_.RefreshRightShelves();
 }
 
-void V2LoopFacesTool::HandleSelectionChanged()
+void V2LoopFacesTool::HandleSelectionChanged(bool confirming)
 {
     if (!Active() || updating_) return;
     selections_.clear();
@@ -220,7 +220,7 @@ void V2LoopFacesTool::HandleSelectionChanged()
         window_.SetStatus(QStringLiteral("面にする: ワイヤーを選んでください。選び足すたびに輪の下見を更新します。"));
         return;
     }
-    if (!Replan()) {
+    if (!Replan(confirming)) {
         return;
     }
     ShowPreview();
@@ -249,7 +249,7 @@ kachakacha::v2::geometry::GeometryTolerance V2LoopFacesTool::ToleranceNow() cons
     return tolerance;
 }
 
-bool V2LoopFacesTool::Replan()
+bool V2LoopFacesTool::Replan(bool confirming)
 {
     namespace app = kachakacha::v2::app;
     V2DocumentTiming timing("loop-face-selection");
@@ -280,7 +280,14 @@ bool V2LoopFacesTool::Replan()
         V2LoopFacesView view; view.summaryJa = QString::fromStdString(planned.FirstSummaryJa());
         DescribeSelection(view);
         dock_->ShowView(view);
-        window_.ReportDiagnostics(planned.Diagnostics());
+        const auto& diagnostics = planned.Diagnostics();
+        const bool incompleteContour = diagnostics.size() == 1
+            && diagnostics.front().code == "UI-R011";
+        if (!confirming && incompleteContour) {
+            window_.SetStatus(view.summaryJa);
+        } else {
+            window_.ReportDiagnostics(diagnostics);
+        }
         return false;
     }
     plan_ = planned.Value();
@@ -678,7 +685,7 @@ bool V2LoopFacesTool::HandleKey(int key)
     if (key != Qt::Key_Return && key != Qt::Key_Enter) {
         return false;
     }
-    if (!plan_.has_value()) { HandleSelectionChanged(); return true; }
+    if (!plan_.has_value()) { HandleSelectionChanged(true); return true; }
     return Confirm();
 }
 

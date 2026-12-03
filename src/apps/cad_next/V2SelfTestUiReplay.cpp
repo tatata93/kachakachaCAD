@@ -2,6 +2,7 @@
 // never by constructing features or passing shapes into the document.
 #include "V2SelfTest.h"
 #include "V2SelfTestToolbar.h"
+#include "V2LoopFacesTool.h"
 #include "V2MainWindow.h"
 #include "V2GeometryJob.h"
 #include "V2EntityTree.h"
@@ -294,6 +295,17 @@ bool Write(const QString& path,const QJsonObject& data)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());QFile file(path);
     return file.open(QIODevice::WriteOnly)&&file.write(QJsonDocument(data).toJson())>0;
+}
+
+QJsonArray DisplayedNotices(const V2MainWindow& window)
+{
+    QJsonArray notices;
+    if (const auto* dock = window.findChild<QWidget*>("diagnosticDock")) {
+        for (const auto* list : dock->findChildren<QListWidget*>()) {
+            for (int i = 0; i < list->count(); ++i) notices.append(list->item(i)->text());
+        }
+    }
+    return notices;
 }
 
 struct Replay {
@@ -906,14 +918,10 @@ struct Replay {
         QJsonArray groups;
         for(const auto& group:w.Session().GetDocument().Snapshot().groups)
             groups.append(QJsonObject{{"id",QString::fromStdString(group.id.ToString())},{"name",QString::fromStdString(group.displayName)}});
-        QJsonArray notices;
-        if(auto* dock=w.findChild<QWidget*>("diagnosticDock"))
-            for(auto* list:dock->findChildren<QListWidget*>())
-                for(int i=0;i<list->count();++i)notices.append(list->item(i)->text());
         QJsonArray selection;
         for (const auto& id : w.Viewport().Selection().entityIds)
             selection.append(QString::fromStdString(id.ToString()));
-        return Write(path,{{"entities",entities},{"shapes",shapes},{"groups",groups},{"fields",fields},{"notices",notices},
+        return Write(path,{{"entities",entities},{"shapes",shapes},{"groups",groups},{"fields",fields},{"notices",DisplayedNotices(w)},
             {"revision",double(w.Session().GetDocument().Revision())},{"selection",selection},
             {"inputRuntime",InputRuntime()},
             {"aliases",aliases},{"status",w.StatusText()}});
@@ -1066,6 +1074,56 @@ bool PreciseWorkPlaneCoordinates(V2MainWindow& w)
     return Explain("the stored tilted workplane keeps the entered origin and direction",
         plane&&std::abs(plane->origin.z-originZ)<1e-9
         &&geometry::Distance(plane->normal,geometry::Normalized(normal))<1e-9);
+}
+
+bool PendingContourStatus(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    w.resize(1600,1000);
+    QApplication::processEvents();
+    Replay replay{w,QString(),{},{},0};
+    const QPointF corners[]={{1,1},{6,1},{6,5},{1,5},{1,1}};
+    const auto number=[&](const char* widget,double value) {
+        return replay.Act({{"op","number"},{"widget",QString::fromLatin1(widget)},{"value",value}});
+    };
+    for(int i=0;i<4;++i) {
+        if(!replay.Act({{"op","tool"},{"command","draw.line"}})
+            ||!replay.Act({{"op","tab"},{"widget","drawingInputModes"},{"index",1}})
+            ||!replay.Act({{"op","combo"},{"widget","drawingCoordinateKind"},{"index",0}})
+            ||!number("drawingCoordinateP1_0",corners[i].x())
+            ||!number("drawingCoordinateP1_1",corners[i].y())
+            ||!number("drawingCoordinateP2_0",corners[i+1].x())
+            ||!number("drawingCoordinateP2_1",corners[i+1].y())
+            ||!replay.Act({{"op","click"},{"widget","drawingCreateCoordinates"}})
+            ||!replay.Act({{"op","remember"},{"kind",2},{"as",QString::number(i)}}))return false;
+    }
+    const auto select=[&](const char* id) {
+        return replay.Act({{"op","select"},{"id",QString::fromLatin1(id)},{"minimumSelection",0}});
+    };
+    const auto revision=w.Session().GetDocument().Revision();
+    if(!replay.Act({{"op","tool"},{"command","selection.activate"}})
+        ||!replay.Act({{"op","fit"}})
+        ||!replay.Act({{"op","tool"},{"command","view.align_workplane"}})
+        ||!replay.Act({{"op","tool"},{"command","surface.from_lines"}}))return false;
+    const auto original=DisplayedNotices(w);
+    const auto viewportHeight=w.Viewport().height();
+    if(!select("$0")||!select("$1")
+        ||!Explain("two edges do not yet form a closed contour",!w.LoopFacesTool().Plan())
+        ||!Explain("selecting both edges leaves the diagnostic history alone",DisplayedNotices(w)==original)
+        ||!Explain("selecting both edges preserves the viewport height",w.Viewport().height()==viewportHeight)
+        ||!Explain("the tool reports the incomplete contour",w.StatusText().contains(QStringLiteral("閉じた輪"))))return false;
+    if(!replay.Act({{"op","key"},{"key","Return"}}))return false;
+    const auto confirmedDiagnostic=DisplayedNotices(w);
+    if(!Explain("an attempted confirmation still reports the incomplete loop and creates nothing",
+        confirmedDiagnostic.size()==original.size()+1
+        &&confirmedDiagnostic.last().toString().startsWith(QStringLiteral("UI-R011 "))
+        &&w.Session().GetDocument().Revision()==revision))return false;
+    if(!replay.Act({{"op","point"},{"id","$2"},{"parameter",.5}})||!select("$3")
+        ||!Explain("completing the loop through both selection routes adds no transient notices",
+            w.LoopFacesTool().Plan()&&w.LoopFacesTool().Plan()->faces.size()==1
+            &&DisplayedNotices(w)==confirmedDiagnostic))return false;
+    return replay.Act({{"op","key"},{"key","Return"}})
+        &&CountOfKind(w,domain::EntityKind::GuideSurface)==1;
 }
 
 bool NestedMenuInput(V2MainWindow& w)
@@ -1326,6 +1384,7 @@ std::vector<SelfTestCase> UiReplayCases()
     std::vector<SelfTestCase> cases{{"HP-REPLAY visible coordinate entry and rejected hidden operations",Smoke},
         {"HP-REPLAY precise direct drawing coordinates and radius",PreciseDrawingCoordinates},
         {"HP-REPLAY precise numerical tilted workplane",PreciseWorkPlaneCoordinates},
+        {"HP-REPLAY incomplete contour selection keeps the viewport and diagnostic history",PendingContourStatus},
         {"HP-REPLAY nested menu input preserves contents and history",NestedMenuInput},
         {"HP-REPLAY real workplane and extrusion settings require confirmation",RealSettings},
         {"HP-REPLAY point normal workplane through visible numeric fields",PointNormalSettings},

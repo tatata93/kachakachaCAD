@@ -40,7 +40,7 @@ public:
 
     //! 命令 surface.from_lines(面にする)。いま選んでいる線から輪を探し、下見と棚を出す。
     void Start();
-    void HandleSelectionChanged();
+    void HandleSelectionChanged(bool confirming = false);
     [[nodiscard]] bool Active() const noexcept { return plan_.has_value() || waitingAfterCancel_; }
     //! Enter / Esc。引き受けたら真。
     [[nodiscard]] bool HandleKey(int key);
@@ -72,7 +72,7 @@ private:
     void UseWholeWires();
     void DescribeSelection(V2LoopFacesView& view) const;
     void ApplyStyle(int face,int style,bool all);
-    [[nodiscard]] bool Replan();
+    [[nodiscard]] bool Replan(bool confirming = true);
     [[nodiscard]] bool TryNetworkPlan();
     void AttachSourceSupports(kachakacha::v2::modeling::GuideTable& table,bool opening);
     [[nodiscard]] bool HasSource(std::size_t face) const;

@@ -15,6 +15,7 @@
 #include "kachakacha/kernel/OcctThickenSource.h"
 #include "kachakacha/kernel/OcctPlanarSplineThicken.h"
 #include "kachakacha/kernel/OcctBilinearSupport.h"
+#include <iomanip>
 #include <cmath>
 #include <cstring>
 #include <cstdint>
@@ -632,6 +633,7 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
             Require(ray.NbPnt() == 2, "material away from the opening has two skins");
             test::RequireNear(ray.WParameter(1), 0, 1e-7, "the original outer skin stays at its original position");
             test::RequireNear(ray.WParameter(2), .30, 1e-7, "the new skin lies on the requested material side");
+            const auto& nominal = corrected.Value();
             kernel::ReleaseShape(corrected.Value().handle);
             // Exercise the fitted fallback directly because the directional
             // correction succeeds first for this particular trimmed face.
@@ -652,9 +654,15 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
                 gp_Pln(gp_Pnt(0,0,1), gp_Dir(0,0,1)), -1, 1, -1, 5).Face());
             const auto withStop = kernel::ThickenUntilContact(source, .30, side, {{distant, {}}}, {}, true);
             Require(withStop.HasValue(), "contact mode preserves the valid corrected sheet");
-            Require(std::any_of(withStop.Diagnostics().begin(), withStop.Diagnostics().end(), [](const auto& info) {
-                return info.summaryJa.find("近似補正") != std::string::npos;
-            }), "the contact preview identifies the opposite-skin correction");
+            std::ostringstream expected;
+            expected << std::fixed << std::setprecision(3)
+                << nominal.normalThicknessMinMm << "〜" << nominal.normalThicknessMaxMm
+                << " mm、位置ずれ最大 " << nominal.maxOffsetDeviationMm
+                << " mm / RMS " << nominal.rmsOffsetDeviationMm << " mm。";
+            Require(std::any_of(withStop.Diagnostics().begin(), withStop.Diagnostics().end(), [&](const auto& info) {
+                return info.summaryJa.find("接触停止前の法線厚み") != std::string::npos
+                    && info.summaryJa.find(expected.str()) != std::string::npos;
+            }), "the contact preview reports the nominal correction measurements with the correct scope");
             kernel::ReleaseShape(withStop.Value().handle);
             kernel::ReleaseShape(distant);
         }

@@ -3,6 +3,9 @@
 #include "V2MainWindow.h"
 #include "V2EntityTree.h"
 #include "kachakacha/document/Commands.h"
+#include <QAbstractItemView>
+#include <QEvent>
+#include <QPointF>
 #include <QApplication>
 #include <QMouseEvent>
 #include "V2Viewport.h"

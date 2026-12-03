@@ -45,6 +45,7 @@
 #include <QPoint>
 #include <QSignalBlocker>
 #include <QString>
+#include <QStringList>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 
@@ -294,26 +295,7 @@ void V2MainWindow::AdoptTreeSelection()
         if((toolInput&&!picking)||viewport_->Selection().entityIds!=previousIds)HighlightTreeForSelection();
         return;
     }
-    // 部材番号は近似モデルごとに振られる。同じモデルの部材だけを番号欄へ並べる。
     const auto rows = entityTree_->selectedItems();
-    const auto partOwner = [&](QTreeWidgetItem* row) {
-        if (!row || row->data(0, Qt::UserRole).toInt() <= 0
-            || !row->parent() || !row->parent()->parent()) return kachakacha::v2::base::EntityId{};
-        return idOf(row->parent()->parent());
-    };
-    const auto firstPart = std::find_if(rows.begin(), rows.end(), [&](auto* row) {
-        return !partOwner(row).IsNil();
-    });
-    auto partModel = firstPart == rows.end() ? kachakacha::v2::base::EntityId{} : partOwner(*firstPart);
-    if (!partModel.IsNil()) {
-        auto* current = entityTree_->currentItem();
-        if (current && current->isSelected()) {
-            auto currentModel = partOwner(current);
-            if (currentModel.IsNil()) currentModel = idOf(current);
-            if (fabricationModels_.contains(currentModel.ToString())) partModel = currentModel;
-        }
-    }
-    QString partNumbers;
     for (QTreeWidgetItem* item : rows) {
         if (item == nullptr) {
             continue;
@@ -323,31 +305,14 @@ void V2MainWindow::AdoptTreeSelection()
             add(id);
             continue;
         }
-        const auto owner = partOwner(item);
-        if (!owner.IsNil()) {
+        if (const auto owner = TreeFabricationPartOwner(item); !owner.IsNil()) {
             add(owner);
-            if (owner == partModel) {
-                if (!partNumbers.isEmpty()) partNumbers += QStringLiteral(", ");
-                partNumbers += QString::number(item->data(0, Qt::UserRole).toInt());
-            }
             continue;
         }
         // グループや「原点」の見出しを選んだら、その下のもの全部へ広げる(V1 と同じ)。
         addDescendants(item);
     }
-    const bool switchModel = !partModel.IsNil()
-        && std::any_of(next.entityIds.begin(), next.entityIds.end(), [&](const auto& id) {
-            return id != partModel && fabricationModels_.contains(id.ToString());
-        });
-    if (switchModel) {
-        next = {};
-        add(partModel);
-        const QSignalBlocker block(entityTree_);
-        for (auto* row : rows) {
-            if (partOwner(row) != partModel && idOf(row) != partModel) row->setSelected(false);
-        }
-        if (partNumbers.isEmpty()) partNumbers = QStringLiteral("すべて");
-    }
+    const auto [partNumbers, switchModel] = ScopeTreeFabricationParts(next);
     syncingSelection_ = true;
     if (!partNumbers.isEmpty() && fabricationDock_ != nullptr) {
         fabricationDock_->SetPartNumbersText(partNumbers);
@@ -355,6 +320,52 @@ void V2MainWindow::AdoptTreeSelection()
     viewport_->SetSelection(next); // The common selection callback updates each tool once.
     syncingSelection_ = false;
     if (switchModel) SetStatus(QStringLiteral("選んだ近似モデルの部材に切り替えました。"));
+}
+
+kachakacha::v2::base::EntityId V2MainWindow::TreeFabricationPartOwner(const QTreeWidgetItem* row) const
+{
+    if (!row || row->data(0, Qt::UserRole).toInt() <= 0
+        || !row->parent() || !row->parent()->parent()) return {};
+    const auto* owner = EntityForItem(row->parent()->parent());
+    return owner ? *owner : kachakacha::v2::base::EntityId{};
+}
+
+std::pair<QString, bool> V2MainWindow::ScopeTreeFabricationParts(kachakacha::v2::app::SelectionSet& selection)
+{
+    const auto rows = entityTree_->selectedItems();
+    const auto firstPart = std::find_if(rows.begin(), rows.end(), [&](auto* row) {
+        return !TreeFabricationPartOwner(row).IsNil();
+    });
+    if (firstPart == rows.end()) return {};
+
+    auto model = TreeFabricationPartOwner(*firstPart);
+    if (const auto* current = entityTree_->currentItem(); current && current->isSelected()) {
+        auto currentModel = TreeFabricationPartOwner(current);
+        if (currentModel.IsNil()) {
+            if (const auto* rowId = EntityForItem(current)) currentModel = *rowId;
+        }
+        if (fabricationModels_.contains(currentModel.ToString())) model = currentModel;
+    }
+
+    QStringList numbers;
+    for (auto* row : rows) {
+        if (TreeFabricationPartOwner(row) == model) numbers.push_back(QString::number(row->data(0, Qt::UserRole).toInt()));
+    }
+    const bool changedModel = std::any_of(selection.entityIds.begin(), selection.entityIds.end(),
+        [&](const auto& id) { return id != model && fabricationModels_.contains(id.ToString()); });
+    if (!changedModel) return {numbers.join(QStringLiteral(", ")), false};
+
+    // Part numbers belong to one model. A full-model row can still
+    // be selected with other full models when there are no part picks.
+    kachakacha::v2::app::SelectionRef selectedModel;
+    selectedModel.entityId = model;
+    selection = {{model}, {selectedModel}};
+    const QSignalBlocker block(entityTree_);
+    for (auto* row : rows) {
+        const auto* rowId = EntityForItem(row);
+        if (TreeFabricationPartOwner(row) != model && (!rowId || *rowId != model)) row->setSelected(false);
+    }
+    return {numbers.isEmpty() ? QStringLiteral("すべて") : numbers.join(QStringLiteral(", ")), true};
 }
 
 void V2MainWindow::HighlightTreeForSelection()

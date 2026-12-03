@@ -22,6 +22,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -147,12 +148,18 @@ bool HasInteriorWitness(const TopoDS_Shape& solid, const TopoDS_Shape& boundary,
 }
 
 Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
-    double tolerance, TopoDS_Shape& inside, bool verifyCoincidence = false)
+    double tolerance, TopoDS_Shape& inside, bool verifyCoincidence = false, bool occupiedEntrance = false)
 {
     const double areaLimit = tolerance * tolerance;
     BRepAlgoAPI_Common intersection;
     if (!Perform(intersection, solid, face)) return Contact::Failed;
     if (Area(intersection.Shape()) <= areaLimit) return Contact::None;
+    if (occupiedEntrance) {
+        // Material that starts on the inward-facing side of a solid stops at
+        // zero distance over the finite, trimmed area of that entrance.
+        inside = intersection.Shape();
+        return Contact::Hit;
+    }
     // Coincident joins at the beginning, along the sides or at the nominal
     // end are already in contact. They must not shadow their own sweep.
     BRepAlgoAPI_Cut interior;
@@ -202,6 +209,37 @@ bool IsTransverse(const TopoDS_Face& face, const gp_Vec& travel)
     if (surface.GetType() == GeomAbs_SurfaceOfExtrusion)
         return gp_Vec(surface.Direction()).Crossed(travel).Magnitude() > floor;
     return true;
+}
+
+// A cap pointing against the motion marks material that the sweep enters.
+std::optional<gp_Pln> IncomingPlane(const TopoDS_Face& face, const gp_Vec& travel)
+{
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) return {};
+    const auto plane = surface.Plane();
+    auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+    if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+    return normal.Dot(travel) < -travel.Magnitude() * 1e-10 ? std::optional(plane) : std::nullopt;
+}
+
+std::vector<gp_Pln> SweepEntrancePlanes(const TopoDS_Shape& stock, const gp_Vec* travel)
+{
+    std::vector<gp_Pln> starts;
+    if (!travel) return starts;
+    for (TopExp_Explorer face(stock, TopAbs_FACE); face.More(); face.Next()) {
+        if (const auto plane = IncomingPlane(TopoDS::Face(face.Current()), *travel)) starts.push_back(*plane);
+    }
+    return starts;
+}
+
+bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
+    const std::vector<gp_Pln>& starts, double tolerance)
+{
+    const auto plane = IncomingPlane(stop, travel);
+    return plane && std::any_of(starts.begin(), starts.end(), [&](const auto& start) {
+        return start.Axis().Direction().IsParallel(plane->Axis().Direction(), 1e-10)
+            && start.Distance(plane->Location()) <= tolerance;
+    });
 }
 
 struct RadialSweep {
@@ -833,15 +871,39 @@ std::optional<StoppedShape> TryFinitePlanarStops(const TopoDS_Shape& stock, cons
     return StoppedShape{rooted, true, false, bound};
 }
 
+base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
+    const std::vector<TopoDS_Shape>& solidTargets, double tolerance, bool touchedEntrance)
+{
+    using Result = base::Result<StoppedShape>;
+    for (const auto& obstacle : solidTargets) {
+        if (OverlapsSolid(result.shape, obstacle, tolerance))
+            return Result::Failure(Failure("生成の開始側で既存部品と重なるか、停止後の干渉を解消できません。"));
+    }
+    if (!OnlySolid(result.shape))
+        return Result::Failure(Failure("接触停止後の材料が複数に分かれるため、一つの部品として確定できません。"));
+    if (touchedEntrance) {
+        // A cap on the starting plane can leave interior imprint edges from
+        // the Boolean operations. Their inflated vertex tolerances can overlap
+        // a separate boundary edge. Remove only internal topology whose removal
+        // does not break connectivity, on a copy that shares no topology.
+        auto cleaned = BRepBuilderAPI_Copy(result.shape, false, false).Shape();
+        BRepTools::RemoveInternals(cleaned);
+        result.shape = std::move(cleaned);
+    }
+    return Result::Success(std::move(result));
+}
+
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
     double fallbackThickness = 0)
 {
     using Result = base::Result<StoppedShape>;
     StoppedShape result{nominal};
+    bool touchedEntrance = false;
     Bnd_Box range;
     BRepBndLib::Add(nominal, range, false);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
+    const auto starts = SweepEntrancePlanes(nominal, travel);
     const bool makesShadow = !std::holds_alternative<std::monostate>(sweep);
     const auto frame = makesShadow ? std::nullopt : ThicknessContactFrame(source);
     const auto localRange = frame ? ContactBoundsInFrame(nominal, *frame) : Bnd_Box{};
@@ -858,9 +920,16 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         TopExp::MapShapes(obstacle, TopAbs_FACE, faces);
         if (target.face && *target.face >= static_cast<std::size_t>(faces.Extent()))
             return Result::Failure(Failure("選んだフェイスが見つかりません。"));
-        const bool wholeSolid = !target.face && TopExp_Explorer(obstacle,TopAbs_SOLID).More();
+        const bool solidBoundary = TopExp_Explorer(obstacle, TopAbs_SOLID).More();
+        const bool wholeSolid = !target.face && solidBoundary;
         if (wholeSolid) solidTargets.push_back(obstacle);
-        for (int i = 1; i <= faces.Extent(); ++i) {
+        const auto atEntrance = [&](int i) {
+            return solidBoundary && travel && OnOccupiedEntrance(TopoDS::Face(faces(i)), *travel, starts, tolerance);
+        };
+        std::vector<int> order(static_cast<std::size_t>(faces.Extent()));
+        std::iota(order.begin(), order.end(), 1);
+        if (wholeSolid) std::stable_partition(order.begin(), order.end(), atEntrance);
+        for (const int i : order) {
             if (target.face && *target.face != static_cast<std::size_t>(i - 1)) continue;
             auto face = TopoDS::Face(faces(i));
             if (travel) face.Orientation(TopAbs_FORWARD);
@@ -870,7 +939,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             if (range.IsOut(faceBounds)) continue;
             if (frame && localRange.IsOut(ContactBoundsInFrame(face, *frame))) continue;
             TopoDS_Shape patch;
-            const auto contact = InsidePatch(result.shape, face, tolerance, patch, !makesShadow);
+            const bool occupiedEntrance = atEntrance(i);
+            const auto contact = InsidePatch(result.shape, face, tolerance, patch, !makesShadow, occupiedEntrance);
             if (contact == Contact::None) continue;
             if (contact == Contact::Failed)
                 return Result::Failure(Failure("停止面と生成範囲の交差を計算できません。"));
@@ -880,7 +950,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             }
             auto cutResult = result.shape;
             const bool singleFaceStop = travel && targets.size() == 1 && (target.face || faces.Extent() == 1);
-            bool stopped = singleFaceStop && TryPlanarShadow(cutResult, face, *travel, tolerance);
+            bool stopped = occupiedEntrance && RemoveShadow(cutResult, face, sweep, tolerance);
+            if (!stopped) stopped = singleFaceStop && TryPlanarShadow(cutResult, face, *travel, tolerance);
             if (!stopped) stopped = RemoveShadow(cutResult, patch, sweep, tolerance);
             if (!stopped && !travel) {
                 cutResult = result.shape;
@@ -890,6 +961,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
                 ? "接触後に閉じた部品が残りません。距離、方向、停止面を確認してください。"
                 : "曲面の法線方向では、停止面が材料を分ける位置で接触停止できます。停止面の範囲を確認してください。"));
             result = {cutResult, true};
+            touchedEntrance = touchedEntrance || occupiedEntrance;
         }
         if (travel && wholeSolid && OverlapsSolid(result.shape,obstacle,tolerance)) {
             // On rays that begin inside an existing solid the stop is at the
@@ -914,13 +986,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             return Result::Failure(Failure("この曲面では、停止面で材料全体を分けられる位置を指定してください。"));
         }
     }
-    for (const auto& obstacle : solidTargets) {
-        if (OverlapsSolid(result.shape, obstacle, tolerance))
-            return Result::Failure(Failure("生成の開始側で既存部品と重なるか、停止後の干渉を解消できません。"));
-    }
-    if (!OnlySolid(result.shape))
-        return Result::Failure(Failure("接触停止後の材料が複数に分かれるため、一つの部品として確定できません。"));
-    return Result::Success(std::move(result));
+    return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance);
 }
 
 base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed)

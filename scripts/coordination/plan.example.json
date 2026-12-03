@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "plan_id": "example-only",
+  "coordinator": "home",
+  "integrator": "school",
+  "publisher": "school",
+  "quality_floor": "unchanged",
+  "tasks": [
+    {
+      "task_id": "EXAMPLE-PROBE",
+      "revision": 1,
+      "attempt": 1,
+      "owner": "toughbook",
+      "kind": "probe",
+      "state": "issued",
+      "execution_kind": "prebuilt_executable",
+      "input_hashes": {
+        "sample.kcd2": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "allowed_exe_sha256": [
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ],
+      "write_scopes": [],
+      "expected_cases": ["start", "contact", "save_reopen"],
+      "required_checks": ["source_preserved"],
+      "uses_cad_resource": true,
+      "output_path": "results/example-probe/r1/a1"
+    }
+  ]
+}

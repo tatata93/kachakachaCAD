@@ -281,7 +281,7 @@ bool GridSettingsByDocument(V2MainWindow&) {
 }
 
 bool FlexibleNumericInput(V2MainWindow& window) {
-    V2NumericSpinBox number(&window, V2NumericSpinBox::Precision::ExtrudeLength);
+    V2NumericSpinBox number(&window, V2NumericSpinBox::Precision::ModelGeometry);
     number.setRange(-100, 100);
     number.setSuffix(QStringLiteral(" mm"));
     auto* editor = number.findChild<QLineEdit*>();

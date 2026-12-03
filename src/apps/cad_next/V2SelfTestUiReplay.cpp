@@ -1042,6 +1042,32 @@ bool PreciseDrawingCoordinates(V2MainWindow& w)
         &&std::abs(geometry::Distance(first,opposite)*0.5-radius)<1e-9);
 }
 
+bool PreciseWorkPlaneCoordinates(V2MainWindow& w)
+{
+    w.SetWorkPlaneChooser({});
+    Replay replay{w,QString(),{},{},0};
+    const geometry::Vector3 normal{0.587654321,-0.812345679,0.123456789};
+    const double originZ=4.432109876;
+    const auto originalCount=CountOfKind(w,domain::EntityKind::WorkPlane);
+    const auto number=[&](const char* widget,double value) {
+        return replay.Act({{"op","number"},{"widget",QString::fromLatin1(widget)},{"value",value}});
+    };
+    if(!replay.Act({{"op","tool"},{"command","workplane.create"}})
+        ||!replay.Act({{"op","combo"},{"widget","workPlaneMethod"},{"index",1}})
+        ||!number("workPlaneOrigin_2",originZ)
+        ||!number("workPlaneNormal_0",normal.x)
+        ||!number("workPlaneNormal_1",normal.y)
+        ||!number("workPlaneNormal_2",normal.z)
+        ||CountOfKind(w,domain::EntityKind::WorkPlane)!=originalCount
+        ||!replay.Act({{"op","click"},{"widget","panelConfirm"}}))return false;
+    const auto* entity=w.Session().GetDocument().FindEntity(w.ActiveWorkPlaneId());
+    const auto* feature=entity?w.Session().GetDocument().FindFeature(entity->createdBy):nullptr;
+    const auto* plane=feature?std::get_if<domain::CreateWorkPlaneDefinition>(&feature->definition):nullptr;
+    return Explain("the stored tilted workplane keeps the entered origin and direction",
+        plane&&std::abs(plane->origin.z-originZ)<1e-9
+        &&geometry::Distance(plane->normal,geometry::Normalized(normal))<1e-9);
+}
+
 bool NestedMenuInput(V2MainWindow& w)
 {
     w.RunCommand("file.new");
@@ -1299,6 +1325,7 @@ std::vector<SelfTestCase> UiReplayCases()
 {
     std::vector<SelfTestCase> cases{{"HP-REPLAY visible coordinate entry and rejected hidden operations",Smoke},
         {"HP-REPLAY precise direct drawing coordinates and radius",PreciseDrawingCoordinates},
+        {"HP-REPLAY precise numerical tilted workplane",PreciseWorkPlaneCoordinates},
         {"HP-REPLAY nested menu input preserves contents and history",NestedMenuInput},
         {"HP-REPLAY real workplane and extrusion settings require confirmation",RealSettings},
         {"HP-REPLAY point normal workplane through visible numeric fields",PointNormalSettings},

@@ -39,14 +39,14 @@ inline QString CanonicalV2NumericText(const QString& draft, const QString& prefi
 // Set this before connecting callbacks, including dialogs opened during a job.
 class V2NumericSpinBox final : public QDoubleSpinBox {
 public:
-    enum class Precision { Default, ExtrudeLength };
+    enum class Precision { Default, ModelGeometry };
 
     explicit V2NumericSpinBox(QWidget* parent = nullptr,
         Precision precision = Precision::Default)
         : QDoubleSpinBox(parent)
     {
         setKeyboardTracking(false);
-        if (precision == Precision::ExtrudeLength) {
+        if (precision == Precision::ModelGeometry) {
             setDecimals(9);
         }
     }

@@ -111,7 +111,7 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
     form_ = new QFormLayout();
     form_->setContentsMargins(0, 0, 0, 0);
     form_->setSpacing(3);
-    distance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ExtrudeLength);
+    distance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     distance_->setObjectName(QStringLiteral("extrudeDistance"));
     distance_->setRange(-100000.0, 100000.0);
     distance_->setSingleStep(1.0);
@@ -132,7 +132,7 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
     form_->addRow(QStringLiteral("範囲"), extent_);
     form_->addRow(QStringLiteral("距離"), distance_);
     BuildContactStopRow();
-    secondDistance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ExtrudeLength);
+    secondDistance_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     secondDistance_->setObjectName(QStringLiteral("extrudeSecondDistance"));
     secondDistance_->setRange(0.0, 100000.0);
     secondDistance_->setSingleStep(1.0);
@@ -1052,7 +1052,7 @@ void V2ExtrudeDock::BuildStopRows()
     QObject::connect(stopPick_, &QPushButton::clicked, this, [this] { if (stopPickHandler_) stopPickHandler_(); });
     QObject::connect(clear, &QPushButton::clicked, this, [this] { target_->setCurrentIndex(-1); });
     form_->addRow(stopRow_);
-    stopOffset_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ExtrudeLength);
+    stopOffset_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     stopOffset_->setObjectName(QStringLiteral("extrudeStopOffset"));
     stopOffset_->setRange(-100000.0, 100000.0);
     stopOffset_->setSingleStep(0.1);

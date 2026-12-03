@@ -7,6 +7,14 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include <array>
 
+#ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/kernel/OcctShapeCache.h"
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <TopoDS_Shape.hxx>
+#include <gp_Lin.hxx>
+#endif
+
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -138,6 +146,73 @@ KACHA_V2_TEST(kernel_solid, ロフト立体は2つの矩形の間を埋め体積
     const double expected = 30.0 / 6.0 * (200.0 + 4.0 * 144.0 + 96.0);
     Require(Close(built.Value().volumeMm3, expected, 1.0e-2),
         "体積は角錐台の式: " + std::to_string(built.Value().volumeMm3));
+}
+
+KACHA_V2_TEST(kernel_solid, loft_preserves_equivalent_cubic_subdivisions)
+{
+    LoftSolidRequest original;
+    for (const auto& row : std::array<std::array<double,3>,4>{{
+        {0,3,2},{1,3.9,2.5},{3,4.4,2.2},{7,2.1,1.8}}}) {
+        const auto [z,x,y] = row;
+        constexpr double k = .5522847498307936;
+        ExtrudeProfile profile;
+        profile.closed = true;
+        const std::array<std::array<Vector3,4>,4> corners{{
+            {{{0,-y,z},{k*x,-y,z},{x,-k*y,z},{x,0,z}}},
+            {{{x,0,z},{x,k*y,z},{k*x,y,z},{0,y,z}}},
+            {{{0,y,z},{-k*x,y,z},{-x,k*y,z},{-x,0,z}}},
+            {{{-x,0,z},{-x,-k*y,z},{-k*x,-y,z},{0,-y,z}}},
+        }};
+        for (const auto& corner : corners) {
+            const auto cubic = CurveSegment::MakeCubicBezier({corner.begin(),corner.end()});
+            Require(cubic.HasValue(),"valid closed cubic profile");
+            profile.segments.push_back(cubic.Value());
+        }
+        original.sections.push_back(std::move(profile));
+    }
+    auto divided = original;
+    for (auto& section : divided.sections) {
+        const auto parts = section.segments.front().Split(.37);
+        Require(parts.HasValue(),"subdivide without moving the section");
+        section.segments.front() = *parts.Value().second;
+        section.segments.push_back(*parts.Value().first);
+    }
+    auto altered = divided;
+    auto changedPoints = altered.sections[1].segments.front().ControlPoints();
+    changedPoints[2].y -= .16;
+    const auto changedCurve = CurveSegment::MakeCubicBezier(std::move(changedPoints));
+    Require(changedCurve.HasValue(),"valid changed curve retaining the subdivision endpoints");
+    altered.sections[1].segments.front() = changedCurve.Value();
+
+    const auto build = [](const LoftSolidRequest& request) {
+        const auto analysis = AnalyzeLoftSolid(request,Tolerance());
+        Require(analysis.HasValue(),"loft profiles accepted");
+        const auto result = BuildLoftSolid(request,analysis.Value(),Tolerance());
+        Require(result.HasValue(),result.FirstSummaryJa());
+        return result.Value().handle;
+    };
+    const auto baseline = build(original), same = build(divided), different = build(altered);
+    const auto load = [](IntCurvesFace_ShapeIntersector& probe,auto handle) {
+        TopoDS_Shape shape;
+        Require(kachakacha::v2::kernel::LookupShape(handle,shape),"native loft for measuring sections");
+        probe.Load(shape,1e-8);
+    };
+    IntCurvesFace_ShapeIntersector a,b,c;
+    load(a,baseline); load(b,same); load(c,different);
+    bool foundChanged = false;
+    for (double z : {.4,1.3,2.2,3.7,5.1,6.4}) for (double x : {-1.2,-.6,.6,1.2}) {
+        const gp_Lin ray(gp_Pnt(x,-8,z),gp_Dir(0,1,0));
+        for (auto* probe : {&a,&b,&c}) {
+            probe->Perform(ray,0,16);
+            Require(probe->IsDone() && probe->NbPnt()==2,"ray intersects one solid interval");
+        }
+        for (int i : {1,2}) {
+            Require(std::abs(a.WParameter(i)-b.WParameter(i))<1e-6,"equivalent subdivision retains the complete section interval");
+            foundChanged |= std::abs(a.WParameter(i)-c.WParameter(i))>.005;
+        }
+    }
+    Require(foundChanged,"an intentional control-point change remains visible");
+    for (auto handle : {baseline,same,different}) kachakacha::v2::kernel::ReleaseShape(handle);
 }
 
 KACHA_V2_TEST(kernel_solid, スイープは円を真っすぐの経路で運ぶと円柱になる)

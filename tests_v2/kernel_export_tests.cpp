@@ -19,6 +19,7 @@
 #include <BRep_Builder.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
@@ -27,6 +28,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepLib.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom2d_Curve.hxx>
 #include <NCollection_Array1.hxx>
@@ -34,6 +36,7 @@
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
 #include <gp_Dir2d.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -52,6 +55,7 @@
 #endif
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -164,6 +168,48 @@ KACHA_V2_TEST(kernel_export_absent, カーネルが無い版は書き出さず�
 }
 
 #else
+
+KACHA_V2_TEST(kernel_export, stl_keeps_planar_tip_between_tangent_curves)
+{
+    using namespace kachakacha::v2::kernel;
+    const auto edgeFromTip = [](double shoulder, double end, double tangentLength) {
+        NCollection_Array1<gp_Pnt> poles(1, 4);
+        poles.SetValue(1, gp_Pnt(17, 13, 5));
+        poles.SetValue(2, gp_Pnt(17 + tangentLength, 13, 5));
+        poles.SetValue(3, gp_Pnt(18.3, 13 + shoulder, 5));
+        poles.SetValue(4, gp_Pnt(19, 13 + end, 5));
+        return BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Edge();
+    };
+    // The two exact curves only meet at the tip. At 0.02 mm the ordinary
+    // mesher's independent chords cross, leaving open planar caps.
+    const auto bottom = edgeFromTip(0.0, 0.5, 0.66);
+    const auto top = edgeFromTip(0.05, 0.55, 0.72);
+    const auto end = BRepBuilderAPI_MakeEdge(BRep_Tool::Pnt(TopExp::LastVertex(bottom)),
+        BRep_Tool::Pnt(TopExp::LastVertex(top))).Edge();
+    BRepBuilderAPI_MakeWire wire(bottom, end, TopoDS::Edge(top.Reversed()));
+    Require(wire.IsDone(), "tangent tip wire is valid");
+    const BRepBuilderAPI_MakeFace face(wire.Wire(), true);
+    const auto handle = StoreShape(BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0, 0, 0.3)).Shape());
+    const auto source = CaptureOutputShape(handle);
+    const auto exact = CheckSolidForExport(handle, 1e-6);
+    Require(source.HasValue() && exact.HasValue() && exact.Value().Ok(), "fixture is a closed native solid");
+    const auto stl = BuildBinaryStl(handle, 0.02);
+    Require(stl.HasValue(), "both caps pass the float STL closure and winding check");
+
+    const auto& data = stl.Value();
+    double signedVolume = 0.0;
+    Require(data.size() > 84 && (data.size() - 84) % 50 == 0, "binary STL has whole triangles");
+    for (std::size_t offset = 84; offset < data.size(); offset += 50) {
+        float p[9];
+        std::memcpy(p, data.data() + offset + 12, sizeof(p));
+        signedVolume += Dot(Vector3{p[0], p[1], p[2]},
+            Cross(Vector3{p[3], p[4], p[5]}, Vector3{p[6], p[7], p[8]})) / 6.0;
+    }
+    RequireNear(signedVolume, exact.Value().volumeMm3, 2e-5, "both caps retain the exact solid's volume");
+    const auto after = CaptureOutputShape(handle);
+    Require(after.HasValue() && after.Value() == source.Value(), "meshing leaves the native shape unchanged");
+    ReleaseShape(handle);
+}
 
 KACHA_V2_TEST(kernel_export, stl_refuses_edge_touching_solids_but_keeps_independent_parts)
 {

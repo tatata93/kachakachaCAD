@@ -9,6 +9,7 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctMeshPlanarFaces.h"
 #include "kachakacha/kernel/OcctMeshCache.h"
+#include "kachakacha/kernel/OcctStlPlanarTips.h"
 
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -274,6 +275,22 @@ TopoDS_Shape TessellatedCopy(const TopoDS_Shape& shape, double deflectionMm)
         }
     }
     return display;
+}
+
+ShapeMesh BuildStlPlanarTipMesh(modeling::KernelShapeHandle handle, double deflectionMm)
+{
+    TopoDS_Shape shape;
+    if (!LookupShape(handle, shape)) return {};
+    const double chosen = deflectionMm > 0.0 ? deflectionMm : DeflectionForSize(DiagonalOf(shape));
+    const auto retried = TessellateStlPlanarTips(shape, chosen);
+    if (retried.IsNull()) return {};
+    ShapeMesh mesh;
+    try {
+        CollectTriangles(retried, mesh);
+    } catch (const Standard_Failure&) {
+        return {};
+    }
+    return mesh;
 }
 
 } // namespace detail

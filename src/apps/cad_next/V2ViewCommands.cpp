@@ -294,10 +294,27 @@ void V2MainWindow::AdoptTreeSelection()
         if((toolInput&&!picking)||viewport_->Selection().entityIds!=previousIds)HighlightTreeForSelection();
         return;
     }
-    // 近似モデルの下の「部材 n」の行: その近似モデルを選び、「対象部材」を n にする。
-    // 行だけ選んでも何も起きず、曲げ状態が最後のモデルにしか当たらなかった(オーナー報告 2026-09-28)。
+    // 部材番号は近似モデルごとに振られる。同じモデルの部材だけを番号欄へ並べる。
+    const auto rows = entityTree_->selectedItems();
+    const auto partOwner = [&](QTreeWidgetItem* row) {
+        if (!row || row->data(0, Qt::UserRole).toInt() <= 0
+            || !row->parent() || !row->parent()->parent()) return kachakacha::v2::base::EntityId{};
+        return idOf(row->parent()->parent());
+    };
+    const auto firstPart = std::find_if(rows.begin(), rows.end(), [&](auto* row) {
+        return !partOwner(row).IsNil();
+    });
+    auto partModel = firstPart == rows.end() ? kachakacha::v2::base::EntityId{} : partOwner(*firstPart);
+    if (!partModel.IsNil()) {
+        auto* current = entityTree_->currentItem();
+        if (current && current->isSelected()) {
+            auto currentModel = partOwner(current);
+            if (currentModel.IsNil()) currentModel = idOf(current);
+            if (fabricationModels_.contains(currentModel.ToString())) partModel = currentModel;
+        }
+    }
     QString partNumbers;
-    for (QTreeWidgetItem* item : entityTree_->selectedItems()) {
+    for (QTreeWidgetItem* item : rows) {
         if (item == nullptr) {
             continue;
         }
@@ -306,15 +323,30 @@ void V2MainWindow::AdoptTreeSelection()
             add(id);
             continue;
         }
-        const int partNumber = item->data(0, Qt::UserRole).toInt();
-        if (partNumber > 0 && item->parent() != nullptr && item->parent()->parent() != nullptr) {
-            add(idOf(item->parent()->parent()));
-            partNumbers += (partNumbers.isEmpty() ? QString() : QStringLiteral(", "))
-                + QString::number(partNumber);
+        const auto owner = partOwner(item);
+        if (!owner.IsNil()) {
+            add(owner);
+            if (owner == partModel) {
+                if (!partNumbers.isEmpty()) partNumbers += QStringLiteral(", ");
+                partNumbers += QString::number(item->data(0, Qt::UserRole).toInt());
+            }
             continue;
         }
         // グループや「原点」の見出しを選んだら、その下のもの全部へ広げる(V1 と同じ)。
         addDescendants(item);
+    }
+    const bool switchModel = !partModel.IsNil()
+        && std::any_of(next.entityIds.begin(), next.entityIds.end(), [&](const auto& id) {
+            return id != partModel && fabricationModels_.contains(id.ToString());
+        });
+    if (switchModel) {
+        next = {};
+        add(partModel);
+        const QSignalBlocker block(entityTree_);
+        for (auto* row : rows) {
+            if (partOwner(row) != partModel && idOf(row) != partModel) row->setSelected(false);
+        }
+        if (partNumbers.isEmpty()) partNumbers = QStringLiteral("すべて");
     }
     syncingSelection_ = true;
     if (!partNumbers.isEmpty() && fabricationDock_ != nullptr) {
@@ -322,6 +354,7 @@ void V2MainWindow::AdoptTreeSelection()
     }
     viewport_->SetSelection(next); // The common selection callback updates each tool once.
     syncingSelection_ = false;
+    if (switchModel) SetStatus(QStringLiteral("選んだ近似モデルの部材に切り替えました。"));
 }
 
 void V2MainWindow::HighlightTreeForSelection()

@@ -1,6 +1,10 @@
 #include <QString>
 #include "V2SelfTest.h"
 #include "V2MainWindow.h"
+#include "V2EntityTree.h"
+#include "kachakacha/document/Commands.h"
+#include <QApplication>
+#include <QMouseEvent>
 #include "V2Viewport.h"
 #include "V2FabricationDock.h"
 #include "kachakacha/io/DocumentFile.h"
@@ -79,6 +83,108 @@ bool GenerationSelectedSurface(V2MainWindow& window)
     return Explain("generated thin surface survives reopen",window.SaveAndReopen(QStringLiteral("generation-selected.kcd2"))
         && Generated(window).size()==5 && CountOfKind(window,domain::EntityKind::GuideSurface)==2);
 }
+
+bool GenerationKeepsPartsPairedWithTheirModels(V2MainWindow& window)
+{
+    if (!Explain("base fabrication with three panels",Prepare(window,0))) return false;
+    const auto snapshot = window.Session().GetDocument().Snapshot();
+    const auto found = std::find_if(snapshot.entities.begin(),snapshot.entities.end(),[](const auto& e) {
+        return e.kind == domain::EntityKind::FabricationModel;
+    });
+    if (!Explain("fixture contains a fabrication model",found != snapshot.entities.end())) return false;
+    const auto first = found->id;
+    auto& document = window.Session().GetDocument();
+    const auto* model = document.FindFeature(found->createdBy);
+    if (!Explain("model has one source surface",model && model->inputEntityIds.size()==1)) return false;
+    const auto* surface = document.FindEntity(model->inputEntityIds.front());
+    const auto* surfaceFeature = surface ? document.FindFeature(surface->createdBy) : nullptr;
+    if (!Explain("source surface can be copied",surfaceFeature && surfaceFeature->outputs.size()==1)) return false;
+    auto clone = *surface;
+    auto feature = *surfaceFeature;
+    base::DeterministicIdGenerator ids(994000);
+    feature.id = ids.NextTyped<base::IdKind::Feature>();
+    clone.id = ids.NextTyped<base::IdKind::Entity>();
+    clone.createdBy = feature.id;
+    clone.displayName = "2番目の元曲面";
+    feature.displayName = clone.displayName;
+    feature.outputs.front().entityId = clone.id;
+    if (!Explain("second source surface is accepted",document.Run(document::AddFeatureCommand(feature,{clone},
+            "2番目の元曲面")).committed)
+        || !Explain("reopen with both source surfaces",window.SaveAndReopen(QStringLiteral("separate-fabrication-part-owners.kcd2")))) return false;
+    window.Viewport().SetSelection(app::SelectionSet{{clone.id}});
+    window.FabricationDock().SetEqualPartCount(3);
+    window.FabricationDock().SetSplitAxisIndex(4);
+    window.RunCommand("fabrication.create");
+    window.RunCommand("fabrication.create");
+    const auto rebuilt = window.Session().GetDocument().Snapshot();
+    const auto second = std::find_if(rebuilt.entities.begin(),rebuilt.entities.end(),[&](const auto& e) {
+        return e.kind==domain::EntityKind::FabricationModel && e.id!=first;
+    });
+    if (!Explain("second model has its own source",second!=rebuilt.entities.end() && window.FabricationModelCount()==2)) return false;
+    window.SetMode(app::UiMode::Fabrication);
+    auto* tree = window.EntityTree();
+    if (!tree) return false;
+    const auto click = [&](base::EntityId owner, int zeroBased, Qt::KeyboardModifiers modifiers) {
+        auto key = QStringLiteral("entity:%1").arg(QString::fromStdString(owner.ToString()));
+        if (zeroBased >= 0) key += QStringLiteral("/parts/%1").arg(zeroBased);
+        tree->setFocus(Qt::MouseFocusReason);
+        QApplication::processEvents();
+        auto* row = tree->FindKey(key);
+        if (!Explain("part row exists",row!=nullptr)) return false;
+        for (auto* parent = row->parent(); parent; parent = parent->parent()) parent->setExpanded(true);
+        tree->doItemsLayout();
+        tree->scrollToItem(row,QAbstractItemView::PositionAtCenter);
+        QApplication::processEvents();
+        row = tree->FindKey(key);
+        if (!row) return false;
+        const auto position = tree->visualItemRect(row).intersected(tree->viewport()->rect()).center();
+        if (tree->itemAt(position)!=row) {
+            Note(key.toUtf8().constData());
+            return Explain("layout shows the selected child row",false);
+        }
+        auto* view = tree->viewport();
+        const QPointF global = view->mapToGlobal(position);
+        QMouseEvent press(QEvent::MouseButtonPress, position, global,
+            Qt::LeftButton, Qt::LeftButton, modifiers);
+        QApplication::sendEvent(view, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, position, global,
+            Qt::LeftButton, Qt::NoButton, modifiers);
+        QApplication::sendEvent(view, &release);
+        QApplication::processEvents();
+        row = tree->FindKey(key);
+        return Explain("child row is selected",row && row->isSelected());
+    };
+    if (!click(first,1,Qt::NoModifier)
+        || !click(first,2,Qt::ControlModifier)
+        || !Explain("parts 2 and 3 of one model are selected together",
+            window.FabricationDock().PartNumbersText()==QStringLiteral("2, 3"))
+        || !click(second->id,2,Qt::ControlModifier)) return false;
+    const auto selected = window.Viewport().Selection().entityIds;
+    if (!Explain("selecting a part in another model switches the owner and number",
+            selected == std::vector<base::EntityId>{second->id}
+            && window.FabricationDock().PartNumbersText()==QStringLiteral("3")
+            && tree->selectedItems().size()==1)) return false;
+    auto* output = window.findChild<QComboBox*>(QStringLiteral("fabricationGenerationOutput"));
+    if (!output) return false;
+    output->setCurrentIndex(3);
+    window.RunCommand("fabrication.freeze_state");
+    const auto result = Generated(window);
+    const auto rightPart = [&](const auto& entity) {
+        return entity.generatedFrom==second->id && entity.displayName.find("部材3")!=std::string::npos;
+    };
+    if (!Explain("generation only affects the selected owner and part",
+            !result.empty() && std::all_of(result.begin(),result.end(),rightPart))) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("one undo removes the generated part",Generated(window).empty())) return false;
+    window.RunCommand("edit.redo");
+    const auto redone = Generated(window);
+    if (!Explain("redo preserves the generating model and part",
+            redone.size()==result.size() && std::all_of(redone.begin(),redone.end(),rightPart))) return false;
+    window.FabricationDock().SetPartNumbersText(QStringLiteral("すべて"));
+    return click(first,-1,Qt::NoModifier) && click(second->id,-1,Qt::ControlModifier)
+        && Explain("Ctrl selection of both full models still works",window.Viewport().Selection().entityIds.size()==2);
+}
+
 bool GenerationSeparateDocument(V2MainWindow& window)
 {
     if(!Prepare(window,0)) { return false; }

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <string>
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
 
 #ifdef KACHACAD_V2_WITH_OCCT
 
@@ -197,53 +199,72 @@ bool PlanarSheetWithCreases(const TopoDS_Shape& shape){
 } // namespace
 
 namespace {
-bool OffsetCrossesFocalPoint(const TopoDS_Shape& shape,double first,double last) {
+struct OffsetFocalPoint {
+    gp_Pnt position;
+    gp_Vec normal;
+    double offset;
+};
+
+std::optional<OffsetFocalPoint> FindOffsetFocalPoint(const TopoDS_Shape& shape,double first,double last) {
     for(TopExp_Explorer e(shape,TopAbs_FACE);e.More();e.Next()) {
         const auto face=TopoDS::Face(e.Current());BRepAdaptor_Surface surface(face,true);
         const int nu=surface.NbUIntervals(GeomAbs_CN),nv=surface.NbVIntervals(GeomAbs_CN);
         if(nu<=0||nv<=0||nu>20000/nv)continue;
         NCollection_Array1<double> us(1,nu+1),vs(1,nv+1);
         surface.UIntervals(us,GeomAbs_CN);surface.VIntervals(vs,GeomAbs_CN);
-        for(int i=1;i<=nu;++i)for(int j=1;j<=nv;++j)for(double a:{1.0/6,.5,5.0/6})for(double b:{1.0/6,.5,5.0/6}) {
-            const double u=us(i)+(us(i+1)-us(i))*a,v=vs(j)+(vs(j+1)-vs(j))*b;
-            if(BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),1e-9).State()==TopAbs_OUT)continue;
+        const auto sample=[&](double u,double v)->std::optional<OffsetFocalPoint> {
+            if(BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),1e-9).State()!=TopAbs_IN)return {};
             gp_Pnt p;gp_Vec du,dv,duu,dvv,duv;surface.D2(u,v,p,du,dv,duu,dvv,duv);
-            auto normal=du.Crossed(dv);const double area=normal.SquareMagnitude();if(area<1e-28)continue;
+            auto normal=du.Crossed(dv);const double area=normal.SquareMagnitude();if(area<1e-28)return {};
             normal.Normalize();if(face.Orientation()==TopAbs_REVERSED)normal.Reverse();
             const double E=du.Dot(du),F=du.Dot(dv),G=dv.Dot(dv);
             const double l=normal.Dot(duu),m=normal.Dot(duv),n=normal.Dot(dvv);
             const double mean=(l*G-2*m*F+n*E)/(2*area),gaussian=(l*n-m*m)/area;
             const double delta=std::sqrt(std::max(0.0,mean*mean-gaussian));
             for(double k:{mean-delta,mean+delta})for(double distance:{first,last})
-                if(std::isfinite(k)&&1-distance*k<=1e-9)return true;
+                if(std::isfinite(k)&&1-distance*k<=1e-9)return OffsetFocalPoint{p,normal,1/k};
+            return {};
+        };
+        // At a nearly tangent corner the radius can collapse well before the
+        // first interior knot sample. Test just within the actual trim bounds.
+        for(double fraction:{.03,.01,.001}) {
+            for(double u:{std::lerp(us(1),us(2),fraction),std::lerp(us(nu+1),us(nu),fraction)})
+                for(double v:{std::lerp(vs(1),vs(2),fraction),std::lerp(vs(nv+1),vs(nv),fraction)})
+                    if(const auto focal=sample(u,v))return focal;
         }
+        for(int i=1;i<=nu;++i)for(int j=1;j<=nv;++j)for(double a:{1.0/6,.5,5.0/6})for(double b:{1.0/6,.5,5.0/6})
+            if(const auto focal=sample(std::lerp(us(i),us(i+1),a),std::lerp(vs(j),vs(j+1),b)))return focal;
     }
-    return false;
-}
+    return {};
 }
 
-Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
+std::string FocalPointDetail(const OffsetFocalPoint& point) {
+    std::ostringstream text;
+    text << std::setprecision(8) << "局所的な曲率半径を超える厚みです。"
+         << "折り返す位置 (" << point.position.X() << ", " << point.position.Y() << ", "
+         << point.position.Z() << ") mm、面の法線 (" << point.normal.X() << ", "
+         << point.normal.Y() << ", " << point.normal.Z() << ")、"
+         << "法線に沿った折返し距離 " << point.offset << " mm。厚みを小さくするか面を見直してください。";
+    return text.str();
+}
+
+std::optional<base::Diagnostic> SourceFoldFailure(const TopoDS_Shape& source)
+{
+    if (const auto fold = detail::FindSourceSurfaceFold(source)) {
+        std::ostringstream text;
+        text << std::setprecision(8) << "元の面の内部 (" << fold->X() << ", " << fold->Y()
+             << ", " << fold->Z() << ") mm で接線が止まり、面の法線が反転します。"
+             << "折り返さない面を指定するか、元の輪郭から面を作り直してください。";
+        return MakeError(kThickenFailed, "元の面が折り返しているため、厚みを確定できません。", text.str());
+    }
+    return {};
+}
+
+Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
     double thicknessMm, fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+    const geometry::GeometryTolerance& tolerance)
 {
     using Out = Result<ThickenedSolid>;
-    if(correctOpposite) {
-        const auto exact=ThickenSurface(sourceShape,thicknessMm,placement,tolerance,false);
-        if(exact.HasValue())return exact;
-        if(!(thicknessMm>0)||!std::isfinite(thicknessMm))return exact;
-        return detail::CorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
-    }
-    if (!(thicknessMm > 0.0) || !std::isfinite(thicknessMm)) {
-        return Out::Failure(MakeError(kThickenBadThickness,
-            "厚みが正の数ではありません。",
-            "0mm の板は作れません。付けたい厚みを入れてください。"));
-    }
-    TopoDS_Shape face;
-    if (!LookupShape(sourceShape, face) || face.IsNull()) {
-        return Out::Failure(MakeError(kThickenSourceMissing,
-            "元になる面がありません。",
-            "先に形状ガイドで面を作ってから、厚みを付けてください。"));
-    }
     // OCCT's simple offset adds side-surface pcurves to shared source edges.
     // A private topology/geometry copy keeps the source and later rebuilds intact.
     try {
@@ -267,9 +288,8 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     try {
         const double endOffset=placement==fabrication::ThicknessPlacement::Inside?-thicknessMm:
             placement==fabrication::ThicknessPlacement::Centered?thicknessMm*.5:thicknessMm;
-        if(OffsetCrossesFocalPoint(face,startOffset,endOffset))return Out::Failure(MakeError(kThickenFailed,
-            "この厚みでは曲面の内側が折り返します。",
-            "局所的な曲率半径を超える厚みです。厚みを小さくするか、外側付けへ切り替えてください。元の面は変更していません。"));
+        if(const auto focal=FindOffsetFocalPoint(face,startOffset,endOffset))return Out::Failure(MakeError(kThickenFailed,
+            "この厚みでは選んだ側で曲面が折り返します。", FocalPointDetail(*focal)));
     } catch(const Standard_Failure&) {
         // A preliminary differential check is optional; the authoritative
         // construction and validity checks below retain their existing refusal.
@@ -297,9 +317,7 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     // corrupt B-spline revolution seams instead of retaining the source skin.
     const double signedThickness=placement==fabrication::ThicknessPlacement::Inside ? -thicknessMm : thicknessMm;
     const auto built = folded ? *folded : ThickSolid(base, signedThickness,tolerance);
-    if (!built.HasValue()) {
-        return Out::Failure(built.Diagnostics());
-    }
+    if (!built.HasValue()) return Out::Failure(built.Diagnostics());
     ThickenedSolid made;
     TopoDS_Shape finalShape=built.Value();
     made.handle = StoreShape(finalShape);
@@ -388,6 +406,31 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     if(joinedIndividualFaces)notes.push_back(base::MakeWarning("THK-009",
         "各面の厚み領域を結合しました。", "継ぎ目は各面の厚み領域の和です。元の面と穴を保持し、閉鎖性・体積・自己交差を検査しました。"));
     return Out::Success(std::move(made),std::move(notes));
+}
+} // namespace
+
+Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
+    double thicknessMm, fabrication::ThicknessPlacement placement,
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+{
+    using Out = Result<ThickenedSolid>;
+    if (!(thicknessMm > 0.0) || !std::isfinite(thicknessMm)) {
+        return Out::Failure(MakeError(kThickenBadThickness,
+            "厚みが正の数ではありません。",
+            "0mm の板は作れません。付けたい厚みを入れてください。"));
+    }
+    TopoDS_Shape face;
+    if (!LookupShape(sourceShape, face) || face.IsNull()) {
+        return Out::Failure(MakeError(kThickenSourceMissing,
+            "元になる面がありません。",
+            "先に形状ガイドで面を作ってから、厚みを付けてください。"));
+    }
+    // A folded source has no single inside even before normal offsetting.
+    // Adjusting its opposite skin cannot regularize the retained source.
+    if (auto error = SourceFoldFailure(face)) return Out::Failure(std::move(*error));
+    auto exact = BuildExactThickness(std::move(face),thicknessMm,placement,tolerance);
+    if (exact.HasValue() || !correctOpposite) return exact;
+    return detail::CorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
 }
 
 namespace {

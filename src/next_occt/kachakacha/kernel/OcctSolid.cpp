@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,59 @@ using base::Result;
 namespace {
 
 using Out = Result<SolidBuildResult>;
+using geometry::CurveSegment;
+
+[[nodiscard]] std::optional<CurveSegment> RejoinCubicIntervals(
+    const CurveSegment& left, const CurveSegment& right, double tolerance)
+{
+    if (left.Kind() != geometry::CurveKind::CubicBezier || right.Kind() != geometry::CurveKind::CubicBezier)
+        return {};
+    const auto& a = left.ControlPoints();
+    const auto& b = right.ControlPoints();
+    if (geometry::Distance(a[3], b[0]) > tolerance) return {};
+    const double aTangent = geometry::Distance(a[3], a[2]);
+    const double bTangent = geometry::Distance(b[1], b[0]);
+    if (std::min(aTangent,bTangent) <= tolerance) return {};
+
+    // Local Bézier derivatives are scaled by their respective interval lengths.
+    // Re-split the recovered polynomial and bound both errors by their control
+    // points so a merely tangent join cannot remove an intentional edge.
+    const double t = aTangent / (aTangent + bTangent);
+    const auto candidate = CurveSegment::MakeCubicBezier({a[0], a[0] + (a[1] - a[0]) * (1 / t),
+        b[3] + (b[2] - b[3]) * (1 / (1 - t)), b[3]});
+    if (!candidate.HasValue()) return {};
+    const auto slices = candidate.Value().Split(t);
+    if (!slices.HasValue()) return {};
+    const auto within = [tolerance](const geometry::Vector3& x,const geometry::Vector3& y) {
+        return geometry::Distance(x,y) <= tolerance;
+    };
+    const auto& first = slices.Value().first->ControlPoints();
+    const auto& second = slices.Value().second->ControlPoints();
+    if (!std::equal(a.begin(),a.end(),first.begin(),first.end(),within)
+        || !std::equal(b.begin(),b.end(),second.begin(),second.end(),within)) return {};
+    return candidate.Value();
+}
+
+[[nodiscard]] std::vector<CurveSegment> LoftSectionCurves(const std::vector<CurveSegment>& segments,
+    double modelTolerance)
+{
+    const double tolerance = std::min(modelTolerance, 1.0e-8);
+    std::vector<CurveSegment> curves;
+    curves.reserve(segments.size());
+    for (const auto& segment : segments) {
+        const auto joined = curves.empty() ? std::nullopt : RejoinCubicIntervals(curves.back(),segment,tolerance);
+        if (joined) curves.back() = *joined;
+        else curves.push_back(segment);
+    }
+    // An equivalent closed section can start inside the divided cubic.
+    while (curves.size() > 1) {
+        const auto joined = RejoinCubicIntervals(curves.back(),curves.front(),tolerance);
+        if (!joined) break;
+        curves.front() = *joined;
+        curves.pop_back();
+    }
+    return curves;
+}
 
 [[nodiscard]] double VolumeOf(const TopoDS_Shape& shape)
 {
@@ -198,7 +252,8 @@ Result<SolidBuildResult> BuildLoftSolid(const modeling::LoftSolidRequest& reques
         loft.SetMaxDegree(3);
         loft.SetParType(Approx_ChordLength);
         for (const auto& section : request.sections) {
-            auto wire = ToWire(section.segments, tolerance.modelLinearMm);
+            const auto curves = LoftSectionCurves(section.segments, tolerance.modelLinearMm);
+            auto wire = ToWire(curves, tolerance.modelLinearMm);
             if (!wire.HasValue()) {
                 return Out::Failure(wire.Diagnostics());
             }

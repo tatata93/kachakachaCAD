@@ -210,12 +210,14 @@ void V2HoverEditTool::Apply(const kachakacha::v2::app::HoverEditOutcome& outcome
         // 名前は元の線のまま(2 本に分かれたら 2 本目に番号)。一覧に「トリム」が並ばないように。
         entity.displayName = index == 0 ? baseName
             : kachakacha::v2::app::UniqueDisplayName(document.Snapshot(), EntityKind::Wire, baseName);
-        entity.groupId = groupId;
+        if (!keep) entity.groupId = groupId;
         entity.datum = datum;
         entity.construction = outcome.source.construction;
         entity.createdBy = feature.id;
         feature.outputs.push_back(FeatureOutput{"wire", entity.id, EntityKind::Wire});
-        const auto added = document.Run(AddFeatureCommand(feature, {entity}, label));
+        using kachakacha::v2::document::OutputGroup;
+        const auto added = document.Run(AddFeatureCommand(feature, {entity}, label,
+            keep ? OutputGroup::ActiveByDefault : OutputGroup::PreserveExplicit));
         if (!added.committed) {
             window_.ReportDiagnostics(added.diagnostics);
             return;   // Transaction が捨てる

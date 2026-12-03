@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
+#include <QMenu>
 #include <QObject>
 #include <QPushButton>
 #include <QString>
@@ -33,6 +34,7 @@ namespace {
     }
     return QStringLiteral("(%1)").arg(number);
 }
+
 
 //! 行を片づける。欄の合図の中(押した欄自身のスロット)から作り直すことがあるので、
 //! その場で delete せず、隠して外して deleteLater(合図を出している最中の欄を消さない)。
@@ -178,6 +180,16 @@ V2LoopFacesDock::V2LoopFacesDock(QWidget* parent)
     PinToolActions(this, cancel_, confirm_);
 }
 
+void V2LoopFacesDock::SetAlternativeMethods(QMenu* menu)
+{
+    auto* button = new QToolButton(planBody_);
+    button->setObjectName(QStringLiteral("loopFacesAlternativeMethods"));
+    button->setText(QStringLiteral("別の作り方"));
+    button->setPopupMode(QToolButton::InstantPopup);
+    button->setMenu(menu);
+    planLayout_->insertWidget(1, button, 0, Qt::AlignLeft);
+}
+
 V2LoopFacesDock::FaceRowWidgets V2LoopFacesDock::MakeFaceRow(const V2LoopFaceRow& face)
 {
     auto* body = widget();
@@ -219,22 +231,35 @@ V2LoopFacesDock::FaceRowWidgets V2LoopFacesDock::MakeFaceRow(const V2LoopFaceRow
         QObject::connect(detailsToggle_,&QToolButton::toggled,styleGroup,&QWidget::setVisible);
         styleLine->addWidget(new QLabel(CircledNumber(face.number)+QStringLiteral("の張り方（近似）"),widgets.row));
         widgets.style=new QComboBox(widgets.row);
+        widgets.style->setObjectName(QStringLiteral("loopFaceStyle%1").arg(face.number));
         widgets.style->addItem(QStringLiteral("標準"));
         widgets.style->addItem(QStringLiteral("平坦優先"));
         widgets.style->addItem(QStringLiteral("丸み優先"));
         widgets.style->addItem(QStringLiteral("滑らかなドーム（近似）"));
         widgets.style->setCurrentIndex(face.styleIndex);
+        widgets.style->setEnabled(face.styleEnabled);
         widgets.style->setToolTip(QStringLiteral("同じ境界を保って比較します。滑らかなドームは断面の丸みを広げる近似です。内部ガイド・支持面G1/G2は標準などを選んでください。不要な区画は「作る」を外します。"));
         styleLine->addWidget(widgets.style,1);
         widgets.column->addWidget(styleGroup);
         widgets.applyStyle=new QPushButton(QStringLiteral("この張り方を作る曲面すべてに適用"),widgets.row);
-        widgets.applyStyle->setEnabled(face.make);
+        widgets.applyStyle->setEnabled(face.make && face.styleEnabled);
         widgets.applyStyle->setToolTip(QStringLiteral("張り方は区画ごとの設定です。「作る」が有効な四辺面・境界面に適用します。平面・ロフトや「作る」を外した区画は変更しません。"));
         widgets.column->addWidget(widgets.applyStyle);
         widgets.applyStyle->setVisible(detailsToggle_->isChecked());
         QObject::connect(detailsToggle_,&QToolButton::toggled,widgets.applyStyle,&QWidget::setVisible);
     }
     return widgets;
+}
+
+namespace {
+void UpdateEdgeButton(QPushButton& button, const V2LoopEdgeCell& cell)
+{
+    button.setText(QStringLiteral("辺 %1 G%2").arg(cell.edge + 1).arg(std::clamp(cell.continuityIndex, 0, 2)));
+    button.setEnabled(cell.allowed);
+    button.setToolTip(cell.allowed
+        ? cell.neighborJa + QStringLiteral("。押すと G0 → G1 → G2 と回ります(3D でその辺に置いて Tab でも)")
+        : cell.neighborJa + QStringLiteral("。平面の輪には連続を付けられません(境界面に変えると付けられます)"));
+}
 }
 
 //! 辺の連続の欄(隣のある辺だけ)。「辺 2 G1」を押すと G0 → G1 → G2 → G0 と回る。
@@ -250,16 +275,9 @@ void V2LoopFacesDock::AddEdgeLine(FaceRowWidgets& widgets, int faceIndex, const 
     line->setSpacing(4);
     auto* caption = new QLabel(QStringLiteral("連続"), widgets.edgeLine);
     line->addWidget(caption);
-    static const char* kNames[3] = {"G0", "G1", "G2"};
     for (const V2LoopEdgeCell& cell : face.edges) {
-        const int order = std::clamp(cell.continuityIndex, 0, 2);
-        auto* button = new QPushButton(
-            QStringLiteral("辺 %1 %2").arg(cell.edge + 1).arg(QString::fromUtf8(kNames[order])),
-            widgets.edgeLine);
-        button->setEnabled(cell.allowed);
-        button->setToolTip(cell.allowed
-                ? cell.neighborJa + QStringLiteral("。押すと G0 → G1 → G2 と回ります(3D でその辺に置いて Tab でも)")
-                : cell.neighborJa + QStringLiteral("。平面の輪には連続を付けられません(境界面に変えると付けられます)"));
+        auto* button = new QPushButton(widgets.edgeLine);
+        UpdateEdgeButton(*button, cell);
         const int edge = cell.edge;
         QObject::connect(button, &QPushButton::clicked, this, [this, faceIndex, edge] {
             if (!loading_ && continuityHandler_) {
@@ -340,6 +358,40 @@ void V2LoopFacesDock::RebuildFaceRows(const std::vector<V2LoopFaceRow>& faces)
     }
 }
 
+void V2LoopFacesDock::RefreshFaceRows(const std::vector<V2LoopFaceRow>& faces)
+{
+    const auto matches = [](const FaceRowWidgets& row, const V2LoopFaceRow& face) {
+        if (bool(row.style) != (face.styleIndex >= 0)
+            || row.method->count() != int(face.methodChoicesJa.size())
+            || row.edgeButtons.size() != face.edges.size()) return false;
+        for (int i = 0; i < row.method->count(); ++i)
+            if (row.method->itemText(i) != face.methodChoicesJa[i]) return false;
+        return std::equal(row.edgeButtons.begin(), row.edgeButtons.end(), face.edges.begin(),
+            [](const auto& button, const auto& edge) { return button.first == edge.edge; });
+    };
+    if (!std::equal(faceRows_.begin(), faceRows_.end(), faces.begin(), faces.end(), matches)) {
+        RebuildFaceRows(faces);
+        return;
+    }
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+        const auto& face = faces[i];
+        auto& row = faceRows_[i];
+        row.method->setCurrentIndex(face.methodIndex);
+        row.make->setChecked(face.make);
+        row.status->setText(face.statusJa);
+        row.edges->setText(face.lineCount > 0 && face.lineCount != face.edgeCount
+            ? QStringLiteral("辺 %1(線 %2)").arg(face.edgeCount).arg(face.lineCount)
+            : QStringLiteral("辺 %1").arg(face.edgeCount));
+        if (row.style) {
+            row.style->setCurrentIndex(face.styleIndex);
+            row.style->setEnabled(face.styleEnabled);
+            row.applyStyle->setEnabled(face.make && face.styleEnabled);
+        }
+        for (std::size_t edge = 0; edge < face.edges.size(); ++edge)
+            UpdateEdgeButton(*row.edgeButtons[edge].second, face.edges[edge]);
+    }
+}
+
 void V2LoopFacesDock::RebuildGapSection(const V2LoopFacesView& view)
 {
     for (const GapRowWidgets& widgets : gapRows_) {
@@ -395,7 +447,7 @@ void V2LoopFacesDock::ShowView(const V2LoopFacesView& view)
     recentRow_->hide();
     planBody_->show();
     tolerance_->setValue(view.joinMm);
-    RebuildFaceRows(view.faces);
+    RefreshFaceRows(view.faces);
     RebuildGapSection(view);
     summary_->setText(view.summaryJa);
     selection_->setText(view.selectionJa);

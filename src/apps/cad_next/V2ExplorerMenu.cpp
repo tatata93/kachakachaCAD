@@ -2,26 +2,43 @@
 //!
 //!   名前変更 / 表示・非表示 / 選択に正対 / グループへ移動 / 複製 / 削除 / プロパティ
 //!
-//! 並べるのは台帳のコマンドだけ(押せるかどうかの判断も文言も台帳が持つ)。
+//! 台帳のコマンドと、現在の図形から指定できる部分要素を並べる。
 //! 「グループへ移動」だけは、引きずって落とすのと同じ道(DropTreeItemsOnto)を通す。
 //! 消せないときの理由は core(RemoveFeatureCommand)が人の言葉で出す。ここでは言い直さない。
 
 #include "V2MainWindow.h"
 
+#include "V2EdgeFinishTool.h"
 #include "V2EditDock.h"
 #include "V2EntityTree.h"
 #include "V2FaceActions.h"
+#include "V2LoopFacesTool.h"
+#include "V2ShellSplitTool.h"
+#include "V2SurfaceEditTool.h"
+#include "V2Viewport.h"
 #include "kachakacha/app/GroupTree.h"
+#include "kachakacha/geometry/CurveIntersection.h"
 
+#include "V2NumericSpinBox.h"
 #include <QAction>
+#include <QApplication>
+#include <QDoubleSpinBox>
+#include <QHBoxLayout>
+#include <QItemSelectionModel>
+#include <QLineEdit>
 #include <QMenu>
 #include <QObject>
 #include <QPoint>
+#include <QPushButton>
 #include <QString>
 #include <QStringList>
 #include <QTreeWidgetItem>
+#include <QWidget>
+#include <QWidgetAction>
 
 #include <algorithm>
+#include <cmath>
+#include <numeric>
 #include <string>
 #include <vector>
 #include <map>
@@ -36,6 +53,194 @@ void AddCatalogAction(V2MainWindow& window, QMenu& menu, const char* id)
     }
 }
 
+using namespace kachakacha::v2;
+
+void ApplyExplorerPick(V2Viewport& viewport, const app::PickCandidate& pick, Qt::KeyboardModifiers contextModifiers)
+{
+    if (!viewport.EntityShown(pick.entityId)) return;
+    const bool pending = viewport.PickPending() || viewport.ReferencePickPending();
+    const bool toolInput = viewport.ToolPickActive() && !pending;
+    const auto modifiers = contextModifiers | QApplication::keyboardModifiers();
+    viewport.setProperty("treePickInput", pending);
+    viewport.setProperty("treeToolInput", toolInput);
+    viewport.setProperty("treeInputModifiers", static_cast<int>(modifiers));
+    const auto mode = !pending && !toolInput && modifiers.testFlag(Qt::ControlModifier)
+        ? app::SelectionMode::Toggle : app::SelectionMode::Replace;
+    viewport.SetSelection(app::ApplySelection(viewport.Selection(), pick, mode));
+}
+
+double ParameterAtLengthFraction(const geometry::CurveSegment& curve, double fraction, double tolerance)
+{
+    if (fraction == 0.0 || fraction == 1.0
+        || (curve.Kind() != geometry::CurveKind::CubicBezier && curve.Kind() != geometry::CurveKind::CubicBSpline))
+        return fraction;
+
+    const double target = fraction * curve.TotalLength(tolerance);
+    double low = 0.0;
+    double high = 1.0;
+    for (int step = 0; step < 50; ++step) {
+        const double mid = std::midpoint(low, high);
+        const double length = curve.ArcLength(0.0, mid, tolerance);
+        if (std::abs(length - target) <= tolerance)
+            return mid;
+        if (length < target) low = mid;
+        else high = mid;
+    }
+    return std::midpoint(low, high);
+}
+
+void ApplyCurveLengthPoint(V2MainWindow& window, app::PickCandidate pick,
+    double fraction, qulonglong inputGeneration, Qt::KeyboardModifiers contextModifiers)
+{
+    auto& viewport = window.Viewport();
+    const auto& session = window.Session();
+    const bool normalSelection = session.CurrentTool() == modeling::DrawingTool::Select
+        && !viewport.ToolPickActive() && !viewport.ReferencePickPending();
+    if ((!viewport.PickPending() && !normalSelection)
+        || viewport.property("inputPickGeneration").toULongLong() != inputGeneration) return;
+    const auto& curves = session.Scene().curves;
+    const auto curve = std::find_if(curves.begin(), curves.end(), [&](const auto& entry) {
+        return entry.entityId == pick.entityId && entry.segmentId == pick.segmentId;
+    });
+    if (curve == curves.end() || !viewport.EntityShown(pick.entityId)
+        || (curve->construction && !viewport.DisplaySettingsNow().constructionVisible))
+        return;
+    const double tolerance = session.GetDocument().Snapshot().settings.tolerance.modelLinearMm;
+    const double parameter = ParameterAtLengthFraction(curve->segment, fraction, tolerance);
+    pick.curveParameter = parameter;
+    pick.hitPoint = curve->segment.Evaluate(parameter);
+    ApplyExplorerPick(viewport, pick, contextModifiers);
+}
+
+void AddCurveLengthChoices(V2MainWindow& window, QMenu& segment, app::PickCandidate pick,
+    Qt::KeyboardModifiers contextModifiers)
+{
+    const auto generation = window.Viewport().property("inputPickGeneration").toULongLong();
+    segment.addAction(QStringLiteral("中点"), &window, [&window, pick, generation, contextModifiers] {
+        ApplyCurveLengthPoint(window, pick, 0.5, generation, contextModifiers);
+    });
+    auto* position = segment.addMenu(QStringLiteral("始点からの長さ (%)"));
+    position->setObjectName(QStringLiteral("explorerCurveLengthMenu"));
+    QObject::connect(&segment, &QMenu::aboutToShow, position, [&window, position, pick, generation, contextModifiers] {
+        auto* entry = new QWidgetAction(position);
+        auto* row = new QWidget(position);
+        auto* layout = new QHBoxLayout(row);
+        auto* percent = new V2NumericSpinBox(row);
+        percent->setObjectName(QStringLiteral("explorerCurveLengthPercent"));
+        percent->setAccessibleName(QStringLiteral("始点からの長さの割合"));
+        percent->setRange(0.0, 100.0);
+        percent->setDecimals(4);
+        percent->setSuffix(QStringLiteral(" %"));
+        percent->setValue(50.0);
+        percent->setKeyboardTracking(false);
+        auto* submit = new QPushButton(QStringLiteral("指定"), row);
+        submit->setObjectName(QStringLiteral("explorerCurvePointApply"));
+        layout->addWidget(percent);
+        layout->addWidget(submit);
+        entry->setDefaultWidget(row);
+        position->addAction(entry);
+        QObject::connect(submit, &QPushButton::clicked, position, [&window, position, percent, pick, generation, contextModifiers] {
+            if (!percent->hasAcceptableInput()) return;
+            percent->interpretText();
+            const double fraction = percent->value() / 100.0;
+            for (auto* menu = position; menu; menu = qobject_cast<QMenu*>(menu->parentWidget()))
+                menu->close();
+            ApplyCurveLengthPoint(window, pick, fraction, generation, contextModifiers);
+        });
+        if (auto* editor = percent->findChild<QLineEdit*>())
+            QObject::connect(editor, &QLineEdit::returnPressed, submit, &QPushButton::click);
+    }, Qt::SingleShotConnection);
+}
+
+void AddExplorerElements(V2MainWindow& window, QMenu& menu, base::EntityId id)
+{
+    auto& viewport = window.Viewport();
+    if (!viewport.EntityShown(id)) return;
+    const auto& session = window.Session();
+    const auto& scene = session.Scene();
+    const auto& tolerance = session.GetDocument().Snapshot().settings.tolerance;
+    const auto contextModifiers = window.EntityTree()->ContextModifiers();
+    auto* elements = new QMenu(QStringLiteral("部分を指定"), &menu);
+    elements->setObjectName(QStringLiteral("explorerElements"));
+    elements->setStyleSheet(QStringLiteral("QMenu { menu-scrollable: 1; }"));
+    const auto add = [&](QMenu& target, const QString& label, const app::PickCandidate& pick) {
+        target.addAction(label, &window, [&window, &viewport, pick, contextModifiers] {
+            if (!viewport.EntityShown(pick.entityId)) return;
+            if (pick.kind == app::SelectionElementKind::Face && pick.pickedFaceIndex
+                && viewport.ToolPickActive() && !viewport.PickPending() && !viewport.ReferencePickPending()
+                && window.ShellSplitTool().PickListedFace(pick.entityId, *pick.pickedFaceIndex, pick.hitPoint)) return;
+            ApplyExplorerPick(viewport, pick, contextModifiers);
+        });
+    };
+    int segmentIndex = 0;
+    for (const auto& curve : scene.curves) {
+        if (curve.entityId != id || (curve.construction && !viewport.DisplaySettingsNow().constructionVisible))
+            continue;
+        app::PickCandidate pick;
+        pick.entityId = id;
+        pick.segmentId = curve.segmentId;
+        pick.kind = app::SelectionElementKind::Edge;
+        pick.curveParameter = .5;
+        pick.hitPoint = curve.segment.Evaluate(.5);
+        auto* segment = elements->addMenu(QStringLiteral("線分 %1").arg(++segmentIndex));
+        if (!viewport.PickPending())
+            add(*segment, QStringLiteral("線分を選ぶ"), pick);
+        pick.kind = app::SelectionElementKind::Vertex;
+        pick.curveParameter = 0;
+        pick.hitPoint = curve.segment.StartPoint();
+        add(*segment, QStringLiteral("始点"), pick);
+        pick.curveParameter = 1;
+        pick.hitPoint = curve.segment.EndPoint();
+        add(*segment, QStringLiteral("終点"), pick);
+        const bool normalSelection = session.CurrentTool() == modeling::DrawingTool::Select
+            && !viewport.ToolPickActive() && !viewport.ReferencePickPending();
+        if (viewport.PickPending() || normalSelection) AddCurveLengthChoices(window, *segment, pick, contextModifiers);
+        if (scene.workPlane.active && (viewport.PickPending() || normalSelection)) {
+            const auto roots = geometry::IntersectCurveWithPlane(curve.segment, scene.workPlane.origin,
+                scene.workPlane.normal, tolerance);
+            int index = 0;
+            for (const auto& root : roots) {
+                pick.curveParameter = root.parameter;
+                pick.hitPoint = root.position;
+                add(*segment, QStringLiteral("作業面との交点 %1").arg(++index), pick);
+            }
+        }
+    }
+    if (!viewport.PickPending() && viewport.DisplaySettingsNow().shapesVisible) {
+        if (!viewport.ReferencePickPending() && viewport.ToolPickActive()) {
+            window.EdgeFinishTool().AddListedEdges(*elements, id);
+            window.SurfaceEdit().AddListedEdges(*elements, id);
+        }
+        for (const auto& shape : viewport.ShapeViews()) {
+            if (shape.entityId != id) continue;
+            std::map<std::size_t, const modeling::MeshTriangle*> faces;
+            for (const auto& triangle : shape.mesh.triangles) {
+                if (triangle.faceIndex == modeling::kNoFaceIndex) continue;
+                auto& representative = faces[triangle.faceIndex];
+                const auto area = [](const modeling::MeshTriangle& value) {
+                    return geometry::Cross(value.points[1]-value.points[0],
+                        value.points[2]-value.points[0]).LengthSquared();
+                };
+                if (representative == nullptr || area(triangle) > area(*representative))
+                    representative = &triangle;
+            }
+            for (const auto& [index, triangle] : faces) {
+                app::PickCandidate pick;
+                pick.entityId = id;
+                pick.kind = app::SelectionElementKind::Face;
+                pick.pickedFaceIndex = index;
+                pick.hitPoint = triangle->Center();
+                add(*elements, QStringLiteral("面 %1").arg(index + 1), pick);
+            }
+        }
+    }
+    if (elements->isEmpty()) {
+        delete elements;
+        return;
+    }
+    menu.insertMenu(menu.actions().isEmpty() ? nullptr : menu.actions().front(), elements);
+}
+
 } // namespace
 
 void V2MainWindow::ShowExplorerMenu(const QPoint& at)
@@ -45,8 +250,20 @@ void V2MainWindow::ShowExplorerMenu(const QPoint& at)
     }
     // 右クリックした行がまだ選ばれていなければ、その行を選ぶ(選択の同期は普段の道)。
     QTreeWidgetItem* under = entityTree_->itemAt(at);
-    if (under != nullptr && !under->isSelected() && (under->flags() & Qt::ItemIsSelectable)) {
-        entityTree_->setCurrentItem(under);
+    if (under != nullptr && (under->flags() & Qt::ItemIsSelectable)) {
+        const bool addingPart = entityTree_->ContextModifiers().testFlag(Qt::ControlModifier);
+        const auto key=V2EntityTree::KeyOf(under);
+        const bool selectLoopGroup=!addingPart && loopFaces_ && loopFaces_->Active()
+            && key.startsWith("group:") && viewport_
+            && (!under->isSelected() || viewport_->Selection().entityIds.empty());
+        if (!under->isSelected() && !addingPart) entityTree_->setCurrentItem(under);
+        else if (under != entityTree_->currentItem())
+            entityTree_->setCurrentItem(under, 0, QItemSelectionModel::NoUpdate);
+        if (selectLoopGroup) {
+            entityTree_->setProperty("explicitPickKey",key);
+            AdoptTreeSelection();
+            entityTree_->setProperty("explicitPickKey",{});
+        }
     }
     if (under == nullptr) entityTree_->clearSelection();
     QMenu menu(this);
@@ -59,6 +276,12 @@ void V2MainWindow::ShowExplorerMenu(const QPoint& at)
 //! 献立を組むだけ。出すのは呼び出し側なので、試験は exec を通さずに並びを確かめられる。
 void V2MainWindow::BuildExplorerMenu(QMenu& menu)
 {
+    if (entityTree_ != nullptr && viewport_ != nullptr) {
+        const auto* current = entityTree_->currentItem();
+        const auto row = std::find_if(entityItems_.begin(), entityItems_.end(),
+            [current](const auto& item) { return current == item.first; });
+        if (row != entityItems_.end()) AddExplorerElements(*this, menu, row->second);
+    }
     AddCatalogAction(*this, menu, "entity.rename");
     AddCatalogAction(*this, menu, "group.rename");
     menu.addSeparator();

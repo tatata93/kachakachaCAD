@@ -1,8 +1,9 @@
 #include "kachakacha/app/ProfileNetwork.h"
-#include "kachakacha/app/ProfileCurveBounds.h"
+#include "kachakacha/geometry/CurveControlBounds.h"
 #include "kachakacha/app/ProfilePlaneIndex.h"
 #include "kachakacha/app/LoopGraph.h"
 #include "kachakacha/geometry/CurveIntersection.h"
+#include "kachakacha/geometry/CurveRange.h"
 #include "kachakacha/geometry/WireEdit.h"
 
 #include <algorithm>
@@ -25,16 +26,45 @@ void EndpointCuts(const CurveSegment& a, const CurveSegment& b,
     }
 }
 
+std::vector<SnapCurve> SplitSplineAtContacts(const SnapCurve& source,
+    const std::vector<double>& cuts, double epsilon)
+{
+    std::vector<SnapCurve> pieces;
+    const auto append = [&](double first, double last) {
+        const auto range = geometry::ExtractCurveRange(source.segment, first, last);
+        if (!range.HasValue()) return false;
+        for (const auto& segment : range.Value()) {
+            auto piece = source;
+            piece.segment = segment;
+            pieces.push_back(std::move(piece));
+        }
+        return true;
+    };
+    double last = 0.0;
+    auto lastPoint = source.segment.StartPoint();
+    const auto endPoint = source.segment.EndPoint();
+    for (double t : cuts) {
+        if (t <= last + 1e-9 || t >= 1.0 - 1e-9) continue;
+        const auto point = source.segment.Evaluate(t);
+        if (geometry::Distance(point, lastPoint) <= epsilon || geometry::Distance(point, endPoint) <= epsilon) continue;
+        if (!append(last, t)) return {source};
+        last = t;
+        lastPoint = point;
+    }
+    if (last == 0.0 || !append(last, 1.0)) return {source};
+    return pieces;
+}
+
 std::vector<SnapCurve> SplitNetwork(const std::vector<SnapCurve>& curves,
     const geometry::GeometryTolerance& tolerance)
 {
     const double eps = tolerance.interactiveJoinMm;
     std::vector<std::vector<double>> cuts(curves.size(), {0.0, 1.0});
     std::vector<geometry::Bounds3> bounds;
-    for (const auto& curve : curves) bounds.push_back(ProfileCurveBounds(curve.segment));
+    for (const auto& curve : curves) bounds.push_back(geometry::detail::CurveControlBounds(curve.segment));
     for (std::size_t a = 0; a < curves.size(); ++a) {
         for (std::size_t b = a + 1; b < curves.size(); ++b) {
-            if (!ProfileBoundsTouch(bounds[a], bounds[b], eps)) continue;
+            if (!geometry::detail::BoundsMayTouch(bounds[a], bounds[b], eps)) continue;
             EndpointCuts(curves[a].segment, curves[b].segment, cuts[a], eps);
             EndpointCuts(curves[b].segment, curves[a].segment, cuts[b], eps);
             for (const auto& hit : geometry::IntersectCurves(
@@ -51,6 +81,11 @@ std::vector<SnapCurve> SplitNetwork(const std::vector<SnapCurve>& curves,
         values.erase(std::unique(values.begin(), values.end(), [&](double a, double b) {
             return std::abs(a - b) < 1e-9;
         }), values.end());
+        if (curves[i].segment.Kind() == geometry::CurveKind::CubicBSpline) {
+            const auto fragments = SplitSplineAtContacts(curves[i], values, eps);
+            pieces.insert(pieces.end(), fragments.begin(), fragments.end());
+            continue;
+        }
         auto remaining = curves[i];
         double consumed = 0.0;
         for (double t : values) {

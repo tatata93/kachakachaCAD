@@ -14,14 +14,17 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctSolidTopology.h"
 
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepLib.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <ShapeUpgrade_ShapeDivideContinuity.hxx>
+#include <ShapeAnalysis_ShapeTolerance.hxx>
 #include <ShapeFix_Shape.hxx>
 #include <ShapeCustom.hxx>
 #include <BOPAlgo_ArgumentAnalyzer.hxx>
@@ -209,8 +212,17 @@ bool SelfIntersectionFree(const TopoDS_Shape& original,double toleranceMm)
     // Preserve edges and their parameters. Converting all edges to NURBS can
     // create near-coincident knots after a Boolean; only the swept surface
     // representation needs changing to avoid OCCT's extrusion intersection abort.
-    const auto converted=ShapeCustom::ConvertToBSpline(shape,true,false,false,false);
-    if(converted.IsNull()||!BRepCheck_Analyzer(converted).IsValid())return false;
+    const auto converted=ShapeCustom::ConvertToBSpline(
+        BRepBuilderAPI_Copy(shape,true,false).Shape(),true,false,false,false);
+    if(converted.IsNull())return false;
+    if(!BRepCheck_Analyzer(converted).IsValid()) {
+        // Converting the swept surface can leave a circular 3D edge and its
+        // face curve with different parameters. Reconcile the analysis copy.
+        BRepLib::SameParameter(converted,1e-7,true);
+        ShapeAnalysis_ShapeTolerance tolerances;
+        if(tolerances.Tolerance(converted,1)>std::max(tolerances.Tolerance(shape,1),1e-7)
+            || !BRepCheck_Analyzer(converted).IsValid() || !ManifoldEdgeUse(converted))return false;
+    }
     GProp_GProps before,after;detail::VolumeProperties(shape,before);
     detail::VolumeProperties(converted,after);
     if(std::abs(before.Mass()-after.Mass())>std::max(1e-7,std::abs(before.Mass())*1e-8))return false;
@@ -293,11 +305,15 @@ Result<SolidExportCheck> CheckSolidForExport(KernelShapeHandle handle, double to
         // BRepCheck validates topology and parameter consistency; it does not
         // perform a geometric self-intersection test. Check every solid itself,
         // leaving contacts between separate assembly parts to assembly checks.
+        const bool singleSolid = detail::UnwrapSingleSolid(shape).ShapeType() == TopAbs_SOLID;
         for (TopExp_Explorer e(shape, TopAbs_SOLID); e.More(); e.Next()) {
-            GProp_GProps component;
-            if(shape.ShapeType()==TopAbs_SOLID)component=properties;
-            else detail::VolumeProperties(e.Current(), component);
-            check.positiveVolume = check.positiveVolume && component.Mass() > floorVolume;
+            // The aggregate already integrated this exact oriented solid when
+            // the result consists of just that solid inside pure containers.
+            if (!singleSolid) {
+                GProp_GProps component;
+                detail::VolumeProperties(e.Current(), component);
+                check.positiveVolume = check.positiveVolume && component.Mass() > floorVolume;
+            }
             check.selfIntersectionFree = check.selfIntersectionFree
                 && SelfIntersectionFree(e.Current(),toleranceMm);
         }

@@ -309,6 +309,7 @@ public:
         kachakacha::v2::base::EntityId entityId;
         std::optional<std::size_t> faceIndex;
         QColor color;
+        bool prioritizeOverHover = false;
     };
     void SetFaceRoleColors(std::vector<FaceRoleColor> colors);
     [[nodiscard]] std::optional<QColor> FaceRoleColorOf(
@@ -507,7 +508,7 @@ public:
     [[nodiscard]] bool HoverIsForbidden() const noexcept { return hoverOffPlane_; }
     //! 右クリック(動かさずに離した)。道具ごとに意味が違う(V1同等)。
     //! 選択道具では、押したその場所で候補を集め直してから献立を出す。
-    void PressRightWithoutMoving(const QPointF& position);
+    void PressRightWithoutMoving(const QPointF& position, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
     //! 場所を渡さない版。最後にカーソルがあった場所で同じことをする。
     void PressRightWithoutMoving();
     //! 選択道具で右クリックしたときに出すもの。窓が用意する。
@@ -523,9 +524,10 @@ public:
     //! いま持っている候補の見出し。物体の表示名と部分要素の種別を並べる。
     //! 同じ見出しになるものには通し番号を足して、選び分けられるようにする。
     [[nodiscard]] std::vector<QString> CandidateLabels() const;
+    [[nodiscard]] std::optional<std::size_t> OrdinaryCurvePointCandidate() const noexcept { return ordinaryCurvePointCandidate_; }
     //! 候補を1つ、通常の選択として確定する(献立で選んだとき)。
     //! クリックと同じ道を通す。Replace、Hover、案内文、選択変更の知らせまで同じ。
-    bool SelectCandidate(std::size_t index);
+    bool SelectCandidate(std::size_t index, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
     //! 作図の拘束(V1の Shift)。押している間だけ水平・垂直・正方形へ寄せる。
     void SetAxisConstraintByKey(bool constrained);
     void SetViewCenter(const kachakacha::v2::geometry::Vector3& center);
@@ -843,6 +845,7 @@ protected:
     void keyReleaseEvent(QKeyEvent* event) override;
     //! 焦点が外れたら、押している間だけの S と Shift を解く。
     void focusOutEvent(QFocusEvent* event) override;
+    void EndCameraDrag();
     void resizeEvent(QResizeEvent* event) override;
     //! Tab をこの画面で使う。既定のままだと QWidget::event が Tab を先に取って
     //! 次の部品へ焦点を移すので、keyPressEvent まで届かない。
@@ -894,8 +897,10 @@ private:
     void DrawFoldBands(QPainter& painter, int level) const;
     //! 残した寸法。測った点を結ぶ細い線と、両端の短い印、名前と値。
     void DrawMeasureOverlay(QPainter& painter) const;
+    bool AppendOrdinaryPointCandidate(const QPointF& position);
     void DrawKeptDimensions(QPainter& painter) const;
     void DrawSnap(QPainter& painter) const;
+    void DrawWorkPlaneCrossings(QPainter& painter) const;
     void DrawExtrudeHandle(QPainter& painter) const;
     //! 道具の下見の線。細い破線で出す。
     void DrawToolPreview(QPainter& painter) const;
@@ -1084,6 +1089,7 @@ private:
     std::function<std::optional<int>(const QPoint&, const std::vector<QString>&)>
         contextMenu_;
     bool candidateMenuOpen_ = false;
+    std::optional<std::size_t> ordinaryCurvePointCandidate_;
     //! 中ボタンで画面を動かしている最中か。
     //! 右ボタンはここに入らない。右はカメラを動かさない(ui-ux-integrated-spec §5.2)。
     bool panning_ = false;
@@ -1105,6 +1111,9 @@ private:
     std::optional<DirectionPick> directionPick_;
     [[nodiscard]] kachakacha::v2::app::HoverResult DirectionPointAt(const QPointF& position) const;
     void ClickDirectionPoint(const QPointF& position);
+    void AcceptDirectionPoint(const std::optional<kachakacha::v2::geometry::Vector3>& point,
+        const QPointF& position);
+    void AcceptListedDirectionPoint(const std::optional<kachakacha::v2::geometry::Vector3>& point);
     void DrawDirectionGuide(QPainter& painter) const;
     void UpdateDirectionPrompt();
     std::vector<kachakacha::v2::base::EntityId> referencePickIds_;

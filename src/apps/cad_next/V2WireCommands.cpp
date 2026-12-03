@@ -44,6 +44,7 @@
 namespace {
 
 using kachakacha::v2::domain::WireTransformMethod;
+using kachakacha::v2::document::OutputGroup;
 
 //! 台帳のIDと編集の対応。ここに無いものは線の編集ではない。
 struct WireEditBinding {
@@ -138,10 +139,9 @@ void KeepUneditedSegments(std::vector<kachakacha::v2::geometry::CurveSegment>& r
 auto EvaluateWireInputs(V2MainWindow& window,const kachakacha::v2::domain::TransformWireDefinition& definition,
     const std::vector<kachakacha::v2::geometry::CurveSegment>& curves,const kachakacha::v2::geometry::GeometryTolerance& tolerance)
 {
-    using Out=kachakacha::v2::base::Result<std::vector<kachakacha::v2::geometry::CurveSegment>>;
-    const auto prepared=definition.method==WireTransformMethod::Offset
-        ?V2OffsetTool::PrepareCurves(window,curves):Out::Success(curves);
-    return prepared.HasValue()?v2ui::EvaluateWireEdit(definition,prepared.Value(),tolerance):Out::Failure(prepared.Diagnostics());
+    return definition.method == WireTransformMethod::Offset
+        ? V2OffsetTool::Evaluate(window, definition, curves, tolerance)
+        : v2ui::EvaluateWireEdit(definition, curves, tolerance);
 }
 } // namespace
 
@@ -688,7 +688,6 @@ void V2MainWindow::RunWireTransform(
     // an input link prevents their removal and accumulates hidden copies per edit.
     for (const auto id : inputIds)
         if (std::find(consumed.begin(), consumed.end(), id) == consumed.end()) feature.inputEntityIds.push_back(id);
-    // 計算した形をそのまま持たせる。持たせないと、開き直したときに形が出ない。
     kachakacha::v2::domain::CreateWireDefinition wire;
     wire.segments = computed.Value();
     KeepUneditedSegments(wire.segments, selection, session_->Scene(), consumed, consumesFirstOnly);
@@ -702,10 +701,11 @@ void V2MainWindow::RunWireTransform(
     entity.id = ids_->NextTyped<kachakacha::v2::base::IdKind::Entity>();
     entity.kind = EntityKind::Wire;
     entity.displayName = labelJa.toStdString();
-    if (!inputIds.empty()) {
-        const auto* source = session_->GetDocument().FindEntity(inputIds.front());
-        if (source) { entity.groupId = source->groupId; entity.datum = source->datum;
-            entity.construction = source->construction; }
+    const auto* source = inputIds.empty() ? nullptr : session_->GetDocument().FindEntity(inputIds.front());
+    if (source) {
+        if (consumesInputs) entity.groupId = source->groupId;
+        entity.datum = source->datum;
+        entity.construction = source->construction;
     }
     entity.createdBy = feature.id;
     feature.outputs.push_back(FeatureOutput{"wire", entity.id, EntityKind::Wire});
@@ -715,7 +715,8 @@ void V2MainWindow::RunWireTransform(
     kachakacha::v2::document::Document::Transaction transaction(session_->GetDocument(),
         labelJa.toStdString());
     const auto added = session_->GetDocument().Run(
-        AddFeatureCommand(feature, {entity}, labelJa.toStdString()));
+        AddFeatureCommand(feature, {entity}, labelJa.toStdString(),
+            consumesInputs ? OutputGroup::PreserveExplicit : OutputGroup::ActiveByDefault));
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
         return;   // Transaction が捨てる
@@ -726,7 +727,9 @@ void V2MainWindow::RunWireTransform(
         AdoptCurrentDocument();
         return;
     }
-    AdoptCurrentDocument();
+    if (!consumesInputs && definition.method == WireTransformMethod::Offset) {
+        V2OffsetTool::AdoptAddedWires(*this, std::span{&entity.id, 1}, [this]{AdoptCurrentDocument();});
+    } else AdoptCurrentDocument();
     if (!consumesInputs) {
         SetStatus(QStringLiteral("%1: %2本の線を写しました。元の線は残っています。")
                 .arg(labelJa)
@@ -755,7 +758,7 @@ void V2MainWindow::RunWireTransformEach(
     using kachakacha::v2::domain::EntityKind;
     const std::vector<kachakacha::v2::base::EntityId> selected = viewport_->Selection().entityIds;
     auto& document = session_->GetDocument();
-    int made = 0;
+    std::vector<kachakacha::v2::base::EntityId> addedWires;
     bool failed = false;
     bool committed = false;
     {
@@ -797,11 +800,12 @@ void V2MainWindow::RunWireTransformEach(
             entity.kind = EntityKind::Wire;
             entity.displayName = source->displayName.empty() ? labelJa.toStdString() : source->displayName;
             entity.construction = source->construction;
-            entity.groupId = source->groupId;
+            if (consumesInputs) entity.groupId = source->groupId;
             entity.createdBy = feature.id;
             feature.outputs.push_back(
                 kachakacha::v2::domain::FeatureOutput{"wire", entity.id, EntityKind::Wire});
-            const auto added = document.Run(AddFeatureCommand(feature, {entity}, labelJa.toStdString()));
+            const auto added = document.Run(AddFeatureCommand(feature, {entity}, labelJa.toStdString(),
+                consumesInputs ? OutputGroup::PreserveExplicit : OutputGroup::ActiveByDefault));
             if (!added.committed) {
                 ReportDiagnostics(added.diagnostics);
                 failed = true;
@@ -810,18 +814,21 @@ void V2MainWindow::RunWireTransformEach(
             if (consumesInputs) {
                 RemoveConsumedWires({id});
             }
-            ++made;
+            addedWires.push_back(entity.id);
         }
-        committed = !failed && made > 0 && transaction.Commit();
+        committed = !failed && !addedWires.empty() && transaction.Commit();
     }
     // まとめが捨てられても通っても、いまの文書から画面を作り直す(途中で映した分を残さない)。
-    AdoptCurrentDocument();
+    if (committed && !consumesInputs && definition.method == WireTransformMethod::Offset) {
+        V2OffsetTool::AdoptAddedWires(*this, addedWires, [this]{AdoptCurrentDocument();});
+    } else AdoptCurrentDocument();
     if (!committed) {
         if (!failed) {
             SetStatus(labelJa + QStringLiteral(": 直せる線がありませんでした。何も変えていません。"));
         }
         return;
     }
+    const auto made = addedWires.size();
     SetStatus(consumesInputs
             ? QStringLiteral("%1: %2 本の線をそれぞれ直しました(1 回の取り消しで戻ります)。")
                   .arg(labelJa).arg(made)
@@ -983,7 +990,7 @@ namespace {
 
 bool V2MainWindow::TransformOneWire(
     const kachakacha::v2::domain::TransformWireDefinition& definition,
-    kachakacha::v2::base::EntityId entityId, const QString& labelJa)
+    kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource)
 {
     using kachakacha::v2::document::AddFeatureCommand;
     using kachakacha::v2::domain::Entity;
@@ -1026,12 +1033,13 @@ bool V2MainWindow::TransformOneWire(
         ? source->displayName
         : labelJa.toStdString();
     entity.construction = source != nullptr && source->construction;
-    entity.groupId = source != nullptr ? source->groupId : std::nullopt;
+    if (replacesSource && source) entity.groupId = source->groupId;
     entity.createdBy = feature.id;
     feature.outputs.push_back(FeatureOutput{"wire", entity.id, EntityKind::Wire});
 
     const auto added = session_->GetDocument().Run(
-        AddFeatureCommand(feature, {entity}, labelJa.toStdString()));
+        AddFeatureCommand(feature, {entity}, labelJa.toStdString(),
+            replacesSource ? OutputGroup::PreserveExplicit : OutputGroup::ActiveByDefault));
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
         return false;
@@ -1097,7 +1105,7 @@ void V2MainWindow::ApplyTransformPlan(
             }
             continue;
         }
-        if (!TransformOneWire(definition, entityId, label)) {
+        if (!TransformOneWire(definition, entityId, label, !plan.keepsSource)) {
             continue;
         }
         ++wires;
@@ -1190,7 +1198,7 @@ void V2MainWindow::ReplaceWireSegment(kachakacha::v2::base::EntityId entityId,
     feature.outputs.push_back(FeatureOutput{"wire", entity.id, EntityKind::Wire});
 
     const auto added = session_->GetDocument().Run(
-        AddFeatureCommand(feature, {entity}, label.toStdString()));
+        AddFeatureCommand(feature, {entity}, label.toStdString(), OutputGroup::PreserveExplicit));
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
         return;

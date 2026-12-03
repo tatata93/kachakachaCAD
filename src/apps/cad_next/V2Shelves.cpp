@@ -10,6 +10,7 @@
 #include "V2WorkPlaneRoleInputs.h"
 #include "V2SelectionRoleInputs.h"
 #include "V2ThickenDock.h"
+#include "V2ContactStopInput.h"
 #include "V2ThickenPreviewState.h"
 #include "V2SolidOutputPreview.h"
 #include "V2OverlapBrowser.h"
@@ -331,6 +332,13 @@ void V2MainWindow::BuildOutputShelves()
 void V2MainWindow::BuildThickenDock()
 {
     thickenDock_ = new V2ThickenDock(this);
+    thickenDock_->ContactStop()->changed = [this] { RefreshThickenAll(); };
+    thickenDock_->chooseLinearExtrusion = [this] { SwitchExtrusionDirectionMode(); };
+    thickenDock_->changeNormalDirection = [this](bool reversed) {
+        if (thicken_->reverseNormal == reversed) return;
+        thicken_->reverseNormal = reversed;
+        RefreshThickenAll();
+    };
     thickenDock_->SetReselectHandler([this] { ReselectThicken(); });
     thickenDock_->SetPlacementHandler(
         [this](kachakacha::v2::fabrication::ThicknessPlacement value) {

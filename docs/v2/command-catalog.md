@@ -27,10 +27,11 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 
 | ID | 表示名 | 入力/有効条件 | 結果 | 試験 |
 | --- | --- | --- | --- | --- |
-| `file.new` | 新規 | 常時。未保存変更は確認 | 空Document | AT-DOC-001 |
-| `file.open` | 開く | `.kcd2`、切替後`.kcd` | 検証後にDocument置換 | AT-EXP-001から003 |
+| `file.new` | 新規 | 常時。未保存の変更は復元用コピーへ保全 | 空Document | AT-DOC-001 |
+| `file.open` | 開く | `.kcd2`、切替後`.kcd` | 読込の検証と未保存変更の保全後にDocument置換 | AT-EXP-001から003 |
 | `file.save` | 保存 | 有効Document | 原子的保存 | AT-EXP-004 |
 | `file.save_as` | 名前を付けて保存 | 有効Document | 新しいパスへ原子的保存 | AT-EXP-004 |
+| `file.settings` | 設定 | なし | 自動保存の設定と復元用KCD2の別ウィンドウでの読込 | AT-EXP-019 |
 | `edit.undo` | 元に戻す | Undoあり | 直前transactionを戻す | AT-DOC-005 |
 | `edit.redo` | やり直す | Redoあり | 直前Undoを戻す | AT-DOC-005 |
 | `edit.delete` | 削除 | 消すものを1つ以上(線・面・作業平面・部品・近似モデル・生成物) | 選んだものを消す(何個でも 1 回の取り消し)。原点の平面と、下流があるものは理由を出して断る | AT-DOC-005 |
@@ -42,7 +43,7 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 | `view.fit_all` | 全体表示 | 可視幾何あり | cameraだけ変更 | AT-UIX-008 |
 | `view.align_selection` | 選択に正対 | 作業平面/立体の面/面/線のどれか。複数可 | camera(向き・注視点・倍率)だけ変更。**向きは、向きを持つ相手のうち最初の1つが決める。収まりは選んだもの全部が決める。** 向きの違うものが混じっていたら帯でそう言う | AT-UIX-008 |
 | `view.align_selection_back` | 反対側から正対 | 同上 | camera だけ変更(裏側から) | AT-UIX-008 |
-| `view.align_horizontal` | 画面の水平線を指定 | 3Dビュー上の始点・終点 | camera の画面内回転 | AT-UIX-008 |
+| `view.align_horizontal` | 画面の水平線を指定 | 3Dビューまたは左ペインから始点・終点 | camera の画面内回転 | AT-UIX-008 |
 | `view.align_workplane` | 正対 | 常時(作業中の作図面) | cameraだけ変更 | AT-UIX-008 |
 | `view.display_settings` | 表示設定 | 常時 | 表示属性だけ変更 | AT-UIX-010 |
 | `view.number_settings` | 数の設定 | 常時 | 数の棚を前に出すだけ | AT-UIX-010 |
@@ -106,7 +107,7 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 | `group.create` | グループを作る | 任意 | Groupを作りEntityのgroupIdを移す | AT-UIX-006 |
 | `group.dissolve` | グループを解く | グループの行 | Groupを消し中身は親へ | AT-UIX-006 |
 | `group.rename` | グループの名前を変える | グループの行 | Group displayName | AT-UIX-006 |
-| `grid.edit` | グリッド | 間隔、副点、原点、角度（数値・3Dビューの2点） | 表示とスナップの設定 | AT-UIX-005 |
+| `grid.edit` | グリッド | 間隔、副点、原点、角度（数値・3Dビューまたは左ペインから2点） | 表示とスナップの設定 | AT-UIX-005 |
 | `grid.move_origin` | グリッド原点を移動 | 原点handle、snap先 | Document settings | AT-UIX-005 |
 
 `draw.arc` の方式は `3点 / 両端と半径 / 始点と接線 / 始点と法線`。別コマンドIDへ分裂させず、
@@ -117,10 +118,10 @@ parameter schemaのdiscriminatorにする。
 | ID | 表示名 | 入力/主要パラメータ | 出力 | 試験 |
 | --- | --- | --- | --- | --- |
 | `surface.gpt_create` | 曲線から近似面 | 独立した面生成。外周と内部線を既定で自動判別し、候補切替・番号/色/方向矢印・線クリックで手動修正。閉じた外周＋任意の内部線（近似）、または2つ以上の断面。入力一覧・順番・反転・標本偏差の最大/RMS付きプレビュー・確定・取消 | GuideSurface | AT-GPT-S001, AT-GPT-S002 |
-| `surface.from_lines` | 面にする | ツール先行→線を追加・解除→Enter。選択先行も可。離れた区間を含むWireは24区間まで実接続で検出（曲面は近似、G0、未使用区間を明示。面の実形状を下見表示し、計算中/生成不可を表示。複数候補の作成対象・方式・張り方を選択。滑らかなドーム（近似）は断面の丸みを広げる。G0境界のみ、内部ガイド/G1/G2は明示拒否。不要な区画は作るを外す）。選んだ線(端点のつながりから閉じた輪を全部見つける。平面 / 4 辺で平らでない → 四辺面 / それ以外 → 境界面 / 輪が無ければロフト)。T 字で線を分ける。端が離れていれば 寄せるか そのまま。輪ごとに作り方を変えられる。元の線は残す。近道 Shift+F | GuideSurface(輪ごとに 1 枚) | AT-GEO-001, AT-GEO-002, AT-GEO-008 |
+| `surface.from_lines` | 面にする | ツール先行→線を追加・解除→Enter。選択先行も可。離れた区間を含むWireは24区間まで実接続で検出（曲面は近似、G0、未使用区間を明示。面の実形状を下見表示し、計算中/生成不可を表示。複数候補の作成対象・方式・張り方を選択。元の面の曲率を使う候補では選択した閉じた穴輪郭だけを既定で使う。既存の穴を保持した切り出しも選べる。滑らかなドーム（近似）は断面の丸みを広げる。G0境界のみ、内部ガイド/G1/G2は明示拒否。不要な区画は作るを外す）。選んだ線(端点のつながりから閉じた輪を全部見つける。平面 / 4 辺で平らでない → 四辺面 / それ以外 → 境界面 / 輪が無ければロフト)。T 字で線を分ける。端が離れていれば 寄せるか そのまま。輪ごとに作り方を変えられる。元の線は残す。近道 Shift+F | GuideSurface(輪ごとに 1 枚) | AT-GEO-001, AT-GEO-002, AT-GEO-008 |
 | `surface.create` | 面を作る | 選んだ線・面、作り方(推奨あり)、役割スロット、断面順 | GuideSurface | AT-GEO-001から006, AT-GEO-008, AT-UIX-007 |
-| `surface.match` | 面を合わせる | 道具から始める。直す面の縁 → 合わせ先の縁(面の縁の近くを押す)、G0/G1/G2 | GuideSurface(新しい面。元の面は残す) | AT-SRF-005 |
-| `surface.bridge` | 面をつなぐ | 道具から始める。縁 A → 縁 B、両端の G0/G1/G2、張りの強さ | GuideSurface | AT-SRF-006 |
+| `surface.match` | 面を合わせる | 道具から始める。直す面の縁 → 合わせ先の縁、G0/G1/G2。3Dビューで縁の近くを押すか、左一覧の右クリック「部分を指定」→「縁」から選ぶ | GuideSurface(新しい面。元の面は残す) | AT-SRF-005 |
+| `surface.bridge` | 面をつなぐ | 道具から始める。縁 A → 縁 B、両端の G0/G1/G2、張りの強さ。縁は「面を合わせる」と同じ入口から指定する | GuideSurface | AT-SRF-006 |
 | `surface.refit` | 面を整える | 道具から始める。面 1〜任意、許容(mm)。1 枚ずつ作り直す | GuideSurface(面ごと) | AT-SRF-007 |
 | `surface.mirror` | 対称に写す | 道具から始める。面 1〜任意、対称面(車体の中心 / X=0 / Z=0 / 作業平面)。近道 Shift+M(M は測定) | GuideSurface(面ごと) | AT-SRF-008 |
 | `surface.iso_curves` | U/V 線を取り出す | 道具から始める。面 1〜任意、向き(U/V/両方)と本数 | Wire | AT-SRF-009 |
@@ -139,8 +140,8 @@ parameter schemaのdiscriminatorにする。
 | `wire.project_surface` | 面へ投影 | 未選択から開始可能。ワイヤーと形状ガイド／ソリッドの選択フェイス／作業面 | 方向／巻付け／最近点の3方式。方向は入力別指定、複数面対応。選択面だけの3Dプレビューを確認しEnter。既定は独立した編集可能ワイヤーで、読み取り専用も選べる。Escはツール・設定を維持 | AT-FAB-013, AT-SRF-010, PROJ |
 | `part.extrude` | 押し出し | 道具→閉輪郭/形状ガイド面。方向の直線、反転、距離/両側、面/線の斜面/端点/点の終端（[仕様](ui-redesign/EXTRUDE_EXTENSIONS.md)） | Part/GuideSurface/Wire/Part+Wire | AT-EXT-001から008, AT-UIX-013 |
 | `part.curved_emboss` | 曲面押し出し（近似） | 支持面1面→閉輪郭→高さ・抜き勾配/斜めの独立ボタン→下見→Enter | 固定Part/Wire/Part+Wire | AT-EXT-001 |
-| `part.fillet` | フィレット(立体の辺) | 道具から始める。部品 1(3Dで辺の近くを押す)、辺 1以上(何本でも。押し直すと外れる)、半径 | 丸めた Part(EdgeFinish。辺は真ん中の点で持ち、開き直したら同じ辺を丸め直す。元の部品は隠す)。大きすぎれば KER-R001、辺が無ければ KER-R002 | AT-FIN-001 |
-| `part.chamfer` | 面取り(立体の辺) | 道具から始める。部品 1、辺 1以上、距離(両側に同じ) | 落とした Part(EdgeFinish)。同上 | AT-FIN-001 |
+| `part.fillet` | フィレット(立体の辺) | 部品 1、辺 1以上、半径。辺は3Dビューか左一覧の右クリック「部分を指定」→「辺」から指定する。選んだ辺をもう一度指定すると外れる | 丸めた Part(EdgeFinish。辺は真ん中の点で持ち、開き直したら同じ辺を丸め直す。元の部品は隠す)。大きすぎれば KER-R001、辺が無ければ KER-R002 | AT-FIN-001 |
+| `part.chamfer` | 面取り(立体の辺) | 部品 1、辺 1以上、距離(両側に同じ)。辺の指定はフィレットと同じ | 落とした Part(EdgeFinish)。同上 | AT-FIN-001 |
 | `part.shell` | 中空化(面を開けて厚みを残す) | 道具から始める。部品 1(3Dで開けたい面を押す)、抜く面 1以上(何枚でも。押し直すと外れる)、肉厚 | 内側へ肉厚を残した Part(ShellSplit method=0。面は面の上の点で持ち、開き直したら同じ面を抜き直す。元の部品は隠す)。作れなければ KER-H001、面が無ければ KER-H002 | AT-FIN-002 |
 | `part.split` | 分割(立体を平面で2つに) | 道具から始める。部品 1、平面 = いまの作業平面(棚の「ずらす」で法線の向きへ動かす) | 両側 2 つの Part(ShellSplit method=1、side=+1/-1。平面の点と法線を持つ。元の部品は隠す)。平面が部品を通らなければ KER-H005 | AT-FIN-003 |
 | `part.revolve` | 回転体(立体) | 道具から始める(0個から押せる)。閉じた輪郭 1以上(外周と穴)+ 回転軸の直線 1、作り方(全回転/角度指定/対称回転)、操作(新しい部品/足す/引く。足す・引くは相手の Part 1) | Part(CreateSolid。体積は Pappus の予測と突き合わせ、合わなければ KER-O002 で断る)。1 回で戻る | AT-SOL-001 |

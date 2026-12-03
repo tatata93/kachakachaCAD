@@ -186,6 +186,7 @@ HoverResult DrawingSession::Evaluate(const ScreenPoint& pointer, bool keepHold)
 {
     HoverResult result;
     SnapSettings settings = snapSettings_;
+    settings.includeScreenIntersections = false;
     if (DrawingPlaneLimited()) settings.limitPlane = scene_.workPlane;
     // 直前に置いた点があれば、接点と垂足の基準にする。
     if (!session_->Points().empty()) {

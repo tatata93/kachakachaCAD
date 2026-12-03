@@ -1,5 +1,6 @@
 #include "V2Viewport.h"
 #include "V2DocumentTiming.h"
+#include "V2PointPicking.h"
 #include "V2ToolSelection.h"
 #include "V2DrawingSelection.h"
 #include "V2RenderSelection.h"
@@ -11,6 +12,56 @@
 #include <algorithm>
 #include <utility>
 #include <cmath>
+
+namespace {
+kachakacha::v2::app::PickCandidate PickOf(const kachakacha::v2::app::SelectionRef& ref)
+{
+    using namespace kachakacha::v2;
+    app::PickCandidate pick;
+    pick.entityId = ref.entityId;
+    pick.kind = ref.kind;
+    pick.segmentId = ref.segmentId.value_or(base::SegmentId{});
+    pick.subshapeKey = ref.subshapeKey;
+    pick.curveParameter = ref.curveParameter;
+    pick.hitPoint = ref.hitPoint;
+    pick.distancePx = ref.screenDistancePx;
+    pick.pickedFaceIndex = ref.pickedFaceIndex;
+    pick.profileSeed = ref.profileSeed;
+    return pick;
+}
+
+std::optional<V2Viewport::PickedPoint> ResolveTreePoint(const V2Viewport& viewport,
+    const kachakacha::v2::app::DrawingSession& session,
+    const kachakacha::v2::app::SelectionSet& selection)
+{
+    using namespace kachakacha::v2;
+    if (selection.entityIds.size() != 1) return std::nullopt;
+    const auto id = selection.entityIds.front();
+    if (selection.ordered.size() == 1 && selection.ordered.front().entityId == id
+        && selection.ordered.front().kind == app::SelectionElementKind::Vertex
+        && viewport.EntityShown(id)) {
+        auto pick = PickOf(selection.ordered.front());
+        const auto& curves = session.Scene().curves;
+        const auto curve = std::find_if(curves.begin(), curves.end(), [&](const auto& item) {
+            return item.entityId == id && item.segmentId == pick.segmentId;
+        });
+        if (curve != curves.end() && pick.curveParameter
+            && *pick.curveParameter >= 0 && *pick.curveParameter <= 1) {
+            pick.hitPoint = curve->segment.Evaluate(*pick.curveParameter);
+            pick.kind = app::SelectionElementKind::Edge;
+            return V2Viewport::PickedPoint{pick.hitPoint, pick};
+        }
+    }
+    const auto& document = session.GetDocument();
+    const auto* entity = document.FindEntity(id);
+    const auto* feature = entity ? document.FindFeature(entity->createdBy) : nullptr;
+    const auto* point = feature && feature->enabled
+        ? std::get_if<domain::CreatePointDefinition>(&feature->definition) : nullptr;
+    if (point && entity->kind == domain::EntityKind::Point)
+        return V2Viewport::PickedPoint{point->positionMm, std::nullopt};
+    return std::nullopt;
+}
+}
 
 void v2ui::AppendReferencePlaneCandidates(const std::vector<V2Viewport::WorkPlaneView>& planes,
     const kachakacha::v2::geometry::ScreenMapping& mapping,double width,double tolerance,
@@ -39,8 +90,35 @@ void v2ui::AppendReferencePlaneCandidates(const std::vector<V2Viewport::WorkPlan
     }
 }
 
+bool V2Viewport::AppendOrdinaryPointCandidate(const QPointF& position)
+{
+    using namespace kachakacha::v2;
+    if (session_->CurrentTool() != modeling::DrawingTool::Select
+        || toolPickActive_ || ReferencePickPending() || PointInputActive() || V2ToolSelection::Active(*this)) return false;
+    if (!std::any_of(cycle_.candidates.begin(), cycle_.candidates.end(), [this](const auto& item) {
+            const auto* entity = session_->GetDocument().FindEntity(item.entityId);
+            return entity && entity->kind == domain::EntityKind::Wire;
+        })) return false;
+    std::optional<app::PickCandidate> onCurve;
+    (void)v2ui::ReferencePointAt(*this, session_->Scene(),
+        session_->GetDocument().Snapshot().settings.tolerance, position, false, &onCurve, false);
+    if (!onCurve || !onCurve->curveParameter) return false;
+    const auto* entity = session_->GetDocument().FindEntity(onCurve->entityId);
+    if (!entity || entity->kind != domain::EntityKind::Wire) return false;
+    onCurve->kind = app::SelectionElementKind::Vertex;
+    const auto duplicate = std::any_of(cycle_.candidates.begin(), cycle_.candidates.end(),
+        [&](const auto& item) {
+            return item.kind == onCurve->kind && item.entityId == onCurve->entityId
+                && item.segmentId == onCurve->segmentId && item.curveParameter == onCurve->curveParameter;
+        });
+    if (duplicate) return false;
+    cycle_.candidates.push_back(*onCurve);
+    return true;
+}
+
 void V2Viewport::SetSelection(kachakacha::v2::app::SelectionSet selection)
 {
+    using namespace kachakacha::v2;
     V2DocumentTiming timing("viewport-selection");timing.Mark("begin");
     const bool treeInput=property("treePickInput").toBool();
     const bool treeToolInput=property("treeToolInput").toBool();
@@ -48,21 +126,19 @@ void V2Viewport::SetSelection(kachakacha::v2::app::SelectionSet selection)
     setProperty("treeInputModifiers",{});
     setProperty("treePickInput",false); // Consume before callbacks can re-enter selection.
     setProperty("treeToolInput",false);
-    if(treeInput && !V2ToolSelection::Active(*this) && pickHandler_) {
-        if(selection.entityIds.size()==1) {
-            const auto id=selection.entityIds.front();
-            const auto* entity=session_->GetDocument().FindEntity(id);
-            const auto* feature=entity?session_->GetDocument().FindFeature(entity->createdBy):nullptr;
-            const auto* point=feature&&feature->enabled
-                ?std::get_if<kachakacha::v2::domain::CreatePointDefinition>(&feature->definition):nullptr;
-            if(point && entity->kind==kachakacha::v2::domain::EntityKind::Point) {
-                PickedPoint picked;picked.point=point->positionMm;
-                auto handler=std::move(pickHandler_);pickHandler_=nullptr;setProperty("pointPickPrompt",{});
-                status_="点を指定しました。";if(statusCallback_)statusCallback_(status_);
-                handler(picked);RefreshCursorShape();update();return;
-            }
+    if(treeInput && !V2ToolSelection::Active(*this) && (pickHandler_ || directionPick_)) {
+        const auto picked = ResolveTreePoint(*this, *session_, selection);
+        if (directionPick_) {
+            AcceptListedDirectionPoint(picked ? std::optional{picked->point} : std::nullopt);
+            return;
         }
-        status_="点の項目を選んでください。線の端点・交点・面上の位置は3Dビューで指定できます。";
+        if (picked) {
+            auto handler=std::move(pickHandler_);pickHandler_=nullptr;setProperty("pointPickPrompt",{});
+            ForgetPickCycle();
+            status_="点を指定しました。";if(statusCallback_)statusCallback_(status_);
+            handler(*picked);RefreshCursorShape();update();return;
+        }
+        status_="作図点を選ぶか、左一覧の「部分を指定」から線上の点を指定してください。";
         if(statusCallback_)statusCallback_(status_);update();return;
     }
     if(treeInput && !V2ToolSelection::Active(*this) && referencePickHandler_) {
@@ -76,18 +152,17 @@ void V2Viewport::SetSelection(kachakacha::v2::app::SelectionSet selection)
     }
     if (elementPickHandler_ && !V2ToolSelection::Active(*this)) {
         for (const auto& ref : selection.ordered) {
-            kachakacha::v2::app::PickCandidate pick;
-            pick.entityId = ref.entityId; pick.kind = ref.kind;
-            pick.pickedFaceIndex = ref.pickedFaceIndex; pick.hitPoint = ref.hitPoint;
-            pick.segmentId = ref.segmentId.value_or(kachakacha::v2::base::SegmentId{}); pick.subshapeKey = ref.subshapeKey;
-            if (AcceptElementPick(pick)) return;
+            if (AcceptElementPick(PickOf(ref))) return;
         }
         for (const auto& id : selection.entityIds) {
+            if (treeInput && std::any_of(selection.ordered.begin(),selection.ordered.end(),[id](const auto& ref) {
+                    return ref.entityId==id && ref.kind!=app::SelectionElementKind::Object;
+                })) continue;
             kachakacha::v2::app::PickCandidate pick; pick.entityId = id;
             if (AcceptElementPick(pick)) return;
         }
         if(treeInput) {
-            status_="この項目全体は現在の入力には使えません。必要な面・辺などは3Dビューで選んでください。";
+            status_="一覧の右クリックで面・辺を指定するか、3Dビューで位置を指定してください。";
             if(statusCallback_)statusCallback_(status_);update();
         }
         return;
@@ -96,7 +171,17 @@ void V2Viewport::SetSelection(kachakacha::v2::app::SelectionSet selection)
     if(treeToolInput&&!V2ToolSelection::Active(*this)&&toolPickActive_) {
         const auto requested=SelectionModeFor(treeModifiers);
         if(selection.entityIds.size()==1) {
-            kachakacha::v2::app::PickCandidate pick;pick.entityId=selection.entityIds.front();
+            app::PickCandidate pick;
+            pick.entityId=selection.entityIds.front();
+            if (selection.ordered.size()==1 && selection.ordered.front().entityId==pick.entityId)
+                pick=PickOf(selection.ordered.front());
+            if (pick.kind!=app::SelectionElementKind::Object && toolCandidateFilter_
+                && !toolCandidateFilter_(pick)) {
+                status_="この部分は現在の入力に使用できません。";
+                if (statusCallback_) statusCallback_(status_);
+                update();
+                return;
+            }
             const auto mode=ModeForTogglePick(pick,ModeForToolPick(pick,requested));
             selection=kachakacha::v2::app::ApplySelection(selection_,pick,mode);
         } else if(requested==kachakacha::v2::app::SelectionMode::Toggle) {

@@ -43,6 +43,8 @@ DISPLAY={i for i in DETAILS if i.startswith('view.')}|{'snap.toggle','selection.
 FILE={i for i in DETAILS if i.startswith('file.')}|{'instructions.save','instructions.open','instructions.model_file','instructions.image','instructions.pdf'}
 
 def finish(ident):
+    if ident=='file.settings':
+        return '保存方式を選び、適用を押します。定期保存先で対象を確認できます。復元する場合は一覧で日時と図面名を確認して「復元用コピーを開く」を押します。','適用後は再起動しても設定が続きます。自動保存を止めるには、有効のチェックを外して適用します。'
     if ident in ('file.new','file.open'):
         return '未保存変更の確認が出たら内容を読み、必要なら保存します。新規は新しい文書へ、開くは選んだファイルの文書へ切り替わります。','ファイル選択や保存確認の段階では取消できます。保存していない元文書を破棄しないようにしてください。'
     if ident in ('edit.undo','edit.redo'):
@@ -99,6 +101,8 @@ def image(name,caption,prefix='../images/'):
     return f'<figure><a href="{prefix}{name}"><img loading="lazy" src="{prefix}{name}" alt="{e(caption)}"></a><figcaption>{e(caption)} 画像を押すと原寸で開きます。</figcaption></figure>'
 
 def ui_figure(ident,name,phase=''):
+    if ident=='file.settings':
+        return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="自動保存の設定と復元用コピー一覧"></a><figcaption>保存間隔と保存方式を選んで適用します。下の一覧から復元用コピーを開けます。この図は設定例です。復元した図面の完成画像とは限りません。</figcaption></figure>'''
     return f'''<figure class="screen-map"><a href="../tool-screens/{ident}.png"><img loading="lazy" src="../tool-screens/{ident}.png" alt="{e(name)}の画面構成の参考"></a><figcaption><b>画面の読む順：</b>上部で道具 → 右ペインで現在の役割と数値 → 中央の強調 → 下部の状態・確定。右の項目が見えない時はペイン内をスクロールします。<br>この実画面は既存操作試験の一場面で、下の数値例の完成画像とは限りません。{e(phase)}</figcaption></figure>'''
 
 def variant_figure(ident,index,title,unavailable=False):
@@ -149,7 +153,9 @@ def render_page(row,recipe,variants,evidence,variant_figures):
             steps+=f'<li id="step-{i}"><h3>{i}　{e(action)}</h3><p class="checkpoint"><b>この段階で確認：</b>{e(check)}</p></li>'
     entry_image=HERE/'tool-entry-screens'/f'{ident}.png'
     if entry_image.is_file():
-        path_html+=f'<figure><a href="../tool-entry-screens/{ident}.png"><img loading="lazy" src="../tool-entry-screens/{ident}.png" alt="{e(name)}をボタンと同じ入口で開いた画面"></a><figcaption>対象未選択でこの機能を開いた実画面（2026-10-19）。入口・入力欄の確認用です。下の練習例の生成結果ではありません。</figcaption></figure>'
+        caption = ('ファイルメニューから開いた設定の初期画面です。' if ident == 'file.settings'
+                   else '対象未選択でこの機能を開いた実画面（2026-10-19）。入口・入力欄の確認用です。下の練習例の生成結果ではありません。')
+        path_html+=f'<figure><a href="../tool-entry-screens/{ident}.png"><img loading="lazy" src="../tool-entry-screens/{ident}.png" alt="{e(name)}をボタンと同じ入口で開いた画面"></a><figcaption>{caption}</figcaption></figure>'
     example=''
     if ident in EXAMPLES:
         example='<aside class="worked-example"><h2>実画面で最後までたどる作業例</h2>'+''.join(f'<p><a class="lesson-button" href="../{link}">{e(label)}</a></p>' for link,label in EXAMPLES[ident])+'</aside>'

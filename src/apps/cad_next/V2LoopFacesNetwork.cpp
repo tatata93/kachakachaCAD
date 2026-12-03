@@ -3,6 +3,7 @@
 #include "kachakacha/app/SurfaceNetwork.h"
 #include "kachakacha/app/LoopGraph.h"
 #include "kachakacha/app/ProfileNetwork.h"
+#include "kachakacha/app/PlanarBoundaryAlignment.h"
 #include "kachakacha/geometry/WireEdit.h"
 #include "kachakacha/geometry/WireChain.h"
 #include "kachakacha/geometry/CurveIntersection.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <QString>
 
 namespace {
@@ -18,12 +20,42 @@ bool WithinSamplingBudget(const geometry::CurveSegment& curve)
 {
     return curve.Kind()!=geometry::CurveKind::CubicBSpline||curve.ControlPoints().size()<=4098;
 }
+
+bool SameCircularInterval(const geometry::CurveSegment& first, const geometry::CurveSegment& second, double epsilon)
+{
+    using K = geometry::CurveKind;
+    using geometry::Distance;
+    const auto circular = [](K kind) { return kind == K::Circle || kind == K::CircularArc; };
+    if (!circular(first.Kind()) || !circular(second.Kind())) return false;
+    const double radius = std::max(first.Radius(), second.Radius());
+    const double originError = Distance(first.Center(), second.Center()) + std::abs(first.Radius() - second.Radius());
+    const double angleError = std::abs(std::abs(first.SweepAngleRad()) - std::abs(second.SweepAngleRad()));
+    if (originError + radius * angleError > epsilon) return false;
+    const auto frame = [](const geometry::CurveSegment& arc, bool reverse) {
+        const auto axisX = arc.ReferenceDirection();
+        const auto axisY = geometry::Cross(arc.Normal(), axisX);
+        const double angle = arc.StartAngleRad() + (reverse ? arc.SweepAngleRad() : 0.0);
+        const double x = std::cos(angle), y = std::sin(angle);
+        const double sign = (arc.SweepAngleRad() < 0) != reverse ? -1.0 : 1.0;
+        return std::pair{axisX*x + axisY*y, (axisY*x - axisX*y)*sign};
+    };
+    const auto [a, da] = frame(first, false);
+    for (const bool reverse : {false, true}) {
+        const auto [b, db] = frame(second, reverse);
+        const double axesError = std::hypot(Distance(a, b), Distance(da, db));
+        // Bound the displacement at every parameter, including reversed arcs.
+        if (originError + radius * (angleError + axesError) <= epsilon) return true;
+    }
+    return false;
+}
+
 // Seed every spline span: five global samples can miss an intervening bend.
 // Two spline projections may have one shared endpoint and a slightly different
 // terminal parameter. The whole span must remain inside the document join
 // tolerance; nearby straight branches are never merged by this allowance.
 bool SameInterval(const geometry::CurveSegment& a,const geometry::CurveSegment& b,double epsilon,double joinTolerance)
 {
+    if (SameCircularInterval(a, b, epsilon)) return true;
     const auto& ac=a.ControlPoints();const auto& bc=b.ControlPoints();
     if(a.Kind()==b.Kind()&&!ac.empty()&&ac.size()==bc.size()){
         bool same=true,reverse=true;
@@ -249,11 +281,19 @@ app::LoopFacePlan NetworkDisplayPlan(const std::vector<modeling::GuideTable>& ta
     if(holeCount)plan.summaryJa+="。穴 "+std::to_string(holeCount)+"個";
     for(const auto& table:tables)for(const auto& row:table.rows)
         if(row.role==modeling::ChainRole::SourceSurface&&!row.sourceLabels.empty())
-            plan.summaryJa+="。元の面「"+row.sourceLabels.front()+"」の形を保持";
+            plan.summaryJa+="。切り出しでは元の面「"+row.sourceLabels.front()+"」の形を保持";
     if(notch)plan.summaryJa+="。面の境界に接する輪郭を切り欠きとして保持";
     if (unused)
         plan.summaryJa += "。輪に使わない区間 " + std::to_string(unused) + "（元の線は保持）";
     return plan;
+}
+
+bool NetworkHasOpenings(const std::vector<modeling::GuideTable>& tables)
+{
+    return std::any_of(tables.begin(),tables.end(),[](const auto& table){
+        return std::any_of(table.rows.begin(),table.rows.end(),
+            [](const auto& row){return row.role==modeling::ChainRole::HoleBoundary;});
+    });
 }
 
 // Work on exact original curve values. A duplicate and a dangling overlap tail
@@ -309,7 +349,7 @@ app::SurfaceNetworkPlan IndependentPlanarHoles(const std::vector<app::RoleWire>&
     const geometry::GeometryTolerance& tolerance);
 // 接触網の出自、閉路基底、穴の所属を一貫して検証するため処理順をまとめる。
 app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source,
-    const geometry::GeometryTolerance& tolerance)
+    const geometry::GeometryTolerance& tolerance, bool& missingOpeningBoundary)
 {
     struct Run {std::vector<geometry::CurveSegment> curves;std::vector<base::EntityId> ids;};
     std::vector<modeling::SnapCurve> original;
@@ -430,6 +470,7 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
     std::vector<std::vector<geometry::Point2>> windowPolygons;
     for(const auto& w:windows)windowPolygons.push_back(geometry::ProjectToFrame(geometry::SampleChain(w.curves,tolerance.interactiveJoinMm*.125),frame));
     std::vector<bool> isWindow(windows.size());
+    bool hasIndependentLoop = false;
     for(std::size_t i=0;i<windows.size();++i){
         bool touches=false;
         for(const auto& own:windows[i].curves)for(const auto& other:original){
@@ -439,7 +480,7 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         }
         // Independent holes and islands are classified together by the existing
         // containment tree below; only touching contours are subtracted here.
-        if(!touches)continue;
+        if(!touches){hasIndependentLoop=true;continue;}
         app::ProfileRegion region;region.plane=plane;region.frame=frame;region.outer.planar=windowPolygons[i];
         for(const auto& p:windowPolygons[i])region.outer.sampled.push_back(frame.origin+frame.uDirection*p.u+frame.vDirection*p.v);
         const auto interior=geometry::ProjectToFrame({app::ProfileRegionInterior(region)},frame).front();
@@ -451,7 +492,18 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         for(const auto& cycle:cycles){const auto polygon=geometry::ProjectToFrame(app::CycleRing(edges,cycle),frame);
             if(std::abs(geometry::SignedArea(polygon))>size+tolerance.modelLinearMm&&includes(polygon,interior))isWindow[i]=true;}
     }
+    const auto inExcludedOpening = [&](const std::vector<geometry::Vector3>& points) {
+        if (points.empty()) return false;
+        const auto flat = geometry::ProjectToFrame(points, frame);
+        for (std::size_t i = 0; i < windows.size(); ++i)
+            if (isWindow[i] && std::all_of(flat.begin(), flat.end(), [&](const auto& point) {
+                return includes(windowPolygons[i], point);
+            })) return true;
+        return false;
+    };
     std::vector<std::vector<bool>> basis(chains.size());
+    std::vector<bool> materialEdges(chains.size());
+    bool adjacentMaterial = false;
     app::SurfaceNetworkPlan result;bool removedWindow=false;
     for(const auto& cycle:cycles){
         modeling::GuideTableRow row;
@@ -483,13 +535,16 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
             for(std::size_t j=i;j<mask.size();++j)mask[j]=mask[j]!=basis[i][j];
         }
         if(!independent)continue;
-        const auto flat=geometry::ProjectToFrame(points,frame);bool window=false;
-        for(std::size_t i=0;i<windows.size();++i)if(isWindow[i])
-            window=window||std::all_of(flat.begin(),flat.end(),[&](const auto& p){return includes(windowPolygons[i],p);});
-        if(window){removedWindow=true;continue;}
+        if(inExcludedOpening(points)){removedWindow=true;continue;}
+        for (const auto edge : cycle.edges) {
+            adjacentMaterial = adjacentMaterial || materialEdges[edge];
+            materialEdges[edge] = true;
+        }
         result.tables.push_back(std::move(table));
     }
-    if(removedWindow&&result.tables.size()>1){
+    // The contact solver already split adjacent material and removed the void.
+    // Treating those adjacent boundaries as fresh input recreates the void as a face.
+    if(removedWindow&&result.tables.size()>1&&(!adjacentMaterial||hasIndependentLoop)){
         base::DeterministicIdGenerator ids{81286};std::vector<app::RoleWire> loops;
         std::vector<std::pair<base::EntityId,std::vector<base::EntityId>>> sources;
         for(const auto& table:result.tables){
@@ -500,6 +555,15 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         }
         auto grouped=IndependentPlanarHoles(loops,exact);
         if(grouped.tables.empty())grouped=app::PlanSurfaceNetwork(loops,exact);
+        std::erase_if(grouped.tables, [&](const auto& table) {
+            std::vector<geometry::Vector3> outline;
+            for (const auto& row : table.rows) {
+                if (row.role != modeling::ChainRole::OuterBoundary && row.role != modeling::ChainRole::BoundarySide) continue;
+                const auto points = geometry::SampleChain(row.segments, tolerance.interactiveJoinMm * .125);
+                outline.insert(outline.end(), points.begin(), points.end());
+            }
+            return inExcludedOpening(outline);
+        });
         if(grouped.tables.empty())return {};
         for(auto& table:grouped.tables)for(auto& row:table.rows){
             std::vector<base::EntityId> restored;
@@ -510,7 +574,25 @@ app::SurfaceNetworkPlan SelectedNotches(const std::vector<app::RoleWire>& source
         }
         result=std::move(grouped);
     }
-    return removedWindow&&!result.tables.empty()?result:app::SurfaceNetworkPlan{};
+    if (!removedWindow || result.tables.empty()) return {};
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        if (!isWindow[i]) continue;
+        const auto& ids = windows[i].ids;
+        const bool retained = std::any_of(result.tables.begin(), result.tables.end(), [&](const auto& table) {
+            return std::any_of(table.rows.begin(), table.rows.end(), [&](const auto& row) {
+                return std::any_of(row.sourceWireIds.begin(), row.sourceWireIds.end(), [&](const auto& id) {
+                    return std::find(ids.begin(), ids.end(), id) != ids.end();
+                });
+            });
+        });
+        // Removing a void from the cycle basis does not guarantee that the
+        // remaining material boundaries actually include the selected opening.
+        if (!retained) {
+            missingOpeningBoundary = true;
+            return {};
+        }
+    }
+    return result;
 }
 
 app::SurfaceNetworkPlan IndependentPlanarHoles(const std::vector<app::RoleWire>& wires,
@@ -554,13 +636,82 @@ app::SurfaceNetworkPlan IndependentPlanarHoles(const std::vector<app::RoleWire>&
     return result;
 }
 
+bool HasOpenInnerBoundary(const std::vector<app::RoleWire>& prepared,
+    const std::vector<bool>& anchoredArcs, const geometry::GeometryTolerance& tolerance)
+{
+    modeling::SnapScene scene;
+    base::DeterministicIdGenerator ids{81927};
+    for (const auto& wire : prepared) for (const auto& curve : wire.segments)
+        scene.curves.push_back({wire.id, ids.NextTyped<base::IdKind::Segment>(), curve});
+    auto exact = tolerance;
+    exact.interactiveJoinMm = exact.modelLinearMm;
+    std::vector<geometry::CurveSegment> kept, omitted;
+    std::vector<std::vector<geometry::CurveSegment>> loops;
+    for (const auto& boundary : app::DetectSpatialBoundaries(scene, exact)) {
+        loops.push_back(boundary.segments);
+        kept.insert(kept.end(), boundary.segments.begin(), boundary.segments.end());
+    }
+    if (kept.empty()) return false;
+    // Require an original coplanar arc inside the enclosing loop. This
+    // projection alone is not evidence that an offset work layer is a hole.
+    for (std::size_t i = 0; i < scene.curves.size(); ++i) {
+        const auto& curve = scene.curves[i].segment;
+        if (anchoredArcs[i] && std::none_of(kept.begin(), kept.end(), [&](const auto& boundary) {
+                return SameInterval(curve, boundary, exact.modelLinearMm, exact.modelLinearMm);
+            })) omitted.push_back(curve);
+    }
+    return !OmittedInputsAllowed(kept, omitted, tolerance, loops);
+}
+
+app::SurfaceNetworkPlan PlanarHoleWithAlignedEnds(const std::vector<app::RoleWire>& wires,
+    const geometry::GeometryTolerance& tolerance, double& maximumMovement, bool& openInner)
+{
+    std::vector<const geometry::CurveSegment*> curves;
+    for (const auto& wire : wires)
+        for (const auto& curve : wire.segments) curves.push_back(&curve);
+    for (const auto* reference : app::detail::PlanarBoundaryReferenceArcs(curves)) {
+        auto alignment = app::detail::ProjectPlanarBoundaryEnds(curves, *reference, tolerance);
+        if (!alignment) continue;
+        auto prepared = wires;
+        std::vector<const geometry::CurveSegment*> anchoredArcs;
+        std::size_t index = 0;
+        for (auto& wire : prepared) for (auto& curve : wire.segments) {
+            curve = std::move(alignment->curves[index]);
+            if (alignment->anchoredArcs[index]) anchoredArcs.push_back(&curve);
+            ++index;
+        }
+        if (!alignment->closesAllEnds) {
+            if (!openInner && alignment->maximumMovementMm > tolerance.modelLinearMm)
+                openInner = HasOpenInnerBoundary(prepared, alignment->anchoredArcs, tolerance);
+            continue;
+        }
+        auto plan = IndependentPlanarHoles(prepared, tolerance);
+        if (plan.tables.size() != 1 || plan.tables.front().rows.size() < 2) continue;
+        // Each boundary needs a circular span already on this reference plane.
+        const auto anchored = [&](const auto& row) {
+            return std::any_of(row.segments.begin(), row.segments.end(), [&](const auto& curve) {
+                return std::any_of(anchoredArcs.begin(), anchoredArcs.end(), [&](const auto* arc) {
+                    return SameInterval(curve, *arc, tolerance.modelLinearMm, tolerance.modelLinearMm);
+                });
+            });
+        };
+        const auto& rows = plan.tables.front().rows;
+        if (!std::all_of(rows.begin(), rows.end(), anchored)) continue;
+        maximumMovement = alignment->maximumMovementMm;
+        return plan;
+    }
+    return {};
+}
+
 app::SurfaceNetworkPlan ContactComponentPlan(const std::vector<app::RoleWire>& wires,
-    const geometry::GeometryTolerance& tolerance,std::vector<modeling::GuideTableSelection>& unused)
+    const geometry::GeometryTolerance& tolerance,std::vector<modeling::GuideTableSelection>& unused,
+    bool& missingOpeningBoundary)
 {
     // Resolve contacts within their own connected group, before combining it
     // with independent holes. Otherwise unrelated holes exhaust the contact
     // solver's bounded interval budget and the outer skin can be lost.
-    auto plan=SelectedNotches(wires,tolerance);
+    auto plan=SelectedNotches(wires,tolerance,missingOpeningBoundary);
+    if (missingOpeningBoundary) return {};
     if(plan.tables.empty())return app::PlanSurfaceNetwork(wires,tolerance);
     // Only proven exterior/overlapping remainders may be omitted. Keep them in
     // the final diagnostic list; an open inner boundary remains a refusal.
@@ -574,7 +725,7 @@ app::SurfaceNetworkPlan ContactComponentPlan(const std::vector<app::RoleWire>& w
 // cycle search counts junctions; an outer and an inner projected outline must
 // not exhaust its budget merely because both contain independent spline spans.
 app::SurfaceNetworkPlan IndependentSpatialLoops(const std::vector<app::RoleWire>& wires,
-    const geometry::GeometryTolerance& tolerance)
+    const geometry::GeometryTolerance& tolerance, bool& missingOpeningBoundary)
 {
     struct Input {base::EntityId id;geometry::CurveSegment curve;};
     std::vector<Input> inputs;for(const auto& wire:wires)for(const auto& curve:wire.segments){
@@ -656,7 +807,7 @@ app::SurfaceNetworkPlan IndependentSpatialLoops(const std::vector<app::RoleWire>
                     return SameInterval(curve,prior,tolerance.modelLinearMm,tolerance.modelLinearMm);});});
             if(!kept)unused.push_back({wire.id,"輪の外に延びた区間",{curve}});
         }
-        auto planned=ContactComponentPlan(closed,tolerance,unused);
+        auto planned=ContactComponentPlan(closed,tolerance,unused,missingOpeningBoundary);
         if(planned.tables.empty()||!planned.unusedSegments.empty())return {}; // Never fill over a still-open inner outline.
         for(const auto& table:planned.tables){
             app::RoleWire cycle;cycle.id=ids.NextTyped<base::IdKind::Entity>();
@@ -702,13 +853,35 @@ bool V2LoopFacesTool::TryNetworkPlan()
     // internal crossing. Normalise complete cycles first when available.
     if(!closed.empty())wires=closed;
     auto network = IndependentPlanarHoles(wires,tolerance);
+    double planarMovement = 0;
+    bool openInner = false;
+    if (network.tables.empty() && closed.empty() && omitted == 0) {
+        auto alignmentTolerance = tolerance;
+        alignmentTolerance.interactiveJoinMm = std::min(tolerance.interactiveJoinMm,
+            window_.Session().GetDocument().Snapshot().settings.tolerance.interactiveJoinMm);
+        network = PlanarHoleWithAlignedEnds(wires, alignmentTolerance, planarMovement, openInner);
+    }
+    bool missingOpeningBoundary = false;
+    const auto blockOpenInner = [&] {
+        app::LoopFacePlan blocked;
+        blocked.summaryJa = missingOpeningBoundary
+            ? "開口の輪郭を面の境界につなげられません。開口を塞ぐため確定できません。分割線と開口の交点を確認してください"
+            : "閉じた輪郭の内側に、輪に使えない選択線があります。穴を埋めないため面を作りません。内側の輪を閉じるか、不要な線の選択を解除してください";
+        plan_=std::move(blocked);
+        styles_.clear();methodOverride_.clear();make_.clear();continuity_.clear();leaveGap_.clear();
+        return true;
+    };
     bool independent=false;
     if(network.tables.empty()){
-        network=IndependentSpatialLoops(wires,tolerance);
+        network=IndependentSpatialLoops(wires,tolerance,missingOpeningBoundary);
         independent=!network.tables.empty();
     }
     bool notch=false;
-    if(network.tables.empty()){network=SelectedNotches(wires,tolerance);notch=!network.tables.empty();}
+    if (missingOpeningBoundary) return blockOpenInner();
+    if(network.tables.empty()){network=SelectedNotches(wires,tolerance,missingOpeningBoundary);notch=!network.tables.empty();}
+    // A closed projected outer rim with an open inner contour may survive
+    // the generic planner as a single filled face after endpoint repair.
+    if (missingOpeningBoundary || (network.tables.empty() && openInner)) return blockOpenInner();
     // A visible near gap is not itself a reason to suppress a candidate. The
     // selected-wire tolerance already bounds which endpoints may connect, and
     // PlanSurfaceNetwork validates the resulting regions before preview.
@@ -716,7 +889,8 @@ bool V2LoopFacesTool::TryNetworkPlan()
     if(network.tables.empty()&&!closed.empty()){
         std::vector<app::RoleWire> selected;
         for(const auto& s:selections_)selected.push_back({s.sourceWireId,s.segments});
-        network=SelectedNotches(selected,tolerance);
+        network=SelectedNotches(selected,tolerance,missingOpeningBoundary);
+        if (missingOpeningBoundary) return blockOpenInner();
         notch=!network.tables.empty();
     }
     if (network.tables.empty()) return false;
@@ -724,29 +898,26 @@ bool V2LoopFacesTool::TryNetworkPlan()
     // an actual gap. Examine only the adopted outlines, excluding overlap
     // tails, then retain the existing explicit gap-repair UI when needed.
     if(NetworkBoundaryHasGap(network,tolerance.modelLinearMm))return false;
-    const bool holes=std::any_of(network.tables.begin(),network.tables.end(),[](const auto& table){
-        return std::any_of(table.rows.begin(),table.rows.end(),[](const auto& row){return row.role==modeling::ChainRole::HoleBoundary;});
-    });
-    if (!compound&&!holes&&!notch) return false;
+    const bool ordinaryNetwork=compound||notch||NetworkHasOpenings(network.tables);
+    if(network.tables.size()==1&&!ordinaryNetwork)return false;
     // Independent groups have already checked their own tails and duplicates,
     // and reject every unexplained planner remainder. A tail outside an inner
     // loop must not be reclassified against the containing outer loop.
     if(!independent&&!NetworkOmissionsAllowed(network,tolerance)){
+        if(!ordinaryNetwork)return false;
         // This is a handled refusal. Returning false would let PlanLoopFaces
         // accept the same outer loop again and silently fill the open window.
-        app::LoopFacePlan blocked;
-        blocked.summaryJa="閉じた輪郭の内側に、輪に使えない選択線があります。穴を埋めないため面を作りません。内側の輪を閉じるか、不要な線の選択を解除してください";
-        plan_=std::move(blocked);
-        styles_.clear();methodOverride_.clear();make_.clear();continuity_.clear();leaveGap_.clear();
-        return true;
+        return blockOpenInner();
     }
     networkTables_ = std::move(network.tables);
     if(omitted&&!closed.empty())networkUnusedJa_=QStringLiteral("重複の余り %1区間（許容 %2 mm以内。元の線と曲線形式は保持）")
         .arg(static_cast<int>(omitted)).arg(tolerance.interactiveJoinMm,0,'f',3);
-    for(auto& table:networkTables_) {
-        const bool opening=notch||std::any_of(table.rows.begin(),table.rows.end(),[](const auto& row){return row.role==modeling::ChainRole::HoleBoundary;});
-        AttachSourceSupports(table,opening);
+    if(!AttachNetworkSupports(notch)){
+        missingOpeningBoundary=true;
+        networkTables_.clear();
+        return blockOpenInner();
     }
+    if(!compound&&!notch&&!NetworkHasOpenings(networkTables_)){networkTables_.clear();return false;}
     for (const auto& selection : selections_) {
         const auto count = std::count_if(network.unusedSegments.begin(), network.unusedSegments.end(),
             [&](const auto& part) { return part.sourceWireId == selection.sourceWireId; });
@@ -756,6 +927,9 @@ bool V2LoopFacesTool::TryNetworkPlan()
     }
     plan_=NetworkDisplayPlan(networkTables_,tolerance,notch,
         network.unusedSegments.size()+(closed.empty()?0:omitted));
+    if (planarMovement > 0)
+        plan_->summaryJa += QStringLiteral("。共通平面へ補正（移動上限 %1 mm、元の線は保持）")
+            .arg(planarMovement, 0, 'g', 4).toStdString();
     styles_.assign(plan_->faces.size(),modeling::FourEdgeStyle::Coons);
     methodOverride_.assign(plan_->faces.size(), std::nullopt);
     make_.assign(plan_->faces.size(), true);

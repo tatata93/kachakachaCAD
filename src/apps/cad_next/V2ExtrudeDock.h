@@ -39,10 +39,12 @@ class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
 class QWidget;
+class V2ContactStopInput;
 
 class V2ExtrudeDock final : public QDockWidget {
 public:
     explicit V2ExtrudeDock(QWidget* parent);
+    V2ContactStopInput* ContactStop() const { return contactStop_; }
     kachakacha::v2::modeling::ExtrudeEndCap EndCap() const { return endCap_->Options(); }
     void ReadStop(kachakacha::v2::app::ExtrudeChoice& choice) const {
         choice.endCap = endCap_->Options();
@@ -56,6 +58,7 @@ public:
     std::optional<bool> activeInput;
     std::function<void(bool)> armInput;
     std::function<void(int)> removeProfile;
+    std::function<void()> chooseSurfaceThickness;
 
     //! CADが選択をどう読んだかを映す。読み方が変わるたびに呼ぶ。
     void ShowPlan(const kachakacha::v2::app::ExtrudePlan& plan, const QString& targetNameJa,
@@ -173,8 +176,10 @@ private:
     void BuildHeaderAndInputRows(class QVBoxLayout* layout);
     //! 「2. 結果」の欄を組み立てる。
     void BuildOptionRows(class QVBoxLayout* layout);
+    void BuildContactStopRow();
 
     V2EndCapInput* endCap_ = nullptr;
+    V2ContactStopInput* contactStop_ = nullptr;
     QWidget* body_ = nullptr;
     //! 見出しの下に出す、いまの様子(「プレビュー可能」など)。
     QLabel* state_ = nullptr;

@@ -478,22 +478,46 @@ void SnapCorners(std::vector<occ::handle<Geom_BSplineCurve>>& curves)
     return curves;
 }
 
-//! 隣り合う 2 本のつなぎ目の折れ角(度)。
-[[nodiscard]] double TurnDegBetween(const occ::handle<Geom_BSplineCurve>& a,
-    const occ::handle<Geom_BSplineCurve>& b)
+gp_Vec EndpointTangent(const Geom_BSplineCurve& curve, bool atEnd, double epsilon)
 {
-    gp_Pnt p;
-    gp_Vec out;
-    gp_Vec in;
-    a->D1(a->LastParameter(), p, out);
-    b->D1(b->FirstParameter(), p, in);
-    if (out.Magnitude() < 1.0e-12 || in.Magnitude() < 1.0e-12) {
-        return 0.0;
+    gp_Pnt point;
+    gp_Vec tangent;
+    curve.D1(atEnd ? curve.LastParameter() : curve.FirstParameter(), point, tangent);
+    if (tangent.Magnitude() > epsilon) return tangent;
+    // Repeated end poles make D1 stationary. For a clamped side, the
+    // first distinct pole gives the direction of the first nonzero derivative.
+    const int count = curve.NbPoles();
+    for (int offset = 1; offset < count; ++offset) {
+        tangent = atEnd ? gp_Vec(curve.Pole(count - offset), point)
+                        : gp_Vec(point, curve.Pole(1 + offset));
+        if (tangent.Magnitude() > epsilon) return tangent;
     }
+    return {};
+}
+
+//! 隣り合う 2 本のつなぎ目の折れ角(度)。
+[[nodiscard]] double TurnDegBetween(const Geom_BSplineCurve& a,
+    const Geom_BSplineCurve& b, double epsilon)
+{
+    const gp_Vec out = EndpointTangent(a, true, epsilon), in = EndpointTangent(b, false, epsilon);
+    if (out.Magnitude() <= epsilon || in.Magnitude() <= epsilon) return std::numeric_limits<double>::infinity();
     return out.Angle(in) * 180.0 / kachakacha::v2::geometry::kPi;
 }
 
-//! 折れの小さいつなぎ目から順に束ねて、side 本にする。つなげなかったら空。
+occ::handle<Geom_BSplineCurve> UndoPolynomialSubdivision(const occ::handle<Geom_BSplineCurve>& first,
+    const occ::handle<Geom_BSplineCurve>& second, const GeometryTolerance& tolerance)
+{
+    if (first->NbKnots() != 2 || second->NbKnots() != 2 || first->Degree() != 3 || second->Degree() != 3
+        || first->IsRational() || second->IsRational()) return {};
+    GeomConvert_CompCurveToBSplineCurve concat(first);
+    const double mm = std::max(tolerance.modelLinearMm, Precision::Confusion());
+    if (!concat.Add(second, mm, true, true, first->Degree())) return {};
+    auto joined = concat.BSplineCurve();
+    if (joined->NbKnots() != 3 || !joined->RemoveKnot(2, 0, mm)) return {};
+    return joined;
+}
+
+//! 同じ多項式の分割を先に戻し、次に折れの小さいつなぎ目から束ねて side 本にする。
 [[nodiscard]] std::vector<occ::handle<Geom_BSplineCurve>> MergeToSides(
     std::vector<occ::handle<Geom_BSplineCurve>> curves, std::size_t sides,
     const GeometryTolerance& tolerance)
@@ -501,21 +525,31 @@ void SnapCorners(std::vector<occ::handle<Geom_BSplineCurve>>& curves)
     while (curves.size() > sides) {
         std::size_t best = 0;
         double bestDeg = 1.0e9;
+        occ::handle<Geom_BSplineCurve> joined;
         for (std::size_t k = 0; k < curves.size(); ++k) {
-            const double deg = TurnDegBetween(curves[k], curves[(k + 1) % curves.size()]);
+            const auto& next = curves[(k + 1) % curves.size()];
+            const double deg = TurnDegBetween(*curves[k], *next, tolerance.numericEpsilon);
+            if (deg * kachakacha::v2::geometry::kPi / 180.0 <= tolerance.modelAngularRad) {
+                joined = UndoPolynomialSubdivision(curves[k], next, tolerance);
+                if (!joined.IsNull()) {
+                    best = k;
+                    break;
+                }
+            }
             if (deg < bestDeg) {
                 bestDeg = deg;
                 best = k;
             }
         }
         const std::size_t next = (best + 1) % curves.size();
-        GeomConvert_CompCurveToBSplineCurve concat(curves[best]);
-        const int keepJoin = std::max(curves[best]->Degree(), curves[next]->Degree());   // 節を消さない
-        if (!concat.Add(curves[next], std::max(tolerance.interactiveJoinMm, Tol3d(tolerance)), true,
-                true, keepJoin)) {
-            return {};
+        if (joined.IsNull()) {
+            GeomConvert_CompCurveToBSplineCurve concat(curves[best]);
+            const int keepJoin = std::max(curves[best]->Degree(), curves[next]->Degree());
+            if (!concat.Add(curves[next], std::max(tolerance.interactiveJoinMm, Tol3d(tolerance)), true,
+                    true, keepJoin)) return {};
+            joined = concat.BSplineCurve();
         }
-        curves[best] = concat.BSplineCurve();
+        curves[best] = std::move(joined);
         curves.erase(curves.begin() + static_cast<std::ptrdiff_t>(next));
     }
     return curves;
@@ -761,7 +795,7 @@ Result<TopoDS_Face> CoonsFromRing(const GuideSurfaceRequest& request, const std:
             return Out::Success(TopoDS_Face());
         }
         if (request.fourEdgeStyle == modeling::FourEdgeStyle::Dome) {
-            const auto dome = DomePatch(surface);
+            const auto dome = DomePatch(surface, true);
             if (!dome.HasValue()) return Out::Failure(dome.Diagnostics());
             surface = dome.Value();
         }

@@ -11,6 +11,7 @@
 #include "kachakacha/kernel/OcctIntersectionPartition.h"
 #include "kachakacha/kernel/OcctBoundaryCurves.h"
 #include "kachakacha/kernel/OcctSpanThicken.h"
+#include "kachakacha/kernel/OcctThickenSource.h"
 #include "kachakacha/kernel/OcctPlanarSplineThicken.h"
 #include "kachakacha/kernel/OcctBilinearSupport.h"
 #include <cmath>
@@ -78,6 +79,28 @@ modeling::KernelShapeHandle Revolved(const std::vector<geometry::Vector3>& point
     const auto made=kernel::BuildGuideSurface(request,analyzed.Value(),{});
     Require(made.HasValue(),"revolved surface built");return made.Value().handle;
 }
+}
+KACHA_V2_TEST(thicken_quality, focal_inside_a_trim_corner_stops_the_normal_sweep)
+{
+    // x=.03u, z=u². Curvature for +Z exceeds 1/.01 near u=.03,
+    // and falls below it before the regular first sample at u=1/6.
+    NCollection_Array2<gp_Pnt> poles(1,3,1,2);
+    for(int j=1;j<=2;++j) {
+        poles(1,j)={0.,double(j-1),0.};
+        poles(2,j)={.015,double(j-1),0.};
+        poles(3,j)={.03,double(j-1),1.};
+    }
+    const occ::handle<Geom_Surface> surface=new Geom_BezierSurface(poles);
+    const auto face=BRepBuilderAPI_MakeFace(surface,1e-7).Face();
+    const auto source=kernel::StoreShape(face);
+    const auto old=kernel::CaptureOutputShape(source);
+    const auto solid=kernel::ThickenSurface(source,.01,fabrication::ThicknessPlacement::Outside,{});
+    if(solid.HasValue())kernel::ReleaseShape(solid.Value().handle);
+    const auto after=kernel::CaptureOutputShape(source);
+    kernel::ReleaseShape(source);
+    Require(!solid.HasValue()&&solid.FirstSummaryJa()=="この厚みでは選んだ側で曲面が折り返します。",
+        "stop a real focal reversal that lies between the trim corner and first regular sample");
+    Require(old.HasValue()&&after.HasValue()&&old.Value()==after.Value(),"refusal retains the exact source");
 }
 KACHA_V2_TEST(thicken_quality, dense_offset_integrates_native_spans_and_preserves_signed_volume_and_centroid)
 {
@@ -188,7 +211,13 @@ KACHA_V2_TEST(thicken_quality, focal_fold_rejection_respects_placement_and_rever
             if(made.HasValue()) {
                 test::RequireNear(made.Value().volumeMm3,pi*.25*(25-4)*height,1e-7,"outward wall analytic volume");
                 kernel::ReleaseShape(made.Value().handle);
-            } else Require(made.FirstSummaryJa()=="この厚みでは曲面の内側が折り返します。","focal fold has specific actionable reason");
+            } else {
+                Require(made.FirstSummaryJa()=="この厚みでは選んだ側で曲面が折り返します。",
+                    "focal fold has specific actionable reason");
+                const auto& detail=made.Diagnostics().front().detailsJa;
+                Require(detail.find(reversed ? "折返し距離 2 mm" : "折返し距離 -2 mm")!=std::string::npos,
+                    "focal diagnostic gives a distance signed in the source face orientation");
+            }
             Require(kernel::CachedShapeCount()==count,"placement check releases all temporary results");
         }
         const auto after=kernel::CaptureOutputShape(source);
@@ -486,6 +515,12 @@ KACHA_V2_TEST(thicken_quality, corrected_normal_does_not_bridge_a_folded_paramet
     const auto before=kernel::CaptureOutputShape(source);
     const auto wall=kernel::detail::CorrectedThicken(source,.5,fabrication::ThicknessPlacement::Inside,{});
     const bool refused=!wall.HasValue();if(wall.HasValue())kernel::ReleaseShape(wall.Value().handle);
+    for(bool correctOpposite:{false,true}) {
+        const auto asked=kernel::ThickenSurface(source,.01,fabrication::ThicknessPlacement::Inside,{},correctOpposite);
+        if(asked.HasValue())kernel::ReleaseShape(asked.Value().handle);
+        Require(!asked.HasValue()&&asked.FirstSummaryJa()=="元の面が折り返しているため、厚みを確定できません。",
+            "both routes check the folded source before trying an offset or adjusting the opposite skin");
+    }
     Require(kernel::CaptureOutputShape(source).Value()==before.Value(),"refused folded source remains unchanged");
     kernel::ReleaseShape(source);
     Require(refused&&kernel::CachedShapeCount()==baseline,"opposite normal limits cannot create a wall or leak a handle");
@@ -942,6 +977,32 @@ KACHA_V2_TEST(thicken_quality, open_spline_panel_with_notch_and_diagonal_hole_ha
         GProp_GProps result;kernel::detail::VolumeProperties(solid,result,true);
         test::RequireNear(result.Mass(),reverse?-expected:expected,expected*1e-8,"native trimmed spline analytic prism volume");
         test::RequireNear(result.CentreOfMass().Distance(center),0,1e-8,"native trimmed spline polynomial analytic centroid");solid.Reverse();
+    }
+}
+
+KACHA_V2_TEST(thicken_quality, cubic_source_fold_is_localized_within_the_selected_trim)
+{
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 4);
+    const std::array heights{0., 4., -3., 1.};
+    for (int u = 1; u <= 3; ++u) for (int v = 1; v <= 4; ++v)
+        poles.SetValue(u, v, gp_Pnt((u-1)*4., heights[v-1], u == 2 ? 2. : 0.));
+    const occ::handle<Geom_Surface> bezier = new Geom_BezierSurface(poles);
+    const auto spline = GeomConvert::SurfaceToBSplineSurface(bezier);
+    for (bool transpose : {false, true}) {
+        if (transpose) spline->ExchangeUV();
+        const auto face = BRepBuilderAPI_MakeFace(spline, 1e-7).Face();
+        const auto found = kernel::detail::FindSourceSurfaceFold(face);
+        Require(found.has_value(), "a rank loss with reversed normals is inside the selected trim");
+        const double v = (1. - std::sqrt(1. - 8./11.)) * .5;
+        const auto expected = spline->Value(transpose ? v : 1./6, transpose ? 1./6 : v);
+        // The algorithm may report either of the two interior reversals.
+        const auto other = spline->Value(transpose ? 1.-v : 1./6, transpose ? 1./6 : 1.-v);
+        Require(std::min(found->Distance(expected), found->Distance(other)) < 1e-7,
+            "the reported point is on an analytic fold, in either parameter direction");
+        const auto regular = BRepBuilderAPI_MakeFace(spline, 0., transpose ? .1 : 1.,
+            0., transpose ? 1. : .1, 1e-7).Face();
+        Require(!kernel::detail::FindSourceSurfaceFold(regular),
+            "folds outside the trimmed domain are not diagnosed");
     }
 }
 

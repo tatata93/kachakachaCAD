@@ -191,6 +191,40 @@ KACHA_V2_TEST(dome, 非一様ノットと次数上げでも同じ内部形状)
     }
 }
 
+KACHA_V2_TEST(dome, curved_skirt_keeps_projection_with_a_split_transverse_profile)
+{
+    const auto base = Patch(false, true);
+    const gp_XYZ bottom[] = {{20,16,0}, {20,16,4}, {18,16,5}, {14,16,6}};
+    const gp_XYZ right[] = {{14,16,6}, {10,16,8}, {5,16,9}, {0,16,9}};
+    const gp_XYZ top[] = {{0,0,0}, {0,0,0}, {0,0,9}, {0,16,9}};
+    const gp_XYZ left[] = {{20,16,0}, {17,7,0}, {8,0,0}, {0,0,0}};
+    for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j) {
+        const double u = i / 3.0, v = j / 3.0;
+        const auto corners = bottom[0]*((1-u)*(1-v)) + bottom[3]*(u*(1-v))
+            + top[0]*((1-u)*v) + top[3]*(u*v);
+        const auto pole = bottom[i]*(1-v) + right[j]*u + top[i]*v + left[j]*(1-u) - corners;
+        base->SetPole(i+1, j+1, gp_Pnt(pole));
+    }
+    const auto result = kernel::detail::DomePatch(base);
+    Require(result.HasValue(), result.FirstMessageJa());
+    Boundaries(*base, *result.Value());
+    for (int i = 1; i < 20; ++i) for (int j = 1; j < 20; ++j) {
+        const auto before = base->Value(i/20.0, j/20.0);
+        const auto after = result.Value()->Value(i/20.0, j/20.0);
+        RequireNear(after.X(), before.X(), 1e-10, "preserve across-skirt coordinate");
+        RequireNear(after.Y(), before.Y(), 1e-10, "preserve along-skirt coordinate");
+    }
+    Require(std::abs(result.Value()->Value(.5,.5).Z() - base->Value(.5,.5).Z()) > .01,
+        "still changes the height inside the boundaries");
+    base->ExchangeUV();
+    base->VReverse();
+    const auto reversed = kernel::detail::DomePatch(base);
+    Require(reversed.HasValue(), reversed.FirstMessageJa());
+    for (double u : {.1, .5, .9}) for (double v : {.2, .5, .8})
+        RequireNear(reversed.Value()->Value(v,1-u).Distance(result.Value()->Value(u,v)), 0, 1e-10,
+            "preserve the same dome after reordering the boundary");
+}
+
 KACHA_V2_TEST(dome, 平面と同じ対向断面を不要に膨らませない)
 {
     for (const auto base : {Patch(true),Patch(false,true)}) {

@@ -549,11 +549,10 @@ void V2DrawingDock::BuildDirectWireRows(QFormLayout* form)
         for(std::size_t axis=0;axis<3;++axis)wirePoints_[index][axis]->setObjectName(
             QStringLiteral("drawingCoordinateP%1_%2").arg(index+1).arg(axis));
     }
-    wireRadius_ = new V2NumericSpinBox(body_);
+    wireRadius_ = new V2NumericSpinBox(body_, V2NumericSpinBox::Precision::ModelGeometry);
     wireRadius_->setObjectName(QStringLiteral("drawingCoordinateRadius"));
     // 0 も入れられる。断るのは core(UI-D002)で、欄が黙って 0.001 に寄せない。
     wireRadius_->setRange(0.0, 100000.0);
-    wireRadius_->setDecimals(3);
     wireRadius_->setSingleStep(1.0);
     wireRadius_->setSuffix(QStringLiteral(" mm"));
     wireRadius_->setValue(10.0);
@@ -576,9 +575,8 @@ std::array<QDoubleSpinBox*, 3> V2DrawingDock::AddVectorRow(QFormLayout* form,
     rowLayout->setSpacing(2);
     std::array<QDoubleSpinBox*, 3> fields{};
     for (std::size_t index = 0; index < 3; ++index) {
-        auto* field = new V2NumericSpinBox(row);
+        auto* field = new V2NumericSpinBox(row, V2NumericSpinBox::Precision::ModelGeometry);
         field->setRange(-100000.0, 100000.0);
-        field->setDecimals(3);
         field->setAccessibleName(label+QStringLiteral(" %1").arg(index+1));
         field->setSingleStep(1.0);
         rowLayout->addWidget(field);

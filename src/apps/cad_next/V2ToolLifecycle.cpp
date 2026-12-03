@@ -16,6 +16,7 @@
 
 void V2MainWindow::EndArmedTools()
 {
+    thicken_->extrusionDraft.reset();
     viewport_->setProperty("inputPickGeneration",viewport_->property("inputPickGeneration").toULongLong()+1);
     V2OutputTool::CancelViewportPick(*this);
     ForgetPendingPartition();
@@ -55,6 +56,7 @@ void V2MainWindow::EndArmedTools()
 
 void V2MainWindow::EndOwnedToolsBut(const void* keep)
 {
+    thicken_->extrusionDraft.reset();
     viewport_->setProperty("inputPickGeneration",viewport_->property("inputPickGeneration").toULongLong()+1);
     V2OutputTool::CancelViewportPick(*this);
     ForgetPendingPartition();

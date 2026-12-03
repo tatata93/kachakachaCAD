@@ -69,10 +69,10 @@ bool V2MainWindow::IsEditingCommand(std::string_view id) const
             && binding.tool == session_->CurrentTool()) return true;
     }
     if (!pendingCommandId_.empty() && id == pendingCommandId_) return true;
-    if ((id == "part.extrude" && extrudeShelfShown_)
+    if ((id == "part.extrude" && (extrudeShelfShown_ || ExtrusionThicknessShown()))
         || (id == "workplane.create" && ShelfShown(kachakacha::v2::app::Shelf::WorkPlane))
         || (id == "surface.create" && surfaceShelfShown_)
-        || (id == "part.thicken" && ThickenShelfShown())
+        || (id == "part.thicken" && ThickenShelfShown() && !ExtrusionThicknessShown())
         || (id == "part.thicken_to_plane" && ThickenShelfShown() && ThickenInput().toPlane)
         || (id == "fabrication.create" && approxShelfShown_)) return true;
     if (gptSurface_ && gptSurface_->Active() && id == "surface.gpt_create") return true;

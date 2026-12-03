@@ -85,7 +85,7 @@ enum class UiTheme {
 
 class V2MainWindow final : public QMainWindow {
     friend class V2DocumentOpen; friend class V2EvaluationCache;
-    friend class V2EndCapInput;
+    friend class V2EndCapInput; friend class V2ContactStopInput;
     friend class V2SurfaceEditTool;       // 面の編集の道具(状態と手順は向こうが持つ)
     friend class V2SurfaceAnalysisTool;   // 面の解析の道具(同じ)
     friend class V2SolidTool;             // 立体を作る(回転体・ロフト立体・スイープ。同じ)
@@ -530,11 +530,9 @@ public:
         const QString& labelJa, bool consumesFirstOnly, bool consumesInputs = true, bool perWire = false);
     void RunWireTransformEach(const kachakacha::v2::domain::TransformWireDefinition& definition,
         const QString& labelJa, bool consumesInputs);
-    //! 変換を線1本へ当てて、新しいワイヤーを1本作る。作れたら true。
     [[nodiscard]] bool TransformOneWire(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
-        kachakacha::v2::base::EntityId entityId, const QString& labelJa);
-    //! 部品 1 つに同じ変換を掛けた新しい部品を作る(P-18、V2PartPlaceCommands.cpp)。
+        kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource);
     [[nodiscard]] bool TransformOnePart(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         const kachakacha::v2::base::EntityId& partId, const QString& labelJa, bool replacesSource);
@@ -606,7 +604,7 @@ public:
         const kachakacha::v2::app::SurfaceJigPlan& plan);
     //! 厚みをどちらへ付けるか。外側・中央・内側。
     kachakacha::v2::fabrication::ThicknessPlacement thicknessPlacement_ =
-        kachakacha::v2::fabrication::ThicknessPlacement::Centered;
+        kachakacha::v2::fabrication::ThicknessPlacement::Inside;
     //! 作業平面の作り方を選ばせる。差し替えると、棚を開く代わりに答えを聞く(試験用)。
     void SetWorkPlaneChooser(
         std::function<std::optional<WorkPlaneChoice>(const WorkPlaneChoice&,
@@ -720,7 +718,7 @@ public:
     //! 表 → 要求 → 検査 → kernel。作るときも開き直すときも同じ道を通す。
     //! 離した面のときは、表が指す元の面の handle を渡す。
     [[nodiscard]] std::optional<kachakacha::v2::modeling::GuideSurfaceResult>
-    BuildSurfaceFromTable(const kachakacha::v2::modeling::GuideTable& table, bool report);
+    BuildSurfaceFromTable(const kachakacha::v2::modeling::GuideTable& table, bool report, bool restoreSaved = false);
     //! 作った面を文書へ足し、形を覚える。足せたら面の EntityId、だめなら空。
     kachakacha::v2::base::EntityId AdoptGuideSurface(
         const kachakacha::v2::modeling::GuideTable& table,
@@ -877,8 +875,13 @@ private:
     std::optional<kachakacha::v2::kernel::ContactResult> contactBase_;
     std::optional<kachakacha::v2::kernel::ContactResult> contactBuilt_;
     QString contactPreviewKey_;
-    //! 「厚み」の道具(指示書 matrix P-10、V2ThickenCommands.cpp)。
-    void RunThickenTool(bool toPlane = false);
+    void RunThickenTool(bool toPlane = false, bool fromExtrude = false);
+    void SwitchExtrusionDirectionMode();
+    [[nodiscard]] bool ExtrusionThicknessShown() const;
+    bool AddThickenFace(const kachakacha::v2::app::SelectionRef& ref);
+    void BeginThickenSourcePick();
+    void PrepareThickenProfile();
+    void ShowThickenDirectionLabels();
     void MirrorThickenToSelection();
     void RefreshThickenForSelectionChange();
     void RefreshThickenPreview();
@@ -893,7 +896,6 @@ private:
     void ApplyThickenThicknessMm(double value);
     void EndThicken(bool keepTool = false);
     void ConfirmThicken();
-    // ---- 「近似」を道具から始める(引継ぎ 2026-09-17 の 3)。V2ApproxCommands.cpp が持つ。
     [[nodiscard]] kachakacha::v2::domain::CreateFabricationModelDefinition
     ApproxBaseDefinition() const;
     void EvaluateApproxCandidates();
@@ -903,7 +905,6 @@ private:
     void MirrorApproxSourcesToSelection();
     void RefreshApproxForSelectionChange();
     void ChooseApproxCandidate(int candidate);
-    //! 作り方のカード(標準/少部品優先/精度優先/手動条件)。既定の候補を替える。
     void ChooseApproxPolicy(int policy);
     void ClearApproxSources();
     void EndApprox(bool keepTool = false);
@@ -971,16 +972,16 @@ private:
     void RunPartCommand(std::string_view id);
     void RunExtrude();
     void RunWireCage();
-    //! 出来た部品を文書へ足す。形は持たせず、作り方だけを持たせる。
-    //! 足せたら、その部品の EntityId を返す。足せなければ空を返す。
-    //! `inputs` は「何に依っているか」。空なら画面の選択を使う(旧来の呼び口)。
-    //! 押し出しは必ず明示して渡す。記録と依存の番号を必ず一致させるため。
+    enum class PartSceneUpdate { Immediately, AfterCommit };
+    //! 作り方を登録して部品IDを返す。失敗時は空を返す。
+    //! 依存元 `inputs` が空なら選択を使う。押し出しは依存元を明示する。
     kachakacha::v2::base::EntityId AddPartFeature(kachakacha::v2::domain::FeatureType type,
         kachakacha::v2::domain::FeatureDefinition definition,
         kachakacha::v2::modeling::KernelShapeHandle handle,
         const std::vector<kachakacha::v2::geometry::CurveSegment>& edges,
         const char* labelJa,
-        const std::vector<kachakacha::v2::base::EntityId>& inputs = {});
+        const std::vector<kachakacha::v2::base::EntityId>& inputs = {},
+        PartSceneUpdate sceneUpdate = PartSceneUpdate::Immediately);
     //! 部品の辺を場面へ出し直す。立体そのものはまだ描かない。
     void RefreshPartEdges();
     //! 押し出しの距離(板厚)。数の棚から取る(決め打ちにするとプラ板を使い分けられない)。
@@ -1038,7 +1039,7 @@ private:
     kachakacha::v2::app::BooleanInputState booleanInput_;
     kachakacha::v2::app::BooleanPreviewOutcome booleanOutcome_;
     //! 下見に使った形。**確定はこれをそのまま入れる。**
-    std::optional<kachakacha::v2::modeling::KernelShapeHandle> booleanBuilt_;
+    std::unique_ptr<v2ui::BooleanPreview> booleanPreview_;
     std::vector<kachakacha::v2::base::EntityId> booleanMirror_;
     bool booleanMirroring_ = false;
     V2BooleanDock* booleanDock_ = nullptr;
@@ -1138,15 +1139,15 @@ private:
     void RunShelfCommand(std::string_view id);
     //! 元に戻す / やり直す。文書を戻したあと、場面(画面の線)と立体も作り直す。
     void RunHistoryCommand(bool undo);
-    //! 編集の棚(V1 の「選択内容の数値編集」)。選んでいるものの欄を出し直す。
     void RefreshEditDock();
-    //! 事実の行(載る面・長さ・端のつながり)を編集の棚に出す(線を 1 本選んだとき)。
     void ShowWireFacts(const kachakacha::v2::base::EntityId& wireId);
     //! 事実の行の [寄せる]: 選んだ直線の端(atEnd: 終点側)を、近い相手の端へ動かす。
     void CloseSelectedWireEnd(bool atEnd);
     //! 「変更を適用」。欄の値を core で定義にし、文書へ入れる。
     //! wireOverride があれば、棚の欄ではなくその欄で線を直す(事実の行の [寄せる] が正確な点を渡す)。
     void ApplySelectedEdit(const kachakacha::v2::app::WireEditFields* wireOverride = nullptr);
+    bool CommitNumericWireEdit(kachakacha::v2::base::EntityId,
+        const kachakacha::v2::domain::Feature&, const kachakacha::v2::domain::CreateWireDefinition&);
     //! 「平面内角度」の基準(作成元平面か、作業中の平面)。name にその名前を書く。
     [[nodiscard]] kachakacha::v2::modeling::WorkPlaneFrame EditAngleFrame(
         const std::optional<kachakacha::v2::base::EntityId>& sourcePlaneId,
@@ -1272,16 +1273,17 @@ public:
         const kachakacha::v2::fabrication::BandValueRemap& carried);
     //! いま決まっている、展開の基準にする辺。試験から見る。
     [[nodiscard]] int UnfoldBaseRailNow() const;
-    //! いまの製作モデルの部材の数。
     [[nodiscard]] std::size_t FabricationPanelCount() const;
-    using PartNumberSelection = V2PartNumberSelection;   // 形と説明は V2MainWindowTypes.h
+    using PartNumberSelection = V2PartNumberSelection;
     [[nodiscard]] PartNumberSelection ReadPartNumbers() const;
-    //! 棚の「曲げる部材」に書いた番号。0 起点。
     [[nodiscard]] std::vector<std::size_t> SelectedPartNumbers() const;
     bool HandleSurfaceExtrude(bool confirm);
     bool PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan& plan);
     kachakacha::v2::base::EntityId CommitSurfaceExtrudeFace();
+    kachakacha::v2::base::EntityId AddFrozenToolFace(std::string brep, const char* name);
     void BeginExtrudeStopPick();
+    bool HandleContactStopExtrude(bool confirm, kachakacha::v2::modeling::KernelShapeHandle source = {});
+    bool CommitContactStopExtrude(bool makeSolid, bool makeWires);
     kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> SurfaceExtrudePreview(const kachakacha::v2::app::ExtrudeChoice& choice,
         kachakacha::v2::modeling::KernelShapeHandle source, double start, double end);
     bool HandleTargetExtrude(bool confirm);
@@ -1294,7 +1296,6 @@ public:
         const kachakacha::v2::base::EntityId& id, const kachakacha::v2::geometry::Vector3& direction, double parameter) const;
     bool RebuildSurfaceExtrude(const kachakacha::v2::domain::ExtrudeDefinition& definition,
         const kachakacha::v2::base::EntityId& output, std::size_t ordinal);
-    //! 押し出す向き。矢印・下見・確定形状はすべてここから取る。
     [[nodiscard]] kachakacha::v2::geometry::Vector3 ExtrudeDirectionNow() const;
     //! 反転を掛ける前の押し出しの向き。反転は棚が持つので二重に掛けない。
     [[nodiscard]] kachakacha::v2::geometry::Vector3 ExtrudeBaseDirectionNow() const;
@@ -1495,6 +1496,5 @@ private:
     QComboBox* groupCombo_ = nullptr;
     std::vector<std::optional<kachakacha::v2::base::GroupId>> groupComboIds_;
     bool refreshingGroupCombo_ = false;
-    //! 台帳のIDから作った QAction。並びは台帳と同じ。
     std::vector<std::pair<std::string_view, QAction*>> commandActions_;
 };

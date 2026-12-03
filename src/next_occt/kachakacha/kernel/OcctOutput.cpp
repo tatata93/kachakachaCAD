@@ -18,6 +18,7 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctCurveConversion.h"
 #include "kachakacha/kernel/OcctBoundaryCurves.h"
+#include "kachakacha/kernel/OcctStlPlanarTips.h"
 #include <BRepTools.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
@@ -486,8 +487,20 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
         const auto mesh=BuildShapeMesh(handle,deflection);
         if(!mesh.HasValue())return Result<std::string>::Failure(mesh.Diagnostics());
         if(mesh.Value().triangles.empty())return Result<std::string>::Failure(base::MakeError("EXP-P002","線や点はSTLにできません。","STEPかKCDを選ぶか、対象を外してください。"));
-        const auto triangles=StlTriangles(mesh.Value());
-        const auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
+        auto triangles=StlTriangles(mesh.Value());
+        auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
+#ifdef KACHACAD_V2_WITH_OCCT
+        if(!problem.empty()) {
+            const auto retry=detail::BuildStlPlanarTipMesh(handle,deflection);
+            if(!retry.triangles.empty()) {
+                auto candidate=StlTriangles(retry);
+                if(ClosedStlProblem(candidate).empty()) {
+                    triangles=std::move(candidate);
+                    problem.clear();
+                }
+            }
+        }
+#endif
         if(!problem.empty())return Result<std::string>::Failure(base::MakeError("EXP-P001",
             "STLの三角形が閉じた立体を表していません。対象 "+std::to_string(outputIndex),
             "辺だけで接する部品や接合方向を確認してください。 / "+problem));

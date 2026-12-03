@@ -2,6 +2,7 @@
 // never by constructing features or passing shapes into the document.
 #include "V2SelfTest.h"
 #include "V2SelfTestToolbar.h"
+#include "V2LoopFacesTool.h"
 #include "V2MainWindow.h"
 #include "V2GeometryJob.h"
 #include "V2EntityTree.h"
@@ -19,13 +20,16 @@
 #include <QChar>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFocusEvent>
 #include <QFormLayout>
@@ -46,6 +50,7 @@
 #include <QPixmap>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include <QTextEdit>
@@ -61,7 +66,9 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QTreeWidgetItemIterator>
 #include <QWidget>
+#include <QWheelEvent>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -71,6 +78,9 @@
 #include <utility>
 
 namespace kachakacha::v2::selftest {
+QJsonObject InspectDomeSections(V2MainWindow&, const QJsonArray& ids,
+    const QJsonArray& sections, const QJsonArray& offsets, const QJsonArray& wires);
+
 namespace {
 using base::EntityId;
 QString Utf8(std::string_view s){return QString::fromUtf8(s.data(),int(s.size()));}
@@ -130,6 +140,29 @@ bool Key(QWidget& target,const QString& sequence)
     QKeyEvent release(QEvent::KeyRelease,chord.key(),chord.keyboardModifiers());
     QApplication::sendEvent(&target,&press);QApplication::sendEvent(&target,&release);
     QApplication::processEvents();return true;
+}
+
+bool ChooseCurvePoint(V2Viewport& view, QPointF pixel, Qt::KeyboardModifiers modifiers)
+{
+    bool chosen = false;
+    QTimer pick;
+    pick.setSingleShot(true);
+    QObject::connect(&pick, &QTimer::timeout, &pick, [&chosen] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        for (auto* action : menu->actions()) {
+            if (action->objectName() != QStringLiteral("ordinaryCurvePoint")) continue;
+            menu->setActiveAction(action);
+            QKeyEvent accept(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(menu, &accept);
+            chosen = true;
+            return;
+        }
+        menu->close();
+    });
+    pick.start(0);
+    view.PressRightWithoutMoving(pixel, modifiers);
+    return chosen;
 }
 
 bool Text(QLineEdit& input,const QString& value,bool commit=true,bool exact=true)
@@ -264,6 +297,17 @@ bool Write(const QString& path,const QJsonObject& data)
     return file.open(QIODevice::WriteOnly)&&file.write(QJsonDocument(data).toJson())>0;
 }
 
+QJsonArray DisplayedNotices(const V2MainWindow& window)
+{
+    QJsonArray notices;
+    if (const auto* dock = window.findChild<QWidget*>("diagnosticDock")) {
+        for (const auto* list : dock->findChildren<QListWidget*>()) {
+            for (int i = 0; i < list->count(); ++i) notices.append(list->item(i)->text());
+        }
+    }
+    return notices;
+}
+
 struct Replay {
     V2MainWindow& w;
     QString root;
@@ -296,6 +340,9 @@ struct Replay {
             {"canRedo",w.Session().GetDocument().CanRedo()},
             {"undoAction",action("edit.undo")},{"redoAction",action("edit.redo")},
             {"calculationActive",V2GeometryJob::Active()},
+            {"placedPoints",double(w.Session().PlacedPointCount())},
+            {"pendingCommand",w.PendingCommandLabel()},
+            {"toolPicking",w.Viewport().ToolPickActive()},
             {"pointPickPending",w.Viewport().PickPending()},
             {"referencePickPending",w.Viewport().ReferencePickPending()}};
     }
@@ -386,7 +433,8 @@ struct Replay {
         QMouseEvent move(QEvent::MouseMove,pixel,QPointF(w.Viewport().mapToGlobal(pixel.toPoint())),
             Qt::NoButton,Qt::NoButton,modifiers);
         QApplication::sendEvent(&w.Viewport(),&move);QApplication::processEvents();
-        const bool sent=Mouse(w.Viewport(),pixel,modifiers);
+        const bool sent=step["vertex"].toBool()
+            ? ChooseCurvePoint(w.Viewport(),pixel,modifiers) : Mouse(w.Viewport(),pixel,modifiers);
         QString picked;for(const auto& selected:w.Viewport().Selection().entityIds)picked+=QString::fromStdString(selected.ToString())+' ';
         Note(QStringLiteral("replay point %1 at %2,%3 add=%4 selected=%5")
             .arg(Resolve(step["id"].toString())).arg(pixel.x()).arg(pixel.y()).arg(step["add"].toBool()).arg(picked).toUtf8().constData());
@@ -442,7 +490,33 @@ struct Replay {
         std::cout<<"UI tree "<<Resolve(step["id"].toString()).toStdString()<<" row="<<row->text(0).toStdString()
             <<" pixel="<<point.x()<<","<<point.y()<<" viewport="<<tree->viewport()->width()<<","<<tree->viewport()->height()<<std::endl;
         const bool roleInput=w.Viewport().PickPending()||w.Viewport().ReferencePickPending();
-        if(!Mouse(*tree->viewport(),point,step["add"].toBool()?Qt::ControlModifier:Qt::NoModifier))return false;
+        if (step["context"].toBool()) {
+            bool opened=false;
+            QTimer closePopup;
+            closePopup.setInterval(1);
+            QObject::connect(&closePopup,&QTimer::timeout,&w,[&] {
+                if (auto* popup=qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    closePopup.stop();
+                    opened=true;
+                    QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+                    QApplication::sendEvent(popup,&escape);
+                    if (popup->isVisible()) {
+                        opened=false;
+                        popup->close();
+                    }
+                }
+            });
+            closePopup.start();
+            const QPoint global=tree->viewport()->mapToGlobal(point);
+            QContextMenuEvent context(QContextMenuEvent::Mouse,point,global);
+            QApplication::sendEvent(tree->viewport(),&context);
+            QApplication::processEvents();
+            if (!opened || QApplication::activePopupWidget()) return false;
+        } else if(!Mouse(*tree->viewport(),point,step["add"].toBool()?Qt::ControlModifier:Qt::NoModifier)) {
+            return false;
+        }
+        if (step.contains("minimumSelection"))
+            return w.Viewport().Selection().entityIds.size() >= std::size_t(step["minimumSelection"].toInt());
         if(roleInput) {
             const bool pending=w.Viewport().PickPending()||w.Viewport().ReferencePickPending();
             return step["expect_rejected"].toBool()?pending:!pending;
@@ -457,6 +531,133 @@ struct Replay {
         return std::find(selected.begin(),selected.end(),*parsed)!=selected.end();
     }
 
+    bool ViewportGesture(const QJsonObject& step)
+    {
+        auto& viewport=w.Viewport();
+        const auto count=std::clamp(step["moves"].toInt(1),1,120);
+        const auto kind=step["kind"].toString();
+        const auto revision=w.Session().GetDocument().Revision();
+        const auto selection=viewport.Selection().entityIds;
+        const auto orientation=viewport.Orientation();
+        const auto width=viewport.VisibleWidthMm();
+        const QPointF center(viewport.width()*step["x"].toDouble(.5),
+                             viewport.height()*step["y"].toDouble(.5));
+        const auto mouse=[&](QEvent::Type type,QPointF at,Qt::MouseButton button,
+                             Qt::MouseButtons pressed,Qt::KeyboardModifiers modifiers) {
+            QMouseEvent event(type,at,QPointF(viewport.mapToGlobal(at.toPoint())),button,pressed,modifiers);
+            QApplication::sendEvent(&viewport,&event);
+            QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+        };
+        const auto hover=[&](QPointF at) {
+            QElapsedTimer timer;timer.start();
+            mouse(QEvent::MouseMove,at,Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+            std::cout<<"replay resume hover ms="<<timer.nsecsElapsed()/1e6<<std::endl;
+        };
+        if (kind=="navigator") {
+            const auto layout=viewport.ViewGadgets();
+            const auto button=std::find_if(layout.gadgets.begin(),layout.gadgets.end(),[](const auto& gadget){
+                return gadget.kind==view::ViewGadgetKind::Orbit && gadget.direction==view::ViewGadgetDirection::Right;
+            });
+            if (button==layout.gadgets.end() || !Mouse(viewport,{button->CenterXPx(),button->CenterYPx()})) return false;
+        } else if (kind=="wheel") {
+            QWheelEvent event(center,QPointF(viewport.mapToGlobal(center.toPoint())),{},QPoint(0,120),
+                Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+            QApplication::sendEvent(&viewport,&event);
+            QApplication::processEvents();
+        } else if (kind=="orbit" || kind=="pan" || kind=="box" || kind=="hover") {
+            const auto modifiers=kind=="orbit"?Qt::ShiftModifier:Qt::NoModifier;
+            const auto button=kind=="box"?Qt::LeftButton:kind=="hover"?Qt::NoButton:Qt::MiddleButton;
+            const auto shift=[&](QEvent::Type type) {
+                if (kind!="orbit") return;
+                QKeyEvent event(type,Qt::Key_Shift,type==QEvent::KeyPress?Qt::ShiftModifier:Qt::NoModifier);
+                QElapsedTimer timer;timer.start();
+                QApplication::sendEvent(&viewport,&event);
+                std::cout<<"replay orbit modifier ms="<<timer.nsecsElapsed()/1e6<<std::endl;
+            };
+            shift(QEvent::KeyPress);
+            if (button!=Qt::NoButton) mouse(QEvent::MouseButtonPress,center,button,button,modifiers);
+            QPointF end=center;
+            for (int i=1;i<=count;++i) {
+                end=center+QPointF(i*step["dx"].toDouble(3),i*step["dy"].toDouble(1));
+                mouse(QEvent::MouseMove,end,Qt::NoButton,button,modifiers);
+            }
+            const bool interrupted=step["focusInterrupt"].toBool();
+            if (interrupted) {
+                auto* tree=w.EntityTree();
+                if (!tree || !tree->isVisible()) return false;
+                tree->setFocus();
+                QApplication::processEvents();
+                if (!tree->hasFocus()) return false;
+                viewport.setFocus();
+                QApplication::processEvents();
+            } else if (button!=Qt::NoButton) {
+                mouse(QEvent::MouseButtonRelease,end,button,Qt::NoButton,modifiers);
+            }
+            shift(QEvent::KeyRelease);
+            const auto stopped=viewport.Mapping().matrix;
+            if (kind!="box") hover(end+QPointF(1,1));
+            if (interrupted && stopped!=viewport.Mapping().matrix) return false;
+        } else return false;
+        if (kind=="navigator" || kind=="wheel") hover(center);
+        if (kind=="wheel" && viewport.VisibleWidthMm()==width) return false;
+        if ((kind=="orbit" || kind=="navigator") &&
+            geometry::Distance(view::ForwardOf(orientation),view::ForwardOf(viewport.Orientation()))<1e-9) return false;
+        return revision==w.Session().GetDocument().Revision() &&
+            (kind=="box" || selection==viewport.Selection().entityIds);
+    }
+
+    bool FileDialog(const QJsonObject& step)
+    {
+        const auto command=step["command"].toString();
+        const bool exportConfirm=command=="export.confirm";
+        if (!exportConfirm && command!="file.open" && command!="file.save_as" && command!="file.save") return false;
+        const bool cancel=step["cancel"].toBool();
+        bool handled=false;
+        QTimer watch;
+        watch.setInterval(5);
+        QObject::connect(&watch,&QTimer::timeout,&w,[&] {
+            auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            watch.stop();
+            if (!cancel) {
+                auto* name=dialog->findChild<QLineEdit*>("fileNameEdit");
+                auto* buttons=dialog->findChild<QDialogButtonBox*>();
+                auto* accept=buttons ? buttons->button(command=="file.open"
+                    ? QDialogButtonBox::Open : QDialogButtonBox::Save) : nullptr;
+                handled=name && accept && Text(*name,Path(step),false)
+                    && Mouse(*accept,accept->rect().center()) && !dialog->isVisible();
+                if (handled) return;
+            }
+            QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+            QApplication::sendEvent(dialog,&escape);
+            if (cancel) handled=!dialog->isVisible();
+        });
+        watch.start();
+        if (!exportConfirm) return MenuCommand(w,command) && handled;
+        auto* button=w.findChild<QPushButton*>("outputConfirm");
+        return button&&button->isVisible()&&Mouse(*button,button->rect().center())&&handled;
+    }
+
+    bool OutputOrbit(const QJsonObject& step)
+    {
+        auto* target=w.findChild<QWidget*>("outputPreview3d");
+        if (!target || !target->isVisible()) return false;
+        const QPointF start=target->rect().center();
+        const QPointF finish=start+QPointF(step["dx"].toDouble(),step["dy"].toDouble());
+        const auto send=[&](QEvent::Type type,QPointF point,Qt::MouseButton button,Qt::MouseButtons buttons){
+            QMouseEvent event(type,point,QPointF(target->mapToGlobal(point.toPoint())),button,buttons,Qt::NoModifier);
+            QApplication::sendEvent(target,&event);
+        };
+        const auto revision=w.Session().GetDocument().Revision();
+        send(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
+        for (int i=1;i<=8;++i) {
+            send(QEvent::MouseMove,start+(finish-start)*(i/8.),Qt::NoButton,Qt::LeftButton);
+            QApplication::processEvents();
+        }
+        send(QEvent::MouseButtonRelease,finish,Qt::LeftButton,Qt::NoButton);
+        return revision==w.Session().GetDocument().Revision();
+    }
+
     bool Combo(const QJsonObject& step)
     {
         QComboBox* field=nullptr;
@@ -467,9 +668,10 @@ struct Replay {
         const int wanted=step.contains("index")?step["index"].toInt(-1):field->findText(step["text"].toString());
         if(wanted<0||wanted>=field->count())return false;
         field->setFocus();
-        for(int guard=0;field->currentIndex()!=wanted&&guard<=field->count();++guard)
+        const QPointer<QComboBox> alive(field);
+        for(int guard=0;alive&&field->currentIndex()!=wanted&&guard<=field->count();++guard)
             if(!Key(*field,field->currentIndex()<wanted?"Down":"Up"))return false;
-        QApplication::processEvents();return field->currentIndex()==wanted;
+        QApplication::processEvents();return alive&&field->currentIndex()==wanted;
     }
 
     bool Click(const QJsonObject& step)
@@ -564,6 +766,13 @@ struct Replay {
         if(op=="ray")return Ray(step);
         if(op=="point")return Point(step);
         if(op=="face")return Face(step);
+        if(op=="viewport_gesture")return ViewportGesture(step);
+        if(op=="output_orbit")return OutputOrbit(step);
+        if(op=="file_dialog")return FileDialog(step);
+        if(op=="viewport_click"){
+            auto& view=w.Viewport();
+            return Mouse(view,{view.width()*step["x"].toDouble(),view.height()*step["y"].toDouble()});
+        }
         if(op=="navigator_home") {
             QApplication::processEvents();
             auto& viewport=w.Viewport();const auto revision=w.Session().GetDocument().Revision();
@@ -598,7 +807,10 @@ struct Replay {
             return button->isChecked()==wanted;
         }
         if(op=="key"){
-            w.Viewport().setFocus();return Key(w.Viewport(),step["key"].toString());
+            auto& target=step["tree"].toBool() && w.EntityTree()
+                ? static_cast<QWidget&>(*w.EntityTree()) : static_cast<QWidget&>(w.Viewport());
+            target.setFocus();
+            return Key(target,step["key"].toString());
         }
         if(op=="remember"){
             const auto snapshot=w.Session().GetDocument().Snapshot();
@@ -639,6 +851,12 @@ struct Replay {
         }
         if(op=="count")return CountOfKind(w,static_cast<domain::EntityKind>(step["kind"].toInt()))==step["value"].toInt();
         if(op=="inspect")return Inspect(Path(step));
+        if(op=="tree_rows")return TreeRows(Path(step));
+        if(op=="dome_sections") {
+            const auto sections=InspectDomeSections(w,step["ids"].toArray(),
+                step["sections"].toArray(),step["offsets"].toArray(),step["wires"].toArray());
+            return !sections.isEmpty()&&Write(Path(step),sections);
+        }
         if(op=="mesh_points") {
             QJsonArray shapes;
             for(const auto& shape:w.Viewport().ShapeViews()) {
@@ -650,6 +868,22 @@ struct Replay {
             return Write(Path(step),{{"shapes",shapes}});
         }
         return false;
+    }
+
+    bool TreeRows(const QString& path)
+    {
+        auto* tree=w.EntityTree();
+        if(!tree)return false;
+        QJsonArray rows;
+        for(QTreeWidgetItemIterator it(tree);const auto* row=*it;++it) {
+            QJsonArray columns;
+            for(int column=0;column<tree->columnCount();++column)columns.append(row->text(column));
+            rows.append(QJsonObject{{"key",V2EntityTree::KeyOf(row)},
+                {"parent",V2EntityTree::KeyOf(row->parent())},{"columns",columns},
+                {"check",int(row->checkState(0))},{"flags",int(row->flags())},
+                {"expanded",row->isExpanded()},{"selected",row->isSelected()},{"hidden",row->isHidden()}});
+        }
+        return Write(path,{{"rows",rows}});
     }
 
     bool Inspect(const QString& path)
@@ -684,11 +918,11 @@ struct Replay {
         QJsonArray groups;
         for(const auto& group:w.Session().GetDocument().Snapshot().groups)
             groups.append(QJsonObject{{"id",QString::fromStdString(group.id.ToString())},{"name",QString::fromStdString(group.displayName)}});
-        QJsonArray notices;
-        if(auto* dock=w.findChild<QWidget*>("diagnosticDock"))
-            for(auto* list:dock->findChildren<QListWidget*>())
-                for(int i=0;i<list->count();++i)notices.append(list->item(i)->text());
-        return Write(path,{{"entities",entities},{"shapes",shapes},{"groups",groups},{"fields",fields},{"notices",notices},
+        QJsonArray selection;
+        for (const auto& id : w.Viewport().Selection().entityIds)
+            selection.append(QString::fromStdString(id.ToString()));
+        return Write(path,{{"entities",entities},{"shapes",shapes},{"groups",groups},{"fields",fields},{"notices",DisplayedNotices(w)},
+            {"revision",double(w.Session().GetDocument().Revision())},{"selection",selection},
             {"inputRuntime",InputRuntime()},
             {"aliases",aliases},{"status",w.StatusText()}});
     }
@@ -705,7 +939,9 @@ struct Replay {
         const bool nativeDialogsDisabled=QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
         QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,true);
         const auto restoreDialogs=qScopeGuard([&]{QApplication::setAttribute(Qt::AA_DontUseNativeDialogs,nativeDialogsDisabled);});
-        w.resize(1600,1000);QApplication::processEvents();
+        const auto width=std::clamp(phase["width"].toInt(1600),540,2600);
+        const auto height=std::clamp(phase["height"].toInt(1000),420,1800);
+        w.resize(width,height);QApplication::processEvents();
         const auto input=phase["input"].toString();
         if(!input.isEmpty()&&!w.OpenDocumentFile(QFileInfo(input).isAbsolute()?input:QDir(root).absoluteFilePath(input))){
             Inspect(QDir(root).filePath("replay-failure.json"));
@@ -789,6 +1025,105 @@ bool Smoke(V2MainWindow& w)
             CountOfKind(w,domain::EntityKind::Wire)==2))return false;
     return replay.Act({{"op","navigator_home"}})&&replay.Act({{"op","mark"}})
         &&!replay.Act({{"op","remember"},{"kind",2},{"as","not-created"},{"new",true}});
+}
+
+bool PreciseDrawingCoordinates(V2MainWindow& w)
+{
+    Replay replay{w,QString(),{},{},0};
+    constexpr geometry::Vector3 center{-1.123456789,8.765432109,0};
+    constexpr double radius=1.234567891;
+    if(!replay.Act({{"op","tool"},{"command","draw.line"}})
+        ||!replay.Act({{"op","tab"},{"widget","drawingInputModes"},{"index",1}})
+        ||!replay.Act({{"op","combo"},{"widget","drawingCoordinateKind"},{"index",2}})
+        ||!replay.Act({{"op","number"},{"widget","drawingCoordinateP1_0"},{"value",center.x}})
+        ||!replay.Act({{"op","number"},{"widget","drawingCoordinateP1_1"},{"value",center.y}})
+        ||!replay.Act({{"op","number"},{"widget","drawingCoordinateRadius"},{"value",radius}})
+        ||CountOfKind(w,domain::EntityKind::Wire)!=0
+        ||!replay.Act({{"op","click"},{"widget","drawingCreateCoordinates"}}))return false;
+    const auto& curves=w.Session().Scene().curves;
+    if(!Explain("coordinate input creates one analytic wire",curves.size()==1))return false;
+    const auto& segment=curves.front().segment;
+    const auto first=segment.Evaluate(0.0);
+    const auto opposite=segment.Evaluate(0.5);
+    return Explain("the stored circle keeps the entered center and radius",
+        geometry::Distance((first+opposite)*0.5,center)<1e-9
+        &&std::abs(geometry::Distance(first,opposite)*0.5-radius)<1e-9);
+}
+
+bool PreciseWorkPlaneCoordinates(V2MainWindow& w)
+{
+    w.SetWorkPlaneChooser({});
+    Replay replay{w,QString(),{},{},0};
+    const geometry::Vector3 normal{0.587654321,-0.812345679,0.123456789};
+    const double originZ=4.432109876;
+    const auto originalCount=CountOfKind(w,domain::EntityKind::WorkPlane);
+    const auto number=[&](const char* widget,double value) {
+        return replay.Act({{"op","number"},{"widget",QString::fromLatin1(widget)},{"value",value}});
+    };
+    if(!replay.Act({{"op","tool"},{"command","workplane.create"}})
+        ||!replay.Act({{"op","combo"},{"widget","workPlaneMethod"},{"index",1}})
+        ||!number("workPlaneOrigin_2",originZ)
+        ||!number("workPlaneNormal_0",normal.x)
+        ||!number("workPlaneNormal_1",normal.y)
+        ||!number("workPlaneNormal_2",normal.z)
+        ||CountOfKind(w,domain::EntityKind::WorkPlane)!=originalCount
+        ||!replay.Act({{"op","click"},{"widget","panelConfirm"}}))return false;
+    const auto* entity=w.Session().GetDocument().FindEntity(w.ActiveWorkPlaneId());
+    const auto* feature=entity?w.Session().GetDocument().FindFeature(entity->createdBy):nullptr;
+    const auto* plane=feature?std::get_if<domain::CreateWorkPlaneDefinition>(&feature->definition):nullptr;
+    return Explain("the stored tilted workplane keeps the entered origin and direction",
+        plane&&std::abs(plane->origin.z-originZ)<1e-9
+        &&geometry::Distance(plane->normal,geometry::Normalized(normal))<1e-9);
+}
+
+bool PendingContourStatus(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    w.resize(1600,1000);
+    QApplication::processEvents();
+    Replay replay{w,QString(),{},{},0};
+    const QPointF corners[]={{1,1},{6,1},{6,5},{1,5},{1,1}};
+    const auto number=[&](const char* widget,double value) {
+        return replay.Act({{"op","number"},{"widget",QString::fromLatin1(widget)},{"value",value}});
+    };
+    for(int i=0;i<4;++i) {
+        if(!replay.Act({{"op","tool"},{"command","draw.line"}})
+            ||!replay.Act({{"op","tab"},{"widget","drawingInputModes"},{"index",1}})
+            ||!replay.Act({{"op","combo"},{"widget","drawingCoordinateKind"},{"index",0}})
+            ||!number("drawingCoordinateP1_0",corners[i].x())
+            ||!number("drawingCoordinateP1_1",corners[i].y())
+            ||!number("drawingCoordinateP2_0",corners[i+1].x())
+            ||!number("drawingCoordinateP2_1",corners[i+1].y())
+            ||!replay.Act({{"op","click"},{"widget","drawingCreateCoordinates"}})
+            ||!replay.Act({{"op","remember"},{"kind",2},{"as",QString::number(i)}}))return false;
+    }
+    const auto select=[&](const char* id) {
+        return replay.Act({{"op","select"},{"id",QString::fromLatin1(id)},{"minimumSelection",0}});
+    };
+    const auto revision=w.Session().GetDocument().Revision();
+    if(!replay.Act({{"op","tool"},{"command","selection.activate"}})
+        ||!replay.Act({{"op","fit"}})
+        ||!replay.Act({{"op","tool"},{"command","view.align_workplane"}})
+        ||!replay.Act({{"op","tool"},{"command","surface.from_lines"}}))return false;
+    const auto original=DisplayedNotices(w);
+    const auto viewportHeight=w.Viewport().height();
+    if(!select("$0")||!select("$1")
+        ||!Explain("two edges do not yet form a closed contour",!w.LoopFacesTool().Plan())
+        ||!Explain("selecting both edges leaves the diagnostic history alone",DisplayedNotices(w)==original)
+        ||!Explain("selecting both edges preserves the viewport height",w.Viewport().height()==viewportHeight)
+        ||!Explain("the tool reports the incomplete contour",w.StatusText().contains(QStringLiteral("閉じた輪"))))return false;
+    if(!replay.Act({{"op","key"},{"key","Return"}}))return false;
+    const auto confirmedDiagnostic=DisplayedNotices(w);
+    if(!Explain("an attempted confirmation still reports the incomplete loop and creates nothing",
+        confirmedDiagnostic.size()==original.size()+1
+        &&confirmedDiagnostic.last().toString().startsWith(QStringLiteral("UI-R011 "))
+        &&w.Session().GetDocument().Revision()==revision))return false;
+    if(!replay.Act({{"op","point"},{"id","$2"},{"parameter",.5}})||!select("$3")
+        ||!Explain("completing the loop through both selection routes adds no transient notices",
+            w.LoopFacesTool().Plan()&&w.LoopFacesTool().Plan()->faces.size()==1
+            &&DisplayedNotices(w)==confirmedDiagnostic))return false;
+    return replay.Act({{"op","key"},{"key","Return"}})
+        &&CountOfKind(w,domain::EntityKind::GuideSurface)==1;
 }
 
 bool NestedMenuInput(V2MainWindow& w)
@@ -1047,6 +1382,9 @@ template<std::size_t... I> constexpr auto Runners(std::index_sequence<I...>)
 std::vector<SelfTestCase> UiReplayCases()
 {
     std::vector<SelfTestCase> cases{{"HP-REPLAY visible coordinate entry and rejected hidden operations",Smoke},
+        {"HP-REPLAY precise direct drawing coordinates and radius",PreciseDrawingCoordinates},
+        {"HP-REPLAY precise numerical tilted workplane",PreciseWorkPlaneCoordinates},
+        {"HP-REPLAY incomplete contour selection keeps the viewport and diagnostic history",PendingContourStatus},
         {"HP-REPLAY nested menu input preserves contents and history",NestedMenuInput},
         {"HP-REPLAY real workplane and extrusion settings require confirmation",RealSettings},
         {"HP-REPLAY point normal workplane through visible numeric fields",PointNormalSettings},

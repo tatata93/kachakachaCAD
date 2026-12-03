@@ -2,12 +2,14 @@
 
 #include "V2LoopFacesTool.h"
 
+#include "V2DocumentTiming.h"
 #include "V2LoopFacesDock.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/ExplorerModel.h"
 #include "kachakacha/app/GuideTableBuild.h"
+#include "kachakacha/app/Ribbon.h"
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/app/ToolRoleLabels.h"
 #include "kachakacha/document/Commands.h"
@@ -16,11 +18,13 @@
 #include "kachakacha/geometry/CurveSampling.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 
+#include <QMenu>
 #include <QString>
 #include <QScopedValueRollback>
 #include <Qt>
 
 #include <algorithm>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <utility>
@@ -86,8 +90,25 @@ void V2LoopFacesTool::ApplyStyle(int face,int style,bool all)
 V2LoopFacesTool::V2LoopFacesTool(V2MainWindow& window) : window_(window)
 {
     dock_ = new V2LoopFacesDock(&window);
+    auto* methods = new QMenu(dock_);
+    using namespace kachakacha::v2::app;
+    for (const auto& category : RibbonCategoriesFor(UiMode::Drawing)) {
+        if (category.key != "surface") continue;
+        for (const auto& tool : category.tools) {
+            if (!tool.surfaceMethod && tool.commandId != "surface.gpt_create"
+                && tool.commandId != "guide.revolve") continue;
+            methods->addAction(QString::fromUtf8(tool.labelJa.data(),
+                static_cast<qsizetype>(tool.labelJa.size())),
+                [this, tool] { window_.RunRibbonVariant(tool); });
+        }
+    }
+    dock_->SetAlternativeMethods(methods);
     dock_->SetMethodHandler([this](int face, int methodIndex) {
         if (!plan_.has_value() || face < 0 || static_cast<std::size_t>(face) >= plan_->faces.size()) {
+            return;
+        }
+        if (SetSourceMethod(static_cast<std::size_t>(face), methodIndex)) {
+            ShowPreview();
             return;
         }
         const auto choices = MethodChoices(static_cast<std::size_t>(face));
@@ -157,7 +178,7 @@ void V2LoopFacesTool::Start()
     window_.RefreshRightShelves();
 }
 
-void V2LoopFacesTool::HandleSelectionChanged()
+void V2LoopFacesTool::HandleSelectionChanged(bool confirming)
 {
     if (!Active() || updating_) return;
     selections_.clear();
@@ -199,7 +220,7 @@ void V2LoopFacesTool::HandleSelectionChanged()
         window_.SetStatus(QStringLiteral("面にする: ワイヤーを選んでください。選び足すたびに輪の下見を更新します。"));
         return;
     }
-    if (!Replan()) {
+    if (!Replan(confirming)) {
         return;
     }
     ShowPreview();
@@ -228,13 +249,29 @@ kachakacha::v2::geometry::GeometryTolerance V2LoopFacesTool::ToleranceNow() cons
     return tolerance;
 }
 
-bool V2LoopFacesTool::Replan()
+bool V2LoopFacesTool::Replan(bool confirming)
 {
+    namespace app = kachakacha::v2::app;
+    V2DocumentTiming timing("loop-face-selection");
+    timing.Mark("begin");
     ResetSurfacePreview();
     networkTables_.clear();
     networkUnusedJa_.clear();
-    if (TryNetworkPlan()) return true;
-    auto planned = kachakacha::v2::app::PlanLoopFaces(selections_, ToleranceNow(), Neighbors());
+    const bool exceedsWireLimit = selections_.size() > app::detail::kLoopFaceMaximumWires;
+    const auto intervalCount = std::accumulate(selections_.begin(), selections_.end(), std::size_t{0},
+        [](std::size_t count, const auto& wire) { return count + wire.segments.size(); });
+    // Keep the network route for compound boundaries. An oversized bulk
+    // selection already rejected by the loop planner should not start the
+    // contact solver on the UI thread.
+    const bool oversized = exceedsWireLimit && intervalCount > kMaximumContactIntervals;
+    if (!oversized && TryNetworkPlan()) {
+        timing.Mark("network");
+        return true;
+    }
+    timing.Mark(oversized ? "bulk-limit" : "network");
+    auto planned = app::PlanLoopFaces(selections_, ToleranceNow(),
+        exceedsWireLimit ? std::vector<app::LoopNeighborCurve>{} : Neighbors());
+    timing.Mark("loop-plan");
     if (!planned.HasValue()) {
         plan_.reset();
         window_.viewport_->HideToolPreview();
@@ -243,7 +280,14 @@ bool V2LoopFacesTool::Replan()
         V2LoopFacesView view; view.summaryJa = QString::fromStdString(planned.FirstSummaryJa());
         DescribeSelection(view);
         dock_->ShowView(view);
-        window_.ReportDiagnostics(planned.Diagnostics());
+        const auto& diagnostics = planned.Diagnostics();
+        const bool incompleteContour = diagnostics.size() == 1
+            && diagnostics.front().code == "UI-R011";
+        if (!confirming && incompleteContour) {
+            window_.SetStatus(view.summaryJa);
+        } else {
+            window_.ReportDiagnostics(diagnostics);
+        }
         return false;
     }
     plan_ = planned.Value();
@@ -543,13 +587,16 @@ void V2LoopFacesTool::ShowDock()
         const LoopFace& face = plan_->faces[at];
         V2LoopFaceRow row;
         row.number = static_cast<int>(at + 1);
-        const auto choices = MethodChoices(at);
         const LoopFaceMethod current = MethodOf(at);
-        for (std::size_t index = 0; index < choices.size(); ++index) {
-            row.methodChoicesJa.push_back(PreservesSource(at)?QStringLiteral("元の面から切り出す")
-                :Text(kachakacha::v2::app::LoopFaceMethodLabelJa(choices[index])));
-            if (choices[index] == current) {
-                row.methodIndex = static_cast<int>(index);
+        const auto sourceMethods = SourceMethods(at);
+        if (!sourceMethods.empty()) {
+            for (const auto& label : sourceMethods) row.methodChoicesJa.push_back(label);
+            row.methodIndex = SourceMethodIndex(at);
+        } else {
+            const auto choices = MethodChoices(at);
+            for (std::size_t index = 0; index < choices.size(); ++index) {
+                row.methodChoicesJa.push_back(Text(kachakacha::v2::app::LoopFaceMethodLabelJa(choices[index])));
+                if (choices[index] == current) row.methodIndex = static_cast<int>(index);
             }
         }
         // 辺の数は「側」(角で区切った辺の束)。裾の直線 2 本は 1 辺と数える。線の本数が違えば括弧で言う。
@@ -561,8 +608,10 @@ void V2LoopFacesTool::ShowDock()
             : QStringLiteral("平面から %1 mm").arg(face.planeDeviationMm, 0, 'f', 3);
         if (at < previewFaceStatus_.size()) row.statusJa = previewFaceStatus_[at];
         else row.statusJa = QStringLiteral("輪郭検出（面未計算）");
-        if (!PreservesSource(at)&&(current==LoopFaceMethod::FourEdge||(current==LoopFaceMethod::BoundaryFill
-            &&(face.selections.size()>=4||(!networkTables_.empty()&&networkTables_[at].rows.size()>=4)))))
+        row.styleEnabled = !PreservesSource(at);
+        if (OffersRefill(at) || (row.styleEnabled && (current == LoopFaceMethod::FourEdge
+            || (current == LoopFaceMethod::BoundaryFill
+                && (face.selections.size() >= 4 || (!networkTables_.empty() && networkTables_[at].rows.size() >= 4))))))
             row.styleIndex=static_cast<int>(styles_[at]);
         row.make = make_[at];
         const bool allowed = !PreservesSource(at)&&(current == LoopFaceMethod::FourEdge || current == LoopFaceMethod::BoundaryFill);
@@ -636,7 +685,7 @@ bool V2LoopFacesTool::HandleKey(int key)
     if (key != Qt::Key_Return && key != Qt::Key_Enter) {
         return false;
     }
-    if (!plan_.has_value()) { HandleSelectionChanged(); return true; }
+    if (!plan_.has_value()) { HandleSelectionChanged(true); return true; }
     return Confirm();
 }
 
@@ -700,6 +749,7 @@ bool V2LoopFacesTool::Confirm()
         unused += (unused.isEmpty() ? QStringLiteral("") : QStringLiteral("、")) + Text(selections_[index].label);
     }
     recent.methods = methodOverride_;
+    for (const auto& table : networkTables_) recent.selectedOpeningsOnly.push_back(table.selectedOpeningsOnly);
     recent.make = make_;
     recent.styles = styles_;
     recent.continuity = continuity_;
@@ -774,6 +824,10 @@ bool V2LoopFacesTool::ReopenRecent()
         methodOverride_ = recent.methods;
         make_ = recent.make;
         continuity_ = recent.continuity;
+    }
+    if (recent.selectedOpeningsOnly.size() == networkTables_.size()) {
+        for (std::size_t i=0; i<networkTables_.size(); ++i)
+            networkTables_[i].selectedOpeningsOnly=recent.selectedOpeningsOnly[i];
     }
     if (recent.styles.size() == styles_.size()) styles_ = recent.styles;
     if (recent.leaveGap.size() == leaveGap_.size()) {
@@ -884,7 +938,8 @@ std::vector<EntityId> V2LoopFacesTool::ReplaceWire(std::size_t selection,
         entity.construction = construction;
         entity.createdBy = feature.id;
         feature.outputs.push_back(FeatureOutput{"wire", entity.id, EntityKind::Wire});
-        const auto added = document.Run(AddFeatureCommand(feature, {entity}, label));
+        const auto added = document.Run(AddFeatureCommand(feature, {entity}, label,
+            kachakacha::v2::document::OutputGroup::PreserveExplicit));
         if (!added.committed) {
             window_.ReportDiagnostics(added.diagnostics);
             return {};

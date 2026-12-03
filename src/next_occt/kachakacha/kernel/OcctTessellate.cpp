@@ -9,11 +9,15 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctMeshPlanarFaces.h"
 #include "kachakacha/kernel/OcctMeshCache.h"
+#include "kachakacha/kernel/OcctStlPlanarTips.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <BRepClass_FaceExplorer.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRepTools.hxx>
@@ -22,6 +26,7 @@
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <Geom_Surface.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
@@ -185,6 +190,11 @@ std::vector<std::vector<Vector3>> FaceIsoLines(const TopoDS_Face& face, int coun
     if (surface.IsNull() || !(u1 > u0) || !(v1 > v0)) {
         return lines;
     }
+    // Reuse the face's boundary data across samples. Each classifier starts a
+    // new point query with the same settings as the face-taking overload.
+    BRepClass_FaceExplorer boundary(face);
+    boundary.SetMaxTolerance(0.1);
+    boundary.SetUseBndBox(false);
     constexpr int kSteps = 64;
     // 1 本の線を面の内側だけの折れ線にする(トリムで外に出たところで切る)。
     const auto add = [&](bool alongU, double fixed, double from, double to) {
@@ -194,7 +204,7 @@ std::vector<std::vector<Vector3>> FaceIsoLines(const TopoDS_Face& face, int coun
             const double u = alongU ? at : fixed;
             const double v = alongU ? fixed : at;
             const bool inside =
-                BRepClass_FaceClassifier(face, gp_Pnt2d(u, v), 1.0e-7).State() != TopAbs_OUT;
+                BRepClass_FaceClassifier(boundary, gp_Pnt2d(u, v), 1.0e-7).State() != TopAbs_OUT;
             if (inside) {
                 run.push_back(ToVector(surface->Value(u, v)));
                 continue;
@@ -216,22 +226,74 @@ std::vector<std::vector<Vector3>> FaceIsoLines(const TopoDS_Face& face, int coun
 }
 
 namespace detail {
-TopoDS_Shape TessellatedCopy(const TopoDS_Shape& shape,double deflectionMm)
+namespace {
+
+TopoDS_Shape MakeMeshingCopy(const TopoDS_Shape& shape, double deflectionMm)
 {
-    const double chosen=deflectionMm>0.0?deflectionMm:DeflectionForSize(DiagonalOf(shape));
-    auto meshingShape=MeshReadyShape(shape);
-    if(meshingShape.IsSame(shape)) {
+    auto meshingShape = MeshReadyShape(shape);
+    if (meshingShape.IsSame(shape)) {
         // Meshing updates tolerances and representations on shared edges.
         // Those changes must not invalidate the editable/exportable BRep.
-        BRepBuilderAPI_Copy copy(shape,true,false);
-        if(!copy.IsDone())throw Standard_Failure("Cannot copy shape for display");
-        meshingShape=copy.Shape();
+        BRepBuilderAPI_Copy copy(shape, true, false);
+        if (!copy.IsDone()) throw Standard_Failure("Cannot copy shape for display");
+        meshingShape = copy.Shape();
     }
-    BRepMesh_IncrementalMesh mesh(meshingShape,chosen,false,0.12,true);
+    BRepMesh_IncrementalMesh mesh(meshingShape, deflectionMm, false, 0.12, true);
     (void)mesh;
     return meshingShape;
 }
+
+bool HasFaceTriangles(const TopoDS_Face& face)
+{
+    TopLoc_Location location;
+    const auto facets = BRep_Tool::Triangulation(face, location);
+    return !facets.IsNull() && facets->NbTriangles() > 0;
 }
+
+} // namespace
+
+TopoDS_Shape TessellatedCopy(const TopoDS_Shape& shape, double deflectionMm)
+{
+    const double chosen = deflectionMm > 0.0 ? deflectionMm : DeflectionForSize(DiagonalOf(shape));
+    auto display = MakeMeshingCopy(shape, chosen);
+    if (display.ShapeType() != TopAbs_FACE) return display;
+
+    const auto face = TopoDS::Face(display);
+    if (HasFaceTriangles(face) || BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane
+        || !BRepCheck_Analyzer(shape).IsValid()) return display;
+
+    // Coarse chords can close the gap between adjoining curved edges of a
+    // valid planar face. Start each retry with the original exact geometry.
+    for (const double factor : {0.5, 0.25, 0.125}) {
+        const double deflection = chosen * factor;
+        if (deflection < Precision::Confusion()) break;
+        try {
+            auto refined = MakeMeshingCopy(shape, deflection);
+            if (HasFaceTriangles(TopoDS::Face(refined))) return refined;
+        } catch (const Standard_Failure&) {
+            // The original copy still carries the displayable edges.
+        }
+    }
+    return display;
+}
+
+ShapeMesh BuildStlPlanarTipMesh(modeling::KernelShapeHandle handle, double deflectionMm)
+{
+    TopoDS_Shape shape;
+    if (!LookupShape(handle, shape)) return {};
+    const double chosen = deflectionMm > 0.0 ? deflectionMm : DeflectionForSize(DiagonalOf(shape));
+    const auto retried = TessellateStlPlanarTips(shape, chosen);
+    if (retried.IsNull()) return {};
+    ShapeMesh mesh;
+    try {
+        CollectTriangles(retried, mesh);
+    } catch (const Standard_Failure&) {
+        return {};
+    }
+    return mesh;
+}
+
+} // namespace detail
 
 Result<ShapeMesh> BuildShapeMesh(modeling::KernelShapeHandle handle, double deflectionMm,
     int isoLinesPerDirection)

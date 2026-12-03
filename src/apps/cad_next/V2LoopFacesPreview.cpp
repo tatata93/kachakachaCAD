@@ -42,6 +42,10 @@ modeling::GuideTable V2LoopFacesTool::NetworkTable(std::size_t face) const
     auto table=networkTables_[face];
     if (MethodOf(face)==app::LoopFaceMethod::BoundaryFill)
         table.method=modeling::GuideSurfaceMethod::BoundaryFill;
+    if (!PreservesSource(face)) {
+        std::erase_if(table.rows, [](const auto& row) { return row.role == modeling::ChainRole::SourceSurface; });
+        table.selectedOpeningsOnly=false;
+    }
     return table;
 }
 
@@ -124,7 +128,8 @@ void V2LoopFacesTool::BuildSurfacePreview()
                 error=analysis.FirstSummaryJa();
                 if (analysis.HasValue()) {
                     const auto built=V2Calculation::Call(nullptr, "面を生成しています…",
-        [](const auto&... values) { return kachakacha::v2::kernel::BuildGuideSurface(values...); }, filled,analysis.Value(),ToleranceNow());
+                        [](const auto&... values) { return kernel::BuildGuideSurfaceForCreation(values...); },
+                        filled,analysis.Value(),ToleranceNow());
                     if (built.HasValue()) temporary.handles.push_back(built.Value().handle);
                     if(epoch!=previewEpoch_||revision!=window_.Session().GetDocument().Revision()||!plan_)return;
                     error=built.FirstSummaryJa();
@@ -135,11 +140,14 @@ void V2LoopFacesTool::BuildSurfacePreview()
                         handles[builtIds[at].ToString()]=built.Value().handle;
                         const auto mesh=kernel::BuildShapeMesh(built.Value().handle,0,8);
                         error=mesh.FirstSummaryJa();
-                        if (mesh.HasValue()) {
+                        if (mesh.HasValue() && !mesh.Value().triangles.empty()) {
                             prepared[at]={built.Value(),mesh.Value()};
                             combined.triangles.insert(combined.triangles.end(),mesh.Value().triangles.begin(),mesh.Value().triangles.end());
                             previewFaceStatus_[at]=QStringLiteral("下見OK / 境界の最大ずれ %1 mm").arg(built.Value().maximumDeviationMm,0,'g',3);
                             continue;
+                        }
+                        if (mesh.HasValue()) {
+                            error = "面は生成できましたが、表示用に三角形へ分割できませんでした。";
                         }
                     }
                 }

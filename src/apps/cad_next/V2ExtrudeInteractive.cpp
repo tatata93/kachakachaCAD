@@ -16,6 +16,7 @@
 
 #include "V2ExtrudeDialog.h"
 #include "V2ExtrudeDock.h"
+#include "V2ContactStopInput.h"
 #include "V2ExtrudeInputDistance.h"
 #include "V2ParameterDock.h"
 #include "V2Viewport.h"
@@ -154,6 +155,7 @@ void V2MainWindow::BeginExtrudePreview()
     viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(handle.distanceMm));
     // 右の棚に、CADが何をどう読んだかと、いま変えられるものを出す。
     ShowExtrudeShelf(plan);
+    if (HandleContactStopExtrude(false)) return;
     if (!extrudeDock_->DirectionReady()) RefreshExtrudeFromDock();
     // 違う平面の輪郭は平面ごとに別の押し出しになる。確定する前に言う(黙って分けない)。
     QString planes;
@@ -391,6 +393,7 @@ void V2MainWindow::EndExtrudePreview(bool keepTool)
     viewport_->CancelBoxSelect();
     extrudeDock_->activeInput.reset();
     viewport_->CancelReferencePick();
+    if (!keepTool && extrudeDock_->ContactStop()) extrudeDock_->ContactStop()->Reset();
     extrudeOutline_.clear();
     extrudeOutlines_.clear();
     // 留め置いた写しも捨てる。次の押し出しが前の入力で作られないように。
@@ -425,6 +428,7 @@ void V2MainWindow::EndExtrudePreview(bool keepTool)
 //! 押し出しの棚を出して、読み取りを映す。
 void V2MainWindow::ShowExtrudeShelf(const kachakacha::v2::app::ExtrudePlan& plan)
 {
+    extrudeDock_->chooseSurfaceThickness = [this] { SwitchExtrusionDirectionMode(); };
     viewport_->setProperty("explicitProfilePicking",extrudeDock_->activeInput.has_value()&&!*extrudeDock_->activeInput);
     extrudeDock_->armInput = [this](bool target) {
         viewport_->setProperty("explicitProfilePicking",!target);

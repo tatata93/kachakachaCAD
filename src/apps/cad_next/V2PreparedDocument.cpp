@@ -1,11 +1,18 @@
 #include "V2PreparedDocument.h"
+#include "V2DocumentTiming.h"
 #include "kachakacha/app/GeometryJobDiagnostic.h"
 #include <QDataStream>
 #include <QFile>
+#include <QFileDevice>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QSaveFile>
 #include <QString>
+#include <QTemporaryFile>
+#include <QtEndian>
 #include <QtGlobal>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -39,9 +46,13 @@ public:
         Check();if(count>limit)throw std::runtime_error("Collection exceeds transfer limit");
         return static_cast<std::size_t>(count);
     }
-    void Check() {
+    void Check(std::size_t fields=1) {
         if(stream.status()!=QDataStream::Ok)throw std::runtime_error("Incomplete calculation result");
-        if(++ticks_%4096==0&&pulse_&&!pulse_())throw std::runtime_error("Cancelled while reading calculation result");
+        ticks_+=fields;
+        if(ticks_>=4096) {
+            ticks_-=4096;
+            if(pulse_&&!pulse_())throw std::runtime_error("Cancelled while reading calculation result");
+        }
     }
     QDataStream stream;bool read;
     std::size_t remainingElements=16000000;
@@ -110,12 +121,43 @@ void Fields(Archive& a,modeling::GuideTableRow& v) {
     a.Values(v.role,v.sourceWireIds,v.sourceLabels,v.segments,v.reversed,v.continuity,v.supportSurfaceId);
 }
 void Fields(Archive& a,modeling::GuideTable& v) {
-    a.Values(v.method,v.rows,v.offsetDistanceMm,v.revolveAxisPoint,v.revolveAxisDirection,v.revolveAngleRad,v.lockSectionOrder,v.fourEdgeStyle);
+    a.Values(v.method,v.rows,v.offsetDistanceMm,v.revolveAxisPoint,v.revolveAxisDirection,v.revolveAngleRad,v.lockSectionOrder,v.fourEdgeStyle,v.selectedOpeningsOnly);
 }
 void Fields(Archive& a,modeling::MeshTriangle& v) {
-    for(auto& p:v.points)a.Values(p);
-    a.Values(v.normal,v.faceIndex);
-    for(auto& n:v.vertexNormals)a.Values(n);
+    // Each transfer word remains the existing big-endian IEEE double or
+    // unsigned face index. Only the I/O is grouped, not the validation.
+    std::array<quint64,22> words;
+    auto* bytes=reinterpret_cast<char*>(words.data());
+    const auto size=static_cast<int>(sizeof(words));
+    if(a.read&&a.stream.readRawData(bytes,size)!=size)
+        throw std::runtime_error("Incomplete calculation result");
+
+    std::size_t cursor=0;
+    const auto transferDouble=[&](double& value) {
+        auto& word=words[cursor++];
+        if(a.read)value=std::bit_cast<double>(qFromBigEndian(word));
+        if(!std::isfinite(value))throw std::runtime_error("Non-finite number");
+        if(!a.read)word=qToBigEndian(std::bit_cast<quint64>(value));
+    };
+    const auto transferVector=[&](geometry::Vector3& vector) {
+        transferDouble(vector.x);
+        transferDouble(vector.y);
+        transferDouble(vector.z);
+    };
+    for(auto& point:v.points)transferVector(point);
+    transferVector(v.normal);
+    auto& index=words[cursor++];
+    if(a.read) {
+        const auto decoded=qFromBigEndian(index);
+        if(decoded>std::numeric_limits<decltype(v.faceIndex)>::max())throw std::runtime_error("Integer overflow");
+        v.faceIndex=static_cast<decltype(v.faceIndex)>(decoded);
+    } else {
+        index=qToBigEndian(static_cast<quint64>(v.faceIndex));
+    }
+    for(auto& normal:v.vertexNormals)transferVector(normal);
+    if(!a.read&&a.stream.writeRawData(bytes,size)!=size)throw std::runtime_error("Cannot write result");
+    // The former scalar and vector checks accounted for the same 29 fields.
+    a.Check(29);
 }
 void Fields(Archive& a,modeling::ShapeMesh& v) {
     a.Values(v.triangles,v.edges,v.isoLines,v.minimum,v.maximum,v.closed,v.faceCount);
@@ -155,33 +197,87 @@ template<class T> void Archive::Field(T& v) {
     } else Fields(*this,v);
     Check();
 }
+
+template<class Fill>
+bool WithPreparedOutput(const QString& path, V2PreparedFile kind, Fill&& fill)
+{
+    const bool workerReply = kind == V2PreparedFile::WorkerReply;
+    const bool scratch = workerReply && !QFileInfo::exists(path)
+        && !qEnvironmentVariableIsSet("KACHACAD_FORCE_DURABLE_DOCUMENT_TRANSFER");
+    V2DocumentTiming timing(workerReply ? "prepared-worker-output" : "prepared-durable-output");
+    if (scratch) {
+        // A worker result is private to this job until its success response.
+        // Rename the completed temporary in the same directory and check the
+        // operation before allowing the parent to read it.
+        QTemporaryFile file(path + QStringLiteral(".tmp"));
+        if (!file.open() || !fill(file)) return false;
+        timing.Mark("write");
+        if (!file.flush()) return false;
+        file.close();
+        if (file.error() != QFileDevice::NoError || !file.rename(path)) return false;
+        file.setAutoRemove(false);
+        timing.Mark("finish");
+        return true;
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || !fill(file)) return false;
+    timing.Mark("write");
+    const bool committed = file.commit();
+    timing.Mark("finish");
+    return committed;
+}
+
+bool ReadPreparedHeader(Archive& reader, const QString& token)
+{
+    std::string magic, identity;
+    int version = 0;
+    reader.Values(magic, version, identity);
+    return magic == "kachakacha-prepared-document" && version == 5 && identity == token.toStdString();
+}
+}
+
+bool PreparedDocumentHasToken(const QString& path, const QString& token)
+{
+    if (token.isEmpty()) return false;
+    try {
+        QFile input(path);
+        if (!input.open(QIODevice::ReadOnly) || input.size() > 1024LL * 1024 * 1024) return false;
+        Archive reader(&input, true);
+        return ReadPreparedHeader(reader, token) && !input.atEnd();
+    } catch (...) {
+        return false;
+    }
 }
 
 bool CopyPreparedDocument(const QString& source,const QString& sourceToken,
-    const QString& destination,const QString& destinationToken,const std::function<bool()>& pulse) {
+    const QString& destination,const QString& destinationToken,const std::function<bool()>& pulse,
+    V2PreparedFile file) {
     try {
         if(source==destination||sourceToken.isEmpty()||destinationToken.isEmpty())return false;
         QFile input(source);
         if(!input.open(QIODevice::ReadOnly)||input.size()>1024LL*1024*1024)return false;
-        Archive reader(&input,true,pulse);std::string magic,id;int version=0;
-        reader.Values(magic,version,id);
-        if(magic!="kachakacha-prepared-document"||version!=4||id!=sourceToken.toStdString()||input.atEnd())return false;
-        QSaveFile output(destination);if(!output.open(QIODevice::WriteOnly))return false;
-        Archive writer(&output,false);id=destinationToken.toStdString();writer.Values(magic,version,id);
-        while(!input.atEnd()) {
-            if(!pulse())return false;
-            const auto bytes=input.read(1024*1024);
-            if(bytes.isEmpty()||output.write(bytes)!=bytes.size())return false;
-        }
-        return input.error()==QFile::NoError&&output.commit();
+        Archive reader(&input,true,pulse);
+        if(!ReadPreparedHeader(reader,sourceToken)||input.atEnd())return false;
+        return WithPreparedOutput(destination, file, [&](QIODevice& output) {
+            Archive writer(&output,false);
+            std::string magic="kachakacha-prepared-document",id=destinationToken.toStdString();
+            int version=5;writer.Values(magic,version,id);
+            while(!input.atEnd()) {
+                if(!pulse())return false;
+                const auto bytes=input.read(1024*1024);
+                if(bytes.isEmpty()||output.write(bytes)!=bytes.size())return false;
+            }
+            return input.error()==QFile::NoError;
+        });
     }catch(...){return false;}
 }
 
-bool WritePreparedDocument(const QString& path,const QString& token,V2PreparedDocument& data) {
+bool WritePreparedDocument(const QString& path,const QString& token,V2PreparedDocument& data,V2PreparedFile file) {
     try {
-        QSaveFile file(path);if(!file.open(QIODevice::WriteOnly))return false;
-        Archive stream(&file,false);std::string magic="kachakacha-prepared-document",id=token.toStdString();int version=4;
-        stream.Values(magic,version,id,data);stream.Check();return file.commit();
+        return WithPreparedOutput(path, file, [&](QIODevice& output) {
+            Archive stream(&output,false);std::string magic="kachakacha-prepared-document",id=token.toStdString();int version=5;
+            stream.Values(magic,version,id,data);stream.Check();return true;
+        });
     }catch(...){return false;}
 }
 kachakacha::v2::base::Result<std::unique_ptr<V2PreparedDocument>> ReadPreparedDocument(const QString& path,const QString& token,const std::function<bool()>& pulse) {
@@ -189,8 +285,8 @@ kachakacha::v2::base::Result<std::unique_ptr<V2PreparedDocument>> ReadPreparedDo
     using Result=base::Result<std::unique_ptr<V2PreparedDocument>>;
     try {
         QFile file(path);if(!file.open(QIODevice::ReadOnly)||file.size()>1024LL*1024*1024)throw std::runtime_error("Cannot read calculation result");
-        Archive stream(&file,true,pulse);std::string magic,id;int version=0;stream.Values(magic,version,id);
-        if(magic!="kachakacha-prepared-document"||version!=4||id!=token.toStdString())throw std::runtime_error("Calculation result identity mismatch");
+        Archive stream(&file,true,pulse);
+        if(!ReadPreparedHeader(stream,token))throw std::runtime_error("Calculation result identity mismatch");
         auto data=std::make_unique<V2PreparedDocument>();stream.Values(*data);stream.Check();if(!file.atEnd())throw std::runtime_error("Unexpected result tail");
         return Result::Success(std::move(data));
     }catch(const std::exception& e) {

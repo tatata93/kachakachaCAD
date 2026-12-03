@@ -1,4 +1,5 @@
 #include "kachakacha/app/ProfileRegion.h"
+#include "kachakacha/app/ProfileNetwork.h"
 #include "kachakacha/app/ProfilePlaneIndex.h"
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/base/Ids.h"
@@ -92,6 +93,36 @@ KACHA_V2_TEST(profile_region, hole_and_multiple_planes_remain_distinct)
     Require(holed != regions.end(), "内側の輪を穴として持つ");
     Require(app::ProfileRegionContains(*holed, {2, 2, 0}, 0.01), "外周内を拾う");
     Require(!app::ProfileRegionContains(*holed, {7, 7, 0}, 0.01), "穴の中は拾わない");
+}
+
+KACHA_V2_TEST(profile_region, crosses_an_opening_spline_at_the_interior_of_both_curves)
+{
+    Bench bench;
+    const auto spline = CurveSegment::MakeCubicBSpline({{-8, 0, 0}, {-5, 0, 0}, {-2, 1, 0},
+        {2, 3, 0}, {5, 3, 0}, {8, 3, 0}}).Value();
+    const auto splineId = bench.ids.NextTyped<IdKind::Entity>();
+    const auto segmentId = bench.ids.NextTyped<IdKind::Segment>();
+    bench.scene.curves.push_back({splineId, segmentId, spline});
+    const auto contact = spline.Evaluate(0.37);
+    const auto divider = bench.Line({contact.x, -8, 0}, {contact.x, 10, 0});
+
+    const auto pieces = app::detail::SplitProfileNetwork(bench.scene.curves, GeometryTolerance::Default());
+    std::size_t splineEnds = 0, dividerEnds = 0;
+    for (const auto& piece : pieces) {
+        if (piece.entityId == splineId) {
+            Require(piece.segmentId == segmentId, "the fragment keeps the original segment identity");
+            Require(piece.segment.Kind() == geometry::CurveKind::CubicBSpline
+                    || piece.segment.Kind() == geometry::CurveKind::CubicBezier, "spline fragments stay cubic");
+            for (double t : {0.0, 0.25, 0.5, 0.75, 1.0})
+                Require(spline.ClosestPoint(piece.segment.Evaluate(t)).distance < 1e-8, "spline geometry is unchanged");
+        }
+        for (const auto& endpoint : {piece.segment.StartPoint(), piece.segment.EndPoint()}) {
+            if (geometry::Distance(endpoint, contact) > 1e-8) continue;
+            if (piece.entityId == splineId) ++splineEnds;
+            if (piece.entityId == divider) ++dividerEnds;
+        }
+    }
+    Require(splineEnds == 2 && dividerEnds == 2, "the real crossing is a node with four incident fragments");
 }
 
 KACHA_V2_TEST(profile_region, open_and_branched_curves_do_not_poison_closed_region)

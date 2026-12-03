@@ -184,6 +184,8 @@ struct SnapSettings {
     double holdMarginPx = 4.0;
     //! Restrict candidate positions, independently of display preferences.
     std::optional<SnapWorkPlane> limitPlane;
+    //! Candidate listings include visual crossings. Automatic snapping never selects them.
+    bool includeScreenIntersections = true;
 };
 
 //! 候補をすべて集める。並びは決定的(順位 → 画面距離 → SnapTargetKey)で、場面の並び順に依らない。

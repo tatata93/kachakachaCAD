@@ -39,6 +39,14 @@ inline constexpr const char* kSurfaceUnsupportedMethod = "KER-S005";
     const geometry::GeometryTolerance& tolerance,
     modeling::KernelShapeHandle sourceShape = {});
 
+//! 新規作成や編集では、内部で法線が反転する四辺面の確定を止める。
+//! 保存済みの形を復元する処理には BuildGuideSurface を使う。
+[[nodiscard]] base::Result<modeling::GuideSurfaceResult> BuildGuideSurfaceForCreation(
+    const modeling::GuideSurfaceRequest& request,
+    const modeling::GuideSurfaceAnalysis& analysis,
+    const geometry::GeometryTolerance& tolerance,
+    modeling::KernelShapeHandle sourceShape = {});
+
 //! 表に残した実体を捨てる。文書から消えた面を持ち続けないため。
 //! 知らない handle を渡しても落ちない(false を返す)。
 bool ReleaseShape(modeling::KernelShapeHandle handle);

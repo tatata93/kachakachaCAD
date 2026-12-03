@@ -4,11 +4,15 @@
 // 欄と定義の往復は core(app/MeasurePanel, app/EntityEdit)が持ち、ここは
 // 選んでいるものを core へ渡し、返った定義を文書へ入れるだけ。
 #include "V2MainWindow.h"
+#include "V2Autosave.h"
 #include "V2DrawingSelection.h"
+#include "V2SelectionMeasurement.h"
 #include "V2ToolSelection.h"
 #include "V2DimensionTool.h"
 #include "V2HistoryShapePlan.h"
 #include "V2ShellSplitTool.h"
+#include "V2ExtrudeBuildJobs.h"
+#include "V2ShapeLifetime.h"
 
 #include "kachakacha/app/EntityEdit.h"
 #include "kachakacha/app/GuideTableBuild.h"
@@ -24,6 +28,8 @@
 
 #include <cstddef>
 #include <limits>
+#include <memory>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -58,19 +64,24 @@ void V2MainWindow::RefreshMeasurements()
     if (measureDock_ == nullptr || viewport_ == nullptr) {
         return;
     }
-    // Selection changes also refresh hidden shelves. Measuring every native
-    // edge and rebuilding thousands of rows is only useful in an open panel.
-    if(!ShelfShown(kachakacha::v2::app::Shelf::Measure)&&session_->CurrentTool()!=kachakacha::v2::modeling::DrawingTool::Measure) {
-        viewport_->SetMeasureOverlay({});return;
+    using namespace kachakacha::v2;
+    const auto tool = session_->CurrentTool();
+    const bool measuring = tool == modeling::DrawingTool::Measure;
+    app::MeasureOverlay overlay;
+    if (measuring || ShelfShown(app::Shelf::Measure)) {
+        viewport_->SetMeasurePointCount(app::MeasurePointCount(measureDock_->Mode()));
+        const auto request = CurrentMeasureRequest();
+        measureDock_->SetRequest(request);
+        measureDock_->SetKeptCount(static_cast<int>(
+            session_->GetDocument().Snapshot().referenceDimensions.size()));
+        if (measuring) overlay = app::BuildMeasureOverlay(request);
     }
-    viewport_->SetMeasurePointCount(kachakacha::v2::app::MeasurePointCount(measureDock_->Mode()));
-    const auto request = CurrentMeasureRequest();
-    measureDock_->SetRequest(request);
-    viewport_->SetMeasureOverlay(session_->CurrentTool() == kachakacha::v2::modeling::DrawingTool::Measure
-        ? kachakacha::v2::app::BuildMeasureOverlay(request)
-        : kachakacha::v2::app::MeasureOverlay{});
-    measureDock_->SetKeptCount(
-        static_cast<int>(session_->GetDocument().Snapshot().referenceDimensions.size()));
+    if (tool == modeling::DrawingTool::Select && !viewport_->ToolPickActive()
+        && !viewport_->PickPending() && !viewport_->ReferencePickPending()) {
+        overlay = v2ui::BuildSelectionMeasure(viewport_->Selection(),
+            session_->GetDocument(), session_->Scene());
+    }
+    viewport_->SetMeasureOverlay(std::move(overlay));
 }
 
 kachakacha::v2::app::MeasureRequest V2MainWindow::CurrentMeasureRequest() const
@@ -131,6 +142,19 @@ void V2MainWindow::ClearMeasurement()
 }
 
 namespace {
+using namespace kachakacha::v2;
+using NativeEdges = std::map<std::string, std::vector<geometry::CurveSegment>>;
+
+const domain::ExtrudeDefinition* IndependentDistanceExtrude(const document::Document& document,
+    std::span<const app::ShapeRebuildStep> affected,
+    const v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces);
+base::Result<kernel::ExtrudeBuildResult> BuildIndependentDistanceExtrude(
+    const domain::ExtrudeDefinition& definition, std::vector<modeling::ExtrudeProfile> profiles,
+    const geometry::GeometryTolerance& tolerance);
+bool AdoptIndependentDistanceExtrude(const kernel::ExtrudeBuildResult& result, const std::string& output,
+    v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces,
+    NativeEdges& edges, NativeEdges& flatBoundaries, document::Document::Transaction* transaction);
+
 // Compare the complete transitive source definitions, never a revision number.
 // Independent sketch/visibility/annotation Undo needs no native recalculation.
 std::string ShapeInputs(const kachakacha::v2::document::DocumentSnapshot& snapshot) {
@@ -171,6 +195,7 @@ void V2MainWindow::RunHistoryCommand(bool undo)
                        : QStringLiteral("やり直せる操作がありません。"));
         return;
     }
+    V2Autosave::HistoryMoved(*this);
     drawingSelection.HistoryMoved(*session_,undo,beforeRevision);
     const bool geometryChanged=hadErrors||oldGeometry!=ShapeInputs(session_->GetDocument().Snapshot());
     // Dispose pending previews while their committed input handles are still
@@ -185,10 +210,21 @@ void V2MainWindow::RunHistoryCommand(bool undo)
     // 作り方を戻したのに形が前のまま、ということが起きる。
     AdoptCurrentDocument();
     if(geometryChanged) {
+        const auto& document = session_->GetDocument();
         const auto plan=hadErrors ? std::optional<v2ui::PartHistoryPlan>{}
-            : v2ui::PlanPartHistory(before,session_->GetDocument().Snapshot(),partShapes_,guideShapes_);
+            : v2ui::PlanPartHistory(before,document,partShapes_,guideShapes_);
         bool reused=plan.has_value();
-        if (plan) {
+        if (plan && plan->replacement) {
+            reused = false;
+            const auto& step = *plan->replacement;
+            const auto* extrude = IndependentDistanceExtrude(document, {&step, 1}, partShapes_, guideShapes_);
+            if (extrude) {
+                const auto built = BuildIndependentDistanceExtrude(*extrude,
+                    ExtrudeProfilesFor(extrude->profiles, extrude->profileSeeds), document.Snapshot().settings.tolerance);
+                reused = built.HasValue() && AdoptIndependentDistanceExtrude(built.Value(),
+                    step.outputEntityId.ToString(), partShapes_, guideShapes_, partEdges_, partFlatBoundary_, nullptr);
+            }
+        } else if (plan) {
             V2ShellSplitTool::RebuildBatch splitBatch(*shellSplitTool_);
             v2ui::RemoveHistoryParts(*plan,partShapes_,guideShapes_);
             for (const auto& id:plan->removed) {
@@ -393,9 +429,185 @@ void V2MainWindow::CloseSelectedWireEnd(bool atEnd)
         + QStringLiteral("%1 mm 動かしました。").arg(fact.distanceMm, 0, 'f', 3));
 }
 
+namespace {
+
+bool NewlyCoincidentExtrudeCircles(const kachakacha::v2::document::Document& document,
+    kachakacha::v2::base::EntityId source,
+    const kachakacha::v2::domain::CreateWireDefinition& previous,
+    const kachakacha::v2::domain::CreateWireDefinition& edited,
+    const std::vector<kachakacha::v2::base::FeatureId>& affected)
+{
+    using namespace kachakacha::v2;
+    const auto fullCircle = [](const domain::CreateWireDefinition& wire) -> const geometry::CurveSegment* {
+        return wire.segments.size() == 1 && wire.segments.front().Kind() == geometry::CurveKind::Circle
+            ? &wire.segments.front() : nullptr;
+    };
+    const auto* next = fullCircle(edited);
+    if (!next) return false;
+    const auto* before = fullCircle(previous);
+    const auto& tolerance = document.Snapshot().settings.tolerance;
+    const auto sameCircle = [&](const geometry::CurveSegment& a, const geometry::CurveSegment& b) {
+        return geometry::Distance(a.Center(), b.Center()) <= tolerance.modelLinearMm
+            && std::abs(a.Radius() - b.Radius()) <= tolerance.modelLinearMm
+            && geometry::Cross(a.Normal(), b.Normal()).Length() <= tolerance.modelAngularRad;
+    };
+    for (const auto featureId : affected) {
+        const auto* feature = document.FindFeature(featureId);
+        if (!feature || !feature->enabled) continue;
+        const auto* extrude = std::get_if<domain::ExtrudeDefinition>(&feature->definition);
+        if (!extrude || std::find(extrude->profiles.begin(), extrude->profiles.end(), source)
+                == extrude->profiles.end()) continue;
+        for (const auto profile : extrude->profiles) {
+            if (profile == source) continue;
+            const auto* entity = document.FindEntity(profile);
+            const auto* owner = entity ? document.FindFeature(entity->createdBy) : nullptr;
+            const auto* wire = owner ? std::get_if<domain::CreateWireDefinition>(&owner->definition) : nullptr;
+            const auto* other = wire ? fullCircle(*wire) : nullptr;
+            if (other && sameCircle(*next, *other) && (!before || !sameCircle(*before, *other))) return true;
+        }
+    }
+    return false;
+}
+
+const domain::ExtrudeDefinition* IndependentDistanceExtrude(const document::Document& document,
+    std::span<const app::ShapeRebuildStep> affected,
+    const v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces)
+{
+    using namespace kachakacha::v2;
+    if (affected.size() != 1) return nullptr;
+    const auto& step = affected.front();
+    if (step.kind != app::ShapeRebuildKind::Extrude || step.outputOrdinal != 0
+        || !parts.contains(step.outputEntityId.ToString())) return nullptr;
+    const auto* feature = document.FindFeature(step.featureId);
+    if (!feature || feature->outputs.size() != 1
+        || feature->outputs.front().kind != domain::EntityKind::Part) return nullptr;
+    const auto* extrude = std::get_if<domain::ExtrudeDefinition>(&feature->definition);
+    if (!extrude || extrude->profiles.empty() || !extrude->targets.empty()
+        || extrude->extentTarget || extrude->endCap.Planar()
+        || extrude->booleanMode != static_cast<int>(modeling::ExtrudeBooleanMode::NewPart)
+        || extrude->extentMode != static_cast<int>(modeling::ExtrudeExtentMode::Distance)) return nullptr;
+    const bool directWires = std::all_of(extrude->profiles.begin(), extrude->profiles.end(), [&](auto id) {
+        const auto* entity = document.FindEntity(id);
+        const auto* owner = entity ? document.FindFeature(entity->createdBy) : nullptr;
+        return owner && std::holds_alternative<domain::CreateWireDefinition>(owner->definition)
+            && !surfaces.contains(id.ToString());
+    });
+    return directWires ? extrude : nullptr;
+}
+
+base::Result<kernel::ExtrudeBuildResult> BuildIndependentDistanceExtrude(
+    const domain::ExtrudeDefinition& definition, std::vector<modeling::ExtrudeProfile> profiles,
+    const geometry::GeometryTolerance& tolerance)
+{
+    const auto request = v2ui::SavedExtrudeRequest(definition, std::move(profiles));
+    const auto analysis = modeling::AnalyzeExtrudeRequest(request, tolerance);
+    if (!analysis.HasValue()) return base::Result<kernel::ExtrudeBuildResult>::Failure(analysis.Diagnostics());
+    return kernel::BuildExtrude(request, analysis.Value(), tolerance);
+}
+
+bool AdoptIndependentDistanceExtrude(const kernel::ExtrudeBuildResult& result, const std::string& output,
+    v2ui::NativeShapes& parts, const v2ui::NativeShapes& surfaces,
+    NativeEdges& edges, NativeEdges& flatBoundaries, document::Document::Transaction* transaction)
+{
+    using namespace kachakacha::v2;
+    std::vector<modeling::KernelShapeHandle> handles;
+    for (const auto& part : result.parts) handles.push_back(part.handle);
+    v2ui::ShapeListOwner owned(handles);
+    if (handles.size() != 1 || !handles.front().Valid()) return false;
+
+    std::vector<geometry::CurveSegment> boundary;
+    for (const auto* wires : {&result.endProfileWires, &result.sideBoundaryWires}) {
+        for (const auto& wire : *wires) boundary.insert(boundary.end(), wire.begin(), wire.end());
+    }
+    if (transaction && !transaction->Commit()) return false;
+
+    const auto previous = parts.at(output);
+    parts.at(output) = owned.Take(0);
+    edges[output] = std::move(boundary);
+    if (result.endProfileWires.empty()) flatBoundaries.erase(output);
+    else flatBoundaries[output] = result.endProfileWires.front();
+    const auto retained = [&](const auto& shapes) {
+        return std::any_of(shapes.begin(), shapes.end(), [&](const auto& entry) {
+            return entry.second.value == previous.value;
+        });
+    };
+    if (!retained(parts) && !retained(surfaces)) kernel::ReleaseShape(previous);
+    return true;
+}
+
+} // namespace
+
+bool V2MainWindow::CommitNumericWireEdit(kachakacha::v2::base::EntityId entityId,
+    const kachakacha::v2::domain::Feature& feature,
+    const kachakacha::v2::domain::CreateWireDefinition& edited)
+{
+    using namespace kachakacha::v2;
+    using kachakacha::v2::document::SetConstructionCommand;
+    using kachakacha::v2::document::UpdateFeatureDefinitionCommand;
+    auto& document = session_->GetDocument();
+    const auto* entity = document.FindEntity(entityId);
+    if (!entity) return false;
+    const bool constructionChanged = entity->construction != edited.construction;
+    const auto affected = document.DownstreamFeatures(entityId);
+    const auto* previous = std::get_if<domain::CreateWireDefinition>(&feature.definition);
+    if (previous && NewlyCoincidentExtrudeCircles(document, entityId, *previous, edited, affected)) {
+        const auto message = QStringLiteral("押し出しの円形輪郭が重なり、穴の境界を区別できないため、変更を取り消しました。");
+        SetStatus(message);
+        editDock_->SetMessage(message);
+        return false;
+    }
+    auto rebuildPlan = affected.empty() ? std::vector<app::ShapeRebuildStep>{}
+        : app::PlanShapeRebuild(document.Snapshot());
+    std::erase_if(rebuildPlan, [&](const auto& step) {
+        return std::find(affected.begin(), affected.end(), step.featureId) == affected.end();
+    });
+    const bool rebuild = !rebuildPlan.empty();
+
+    const std::string label = "線を数値で直す";
+    auto transaction = std::make_unique<document::Document::Transaction>(document, label);
+    const auto changed = document.Run(UpdateFeatureDefinitionCommand(
+        feature.id, edited, feature.inputEntityIds, label));
+    if (!changed.committed) {
+        ReportDiagnostics(changed.diagnostics);
+        return false;
+    }
+    if (constructionChanged) {
+        const auto updated = document.Run(SetConstructionCommand({entityId}, edited.construction));
+        if (!updated.committed) {
+            ReportDiagnostics(updated.diagnostics);
+            return false;
+        }
+    }
+    QString problems;
+    const auto* independent = IndependentDistanceExtrude(document, rebuildPlan, partShapes_, guideShapes_);
+    const bool rebuildAll = rebuild && !independent;
+    if (rebuild) RefreshPartEdges();
+    if (independent) {
+        const auto built = BuildIndependentDistanceExtrude(*independent,
+            ExtrudeProfilesFor(independent->profiles, independent->profileSeeds), document.Snapshot().settings.tolerance);
+        if (built.HasValue() && AdoptIndependentDistanceExtrude(built.Value(), rebuildPlan.front().outputEntityId.ToString(),
+                partShapes_, guideShapes_, partEdges_, partFlatBoundary_, transaction.get())) return true;
+        if (!built.HasValue()) ReportDiagnostics(built.Diagnostics());
+        problems = QStringLiteral("押し出しの出力を元の部品として更新できませんでした。");
+    } else if (rebuildAll) {
+        RebuildKernelShapes();
+        problems = RebuildProblems();
+    }
+    if (problems.isEmpty() && transaction->Commit()) return true;
+
+    transaction.reset();
+    if (rebuildAll) RebuildKernelShapes();
+    AdoptCurrentDocument(!rebuildAll);
+    const auto message = problems.isEmpty()
+        ? QStringLiteral("変更を確定できませんでした。")
+        : QStringLiteral("参照先を再計算できないため変更を取り消しました。%1").arg(problems);
+    SetStatus(message);
+    editDock_->SetMessage(message);
+    return false;
+}
+
 void V2MainWindow::ApplySelectedEdit(const kachakacha::v2::app::WireEditFields* wireOverride)
 {
-    using kachakacha::v2::document::SetConstructionCommand;
     using kachakacha::v2::document::UpdateFeatureDefinitionCommand;
     const auto& selection = viewport_->Selection();
     if (selection.entityIds.size() != 1) {
@@ -445,19 +657,7 @@ void V2MainWindow::ApplySelectedEdit(const kachakacha::v2::app::WireEditFields* 
             editDock_->SetMessage(QString::fromStdString(edited.FirstSummaryJa()));
             return;
         }
-        // 形と補助線の印をひとまとまりで入れる。元に戻すのは一度で済む。
-        session_->GetDocument().BeginCompound("線を数値で直す");
-        const auto changed = session_->GetDocument().Run(UpdateFeatureDefinitionCommand(
-            feature->id, edited.Value(), feature->inputEntityIds, "線を数値で直す"));
-        if (changed.committed && entity->construction != fields.construction) {
-            (void)session_->GetDocument().Run(
-                SetConstructionCommand({entityId}, fields.construction));
-        }
-        session_->GetDocument().EndCompound();
-        if (!changed.committed) {
-            ReportDiagnostics(changed.diagnostics);
-            return;
-        }
+        if (!CommitNumericWireEdit(entityId, *feature, edited.Value())) return;
         applied = true;
     }
     if (!applied) {

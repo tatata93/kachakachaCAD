@@ -9,6 +9,7 @@
 #include "kachakacha/modeling/GuideSurfaceInput.h"
 #include "kachakacha/app/SurfaceNetwork.h"
 #include "kachakacha/geometry/WireEdit.h"
+#include "kachakacha/geometry/CurveRange.h"
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctCurveConversion.h"
@@ -32,6 +33,10 @@
 #include <ShapeFix_Face.hxx>
 #include "kachakacha/geometry/ArcBuilders.h"
 #include "kachakacha/geometry/Units.h"
+#include <BRep_Tool.hxx>
+#include <GeomAPI_IntCS.hxx>
+#include <Geom_Line.hxx>
+#include <TopoDS.hxx>
 
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <Geom_Hyperbola.hxx>
@@ -206,6 +211,39 @@ void RequireRoundTripKind(const CurveSegment& segment, CurveKind expected,
 KACHA_V2_TEST(kernel_curve, 直線は直線のまま戻る)
 {
     RequireRoundTripKind(Line({0, 0, 0}, {10, 3, 2}), CurveKind::Line, "直線");
+}
+
+KACHA_V2_TEST(kernel_surface, four_edge_creation_refuses_a_fold_and_preserves_the_saved_rebuild)
+{
+    namespace kernel=kachakacha::v2::kernel;
+    namespace modeling=kachakacha::v2::modeling;
+    const auto lower=CurveSegment::MakeCubicBezier({{0.,0.,0.},{1.,0.,0.},{2.,0.,.5},{3.,0.,1.5}}).Value();
+    const auto upper=CurveSegment::MakeCubicBezier({{3.,2.,1.5},{2.,-.5,.5},{1.,-.5,0.},{0.,2.,0.}}).Value();
+    GuideSurfaceRequest request;
+    request.method=GuideSurfaceMethod::FourEdgePatch;
+    for(const auto& segment:{lower,Line(lower.EndPoint(),upper.StartPoint()),upper,
+            Line(upper.EndPoint(),lower.StartPoint())}) {
+        GuideChain chain;
+        chain.role=ChainRole::BoundarySide;
+        chain.index=static_cast<int>(request.chains.size())+1;
+        chain.segments={segment};
+        request.chains.push_back(std::move(chain));
+    }
+    const auto plan=AnalyzeGuideSurfaceRequest(request,Tolerance());
+    Require(plan.HasValue(),"all four original guide endpoints close");
+    const auto retained=BuildGuideSurface(request,plan.Value(),Tolerance());
+    Require(retained.HasValue(),"saved geometry can still be reproduced");
+    const auto count=CachedShapeCount();
+    const auto refused=kernel::BuildGuideSurfaceForCreation(request,plan.Value(),Tolerance());
+    if(refused.HasValue())ReleaseShape(refused.Value().handle);
+    Require(!refused.HasValue()&&refused.FirstSummaryJa().find("法線が反転")!=std::string::npos,
+        "the ordinary creation path cannot adopt a folded face");
+    Require(CachedShapeCount()==count,"rejected preview releases the unadopted face");
+    request.fourEdgeStyle=modeling::FourEdgeStyle::Stretch;
+    const auto made=kernel::BuildGuideSurfaceForCreation(request,plan.Value(),Tolerance());
+    Require(made.HasValue()&&made.Value().maximumDeviationMm<1e-6,"Stretch makes a regular face from the same guides");
+    ReleaseShape(made.Value().handle);
+    ReleaseShape(retained.Value().handle);
 }
 
 KACHA_V2_TEST(kernel_curve, 円は円のまま戻る)
@@ -1208,6 +1246,83 @@ KACHA_V2_TEST(kernel_fill, segmented_roof_stays_inside_its_boundary_envelope)
     Require(m.minimum.y>=-27.1 && m.maximum.y<=0.1, "前後へ折り返さない");
     Require(m.minimum.z>=-0.1 && m.maximum.z<=6.1, "底より下へ垂れたり上へ尖ったりしない");
     ReleaseShape(built.Value().handle);
+}
+
+KACHA_V2_TEST(kernel_fill, rounded_skirt_aligns_the_crown_without_moving_boundaries)
+{
+    using kachakacha::v2::modeling::FourEdgeStyle;
+    const std::vector<std::vector<Vector3>> controls{
+        {{0,0,0},{7,0,0},{13,5,0},{16,14,0}},
+        {{16,14,0},{16,14,4},{13,14,5},{11,14,5.8}},
+        {{11,14,5.8},{8,14,7},{4,14,8},{0,14,8}},
+        {{0,14,8},{0,0,8},{0,0,0},{0,0,0}}};
+    const auto buildSide = [&](int sign, bool splitCrown) {
+        GuideSurfaceRequest request;
+        request.method = GuideSurfaceMethod::BoundaryFill;
+        request.fourEdgeStyle = FourEdgeStyle::Dome;
+        const auto appendSide = [&](const CurveSegment& curve) {
+            GuideChain chain;
+            chain.index = static_cast<int>(request.chains.size() + 1);
+            chain.role = ChainRole::BoundarySide;
+            chain.segments = {curve};
+            request.chains.push_back(std::move(chain));
+        };
+        auto side = controls;
+        if (sign < 0) std::reverse(side.begin(), side.end());
+        for (auto points : side) {
+            for (auto& point : points) point.x *= sign;
+            if (sign < 0) std::reverse(points.begin(), points.end());
+            const auto curve = CurveSegment::MakeCubicBezier(points).Value();
+            if (splitCrown && std::all_of(points.begin(), points.end(), [](const auto& p) { return p.x == 0; })) {
+                for (const auto& [start, end] : {std::pair{0.,.25}, std::pair{.25,.7}, std::pair{.7,1.}}) {
+                    const auto piece = kachakacha::v2::geometry::ExtractCurveRange(curve, start, end);
+                    Require(piece.HasValue() && piece.Value().size() == 1, "subdivision produces one exact piece");
+                    appendSide(piece.Value().front());
+                }
+            } else {
+                appendSide(curve);
+            }
+        }
+        const auto made = Build(request);
+        Require(made.HasValue(), "each selected region yields one dome face");
+        Require(made.Value().maximumDeviationMm <= Tolerance().modelLinearMm,
+            "all original outline and crown curves are retained");
+        TopoDS_Shape shape;
+        Require(kachakacha::v2::kernel::LookupShape(made.Value().handle, shape), "native dome exists");
+        ReleaseShape(made.Value().handle);
+        TopExp_Explorer faces(shape, TopAbs_FACE);
+        Require(faces.More(), "native dome has a surface");
+        const auto surface = BRep_Tool::Surface(TopoDS::Face(faces.Current()));
+        faces.Next();
+        Require(!faces.More(), "no tessellated patches were added");
+        return surface;
+    };
+    const auto intersect = [](const auto& surface, double x, double y) {
+        const occ::handle<Geom_Curve> ray = new Geom_Line(gp_Lin(gp_Pnt(x,y,0),gp_Dir(0,0,1)));
+        GeomAPI_IntCS hit(ray, surface);
+        Require(hit.IsDone() && hit.NbPoints() == 1, "vertical line has a single surface hit");
+        double u, v, t; hit.Parameters(1, u, v, t);
+        gp_Pnt point; gp_Vec du, dv; surface->D1(u, v, point, du, dv);
+        const auto normal = du.Crossed(dv).Normalized();
+        return std::pair{point.Z(), std::abs(normal.X())};
+    };
+    const auto uncut = buildSide(1, false);
+    for (const bool split : {false, true}) {
+        const auto left = buildSide(-1, split), right = split ? buildSide(1, true) : uncut;
+        for (double y : {2.,4.,6.,10.,12.}) {
+            const auto [leftCrown, leftTangent] = intersect(left, 0, y);
+            const auto [rightCrown, rightTangent] = intersect(right, 0, y);
+            RequireNear(leftCrown, rightCrown, 1e-7, "both regions share the actual crown");
+            RequireNear(leftTangent, 0, 1e-7, "left tangent plane contains the transverse axis");
+            RequireNear(rightTangent, 0, 1e-7, "reversed right and left normals align at the crown");
+            const auto leftHeight = intersect(left, -3, y).first;
+            const auto rightHeight = intersect(right, 3, y).first;
+            RequireNear(leftHeight, rightHeight, 1e-7, "symmetric input stays symmetric after direction reversal");
+            Require(rightHeight < rightCrown, "section falls away from the crown");
+            RequireNear(rightHeight, intersect(uncut, 3, y).first, Tolerance().modelLinearMm,
+                "exactly subdividing a boundary does not change the interior");
+        }
+    }
 }
 
 KACHA_V2_TEST(kernel_surface, private_parallel_deviation_keeps_finite_holes_order_and_source)

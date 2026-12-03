@@ -18,11 +18,80 @@
 #include <QSaveFile>
 #include <QThread>
 #include <QString>
+#include <array>
+#include <future>
 #include <iostream>
+#include <map>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 using namespace kachakacha::v2;
+
+namespace {
+
+using NativeShapes = std::map<std::string, modeling::KernelShapeHandle>;
+using NativeBytes = std::map<std::string, std::string>;
+using ShapeCapture = base::Result<std::string>;
+using CaptureResult = base::Result<bool>;
+
+CaptureResult TransferShape(const document::Document& document, const NativeShapes::value_type& entry,
+    const ShapeCapture& shape, NativeBytes& target)
+{
+    if (shape.HasValue()) {
+        target.emplace(entry.first, shape.Value());
+        return CaptureResult::Success(true);
+    }
+    auto diagnostics = shape.Diagnostics();
+    const auto id = base::EntityId::Parse(entry.first);
+    const auto* entity = id ? document.FindEntity(*id) : nullptr;
+    for (auto& diagnostic : diagnostics) {
+        diagnostic.summaryJa = (entity ? entity->displayName : entry.first) + ": " + diagnostic.summaryJa;
+        diagnostic.detailsJa += " (" + entry.first + ")";
+    }
+    return CaptureResult::Failure(std::move(diagnostics));
+}
+
+CaptureResult CaptureNativeShapes(const document::Document& document, const NativeShapes& source,
+    NativeBytes& target, std::size_t lanes)
+{
+    if (lanes == 1 || source.size() < 64) {
+        for (const auto& entry : source) {
+            const auto written = TransferShape(document, entry, kernel::CaptureTransferShape(entry.second), target);
+            if (!written.HasValue()) return written;
+        }
+        return CaptureResult::Success(true);
+    }
+
+    std::vector<const NativeShapes::value_type*> entries;
+    entries.reserve(source.size());
+    for (const auto& entry : source) entries.push_back(&entry);
+    std::vector<std::optional<ShapeCapture>> captures(entries.size());
+    const auto capture = [&](std::size_t lane) {
+        for (auto i = lane; i < entries.size(); i += lanes)
+            captures[i].emplace(kernel::CaptureTransferShape(entries[i]->second));
+    };
+    // The rebuild has finished. Each lane only reads native shapes and writes its own result slots.
+    std::array<std::future<void>, 2> workers;
+    for (std::size_t lane = 1; lane < lanes; ++lane) {
+        try { workers[lane - 1] = std::async(std::launch::async, capture, lane); }
+        catch (const std::system_error&) { capture(lane); }
+    }
+    capture(0);
+    for (auto& worker : workers) if (worker.valid()) worker.get();
+    // Commit in the original order so a failed shape reports the same entity as serial capture.
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const auto written = TransferShape(document, *entries[i], *captures[i], target);
+        if (!written.HasValue()) return written;
+        captures[i].reset();
+    }
+    return CaptureResult::Success(true);
+}
+
+} // namespace
+
 bool V2DocumentOpen::IsWorker(){return QCoreApplication::instance()&&QCoreApplication::instance()->property("documentRebuildWorker").toBool();}
 void V2DocumentOpen::Progress(int completed,int total,const std::string& name) {
     if(!IsWorker())return;
@@ -33,21 +102,16 @@ base::Result<std::unique_ptr<V2PreparedDocument>> V2DocumentOpen::Capture(V2Main
     V2DocumentTiming timing("capture");
     using Captured=base::Result<std::unique_ptr<V2PreparedDocument>>;
     auto result=std::make_unique<V2PreparedDocument>();auto& data=*result;data.archive=std::move(archive);
-    const auto capture=[&w](const auto& source,auto& target)->base::Result<bool>{
-        for(const auto& entry:source){const auto shape=kernel::CaptureTransferShape(entry.second);
-            if(!shape.HasValue()){
-                auto diagnostics=shape.Diagnostics();const auto id=base::EntityId::Parse(entry.first);
-                const auto* entity=id?w.Session().GetDocument().FindEntity(*id):nullptr;
-                for(auto& diagnostic:diagnostics){
-                    diagnostic.summaryJa=(entity?entity->displayName:entry.first)+": "+diagnostic.summaryJa;
-                    diagnostic.detailsJa+=" ("+entry.first+")";
-                }
-                return base::Result<bool>::Failure(std::move(diagnostics));
-            }
-            target[entry.first]=shape.Value();}
-        return base::Result<bool>::Success(true);
-    };
-    const auto parts=capture(w.partShapes_,data.parts),guides=capture(w.guideShapes_,data.guides);
+    const int processors = QThread::idealThreadCount();
+    std::size_t lanes = 1;
+    if (IsWorker() && processors >= 4
+        && !qEnvironmentVariableIsSet("KACHACAD_OPEN_SERIAL")
+        && !qEnvironmentVariableIsSet("KACHACAD_NATIVE_CAPTURE_SERIAL")) {
+        lanes = processors >= 6 ? 3 : 2;
+    }
+    const auto& document = w.Session().GetDocument();
+    const auto parts = CaptureNativeShapes(document, w.partShapes_, data.parts, lanes);
+    const auto guides = CaptureNativeShapes(document, w.guideShapes_, data.guides, lanes);
     timing.Mark("serialize-native");
     if(!parts.HasValue())return Captured::Failure(parts.Diagnostics());
     if(!guides.HasValue())return Captured::Failure(guides.Diagnostics());
@@ -94,14 +158,19 @@ int V2DocumentOpen::Worker(const QString& directory) {
     try {
         V2DocumentTiming timing("worker");
         Progress(0,0,"保存文書を読み込んでいます");
-        const auto bytes=io::ReadWholeFile(request.value("source").toString().toStdString());
+        const auto bytes=io::ReadWholeFile(NativeArchivePath(request.value("source").toString()));
         if(!bytes.HasValue())throw bytes.FirstDiagnostic();
         timing.Mark("read-archive");
-        if(V2DocumentCache::Transfer(bytes.Value(),dir.filePath("prepared.bin"),token)) {
+        const auto cacheMode = request.value("cacheMode").toString();
+        const bool validateOnOpen = cacheMode == "validateOnOpen";
+        const auto validation = validateOnOpen ? V2DocumentCache::TransferValidation::InReader
+                                               : V2DocumentCache::TransferValidation::InWorker;
+        if(cacheMode != "rebuild" && V2DocumentCache::Transfer(bytes.Value(),dir.filePath("prepared.bin"),token,validation)) {
             timing.Mark("read-cache-hit");
             Progress(1,1,"内容が一致する計算済み形状を復元しています");
             timing.Mark("write-transfer-cache");
             response["ok"]=true;
+            if (validateOnOpen) response["validateCacheInReader"] = true;
         } else {
         timing.Mark("read-cache-miss");
         auto loaded=io::LoadDocument(bytes.Value());if(!loaded.HasValue())throw loaded.FirstDiagnostic();
@@ -113,15 +182,44 @@ int V2DocumentOpen::Worker(const QString& directory) {
         timing.Mark("rebuild-and-adopt");
         auto sourceFile=loaded.Value();sourceFile.snapshot=window.session_->GetDocument().Snapshot();
         Progress(1,1,"計算済み形状と製作データを転送する準備をしています");
-        const auto archive=io::SaveDocument(sourceFile);if(!archive.HasValue())throw archive.FirstDiagnostic();
-        timing.Mark("encode-archive");
-        auto captured=Capture(window,archive.Value());if(!captured.HasValue())throw captured.FirstDiagnostic();
-        auto& data=*captured.Value();
+        std::future<base::Result<std::string>> archiveJob;
+        if (window.KernelShapeCount() >= 64 && QThread::idealThreadCount() >= 4
+            && !qEnvironmentVariableIsSet("KACHACAD_OPEN_SERIAL")
+            && !qEnvironmentVariableIsSet("KACHACAD_OPEN_ARCHIVE_SERIAL")) {
+            try {
+                // The detached snapshot contains no viewport or kernel shapes.
+                archiveJob = std::async(std::launch::async, [&sourceFile] { return io::SaveDocument(sourceFile); });
+                timing.Mark("schedule-archive-encode");
+            } catch (const std::system_error&) {
+                // Continue on this worker when the extra thread cannot start.
+            }
+        }
+        std::string archiveBytes;
+        if (!archiveJob.valid()) {
+            const auto archive = io::SaveDocument(sourceFile);
+            if (!archive.HasValue()) throw archive.FirstDiagnostic();
+            archiveBytes = archive.Value();
+            timing.Mark("encode-archive");
+        }
+        auto indexJob = V2EvaluationCache::PrepareIndexKeys(sourceFile.snapshot, window.KernelShapeCount());
+        if (indexJob.valid()) timing.Mark("schedule-feature-index");
+        auto captured = Capture(window, {});
         timing.Mark("capture-native-and-meshes");
-        if(!WritePreparedDocument(dir.filePath("prepared.bin"),token,data))throw std::runtime_error("Cannot write prepared document");
+        if (archiveJob.valid()) {
+            const auto archive = archiveJob.get();
+            if (!archive.HasValue()) throw archive.FirstDiagnostic();
+            archiveBytes = archive.Value();
+            timing.Mark("await-archive-encode");
+        }
+        if (!captured.HasValue()) throw captured.FirstDiagnostic();
+        auto& data=*captured.Value();
+        data.archive = std::move(archiveBytes);
+        timing.Mark("ready-to-write-transfer");
+        if(!WritePreparedDocument(dir.filePath("prepared.bin"),token,data,V2PreparedFile::WorkerReply))
+            throw std::runtime_error("Cannot write prepared document");
         timing.Mark("write-transfer");
         if(V2DocumentCache::StoreTransfer(bytes.Value(),dir.filePath("prepared.bin"),token))
-            V2EvaluationCache::IndexPrepared(window,bytes.Value(),data);
+            V2EvaluationCache::IndexPrepared(window,bytes.Value(),data,indexJob);
         timing.Mark("write-cache");
         response["ok"]=true;
         }

@@ -1198,8 +1198,6 @@ private:
     //! 左の一覧で選んだものを、3D 画面の選択にする(V1 と同じ)。
     //! まとまりの行を選んだら、その下のもの全部へ広げる。
     void AdoptTreeSelection();
-    [[nodiscard]] kachakacha::v2::base::EntityId TreeFabricationPartOwner(const QTreeWidgetItem* row) const;
-    std::pair<QString, bool> ScopeTreeFabricationParts(kachakacha::v2::app::SelectionSet& selection);
     //! 3D 画面の選択を、左の一覧の光り方へ写す。最後のものまで送る。
     void HighlightTreeForSelection();
     //! 画面から窓へ戻ってくる知らせを、まとめて繋ぐ。組み立ての続き。

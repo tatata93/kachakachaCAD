@@ -281,7 +281,7 @@ app::LoopFacePlan NetworkDisplayPlan(const std::vector<modeling::GuideTable>& ta
     if(holeCount)plan.summaryJa+="。穴 "+std::to_string(holeCount)+"個";
     for(const auto& table:tables)for(const auto& row:table.rows)
         if(row.role==modeling::ChainRole::SourceSurface&&!row.sourceLabels.empty())
-            plan.summaryJa+="。切り出しでは元の面「"+row.sourceLabels.front()+"」の形を保持";
+            plan.summaryJa+="。元の面「"+row.sourceLabels.front()+"」の曲率を使えます";
     if(notch)plan.summaryJa+="。面の境界に接する輪郭を切り欠きとして保持";
     if (unused)
         plan.summaryJa += "。輪に使わない区間 " + std::to_string(unused) + "（元の線は保持）";

@@ -10,12 +10,41 @@
 
 using namespace kachakacha::v2;
 
-bool V2LoopFacesTool::PreservesSource(std::size_t face) const
+bool V2LoopFacesTool::HasSource(std::size_t face) const
 {
     if (face >= networkTables_.size()) return false;
-    if (face < methodOverride_.size() && methodOverride_[face] && OffersRefill(face)) return false;
     return std::any_of(networkTables_[face].rows.begin(),networkTables_[face].rows.end(),
         [](const auto& row){return row.role==modeling::ChainRole::SourceSurface;});
+}
+
+bool V2LoopFacesTool::PreservesSource(std::size_t face) const
+{
+    return HasSource(face) && !(face < methodOverride_.size() && methodOverride_[face] && OffersRefill(face));
+}
+
+std::vector<QString> V2LoopFacesTool::SourceMethods(std::size_t face) const
+{
+    if (!HasSource(face)) return {};
+    std::vector<QString> methods{QStringLiteral("選んだ輪郭だけで作る（元の曲率）")};
+    if (OffersRefill(face)) methods.push_back(QStringLiteral("境界から新たに張る（近似）"));
+    methods.push_back(QStringLiteral("元の面から切り出す（既存穴を保持）"));
+    return methods;
+}
+
+int V2LoopFacesTool::SourceMethodIndex(std::size_t face) const
+{
+    if (!PreservesSource(face)) return 1;
+    if (networkTables_[face].selectedOpeningsOnly) return 0;
+    return OffersRefill(face) ? 2 : 1;
+}
+
+bool V2LoopFacesTool::SetSourceMethod(std::size_t face, int index)
+{
+    if (!HasSource(face) || index < 0 || index > (OffersRefill(face) ? 2 : 1)) return false;
+    const bool refill = OffersRefill(face) && index == 1;
+    methodOverride_[face] = refill ? std::optional{app::LoopFaceMethod::BoundaryFill} : std::nullopt;
+    networkTables_[face].selectedOpeningsOnly = index == 0;
+    return true;
 }
 
 bool V2LoopFacesTool::OffersRefill(std::size_t face) const
@@ -55,23 +84,28 @@ void V2LoopFacesTool::AttachSourceSupports(modeling::GuideTable& table,bool open
             shared+=std::find(feature->inputEntityIds.begin(),feature->inputEntityIds.end(),wire)!=feature->inputEntityIds.end();
         candidates.push_back({*id,handle,app::EntityEffectivelyVisible(snapshot,*entity),shared});
     }
-    std::stable_sort(candidates.begin(),candidates.end(),[opening](const auto& a,const auto& b){
-        // For a plain perimeter, prefer its own original skin to unrelated
-        // visible geometry. Existing projected-hole visibility policy stays intact.
-        if(!opening&&a.shared!=b.shared)return a.shared>b.shared;
+    std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){
+        // Adding an opening should not replace the perimeter's existing support
+        // with another face that happens to intersect the same projected wires.
+        if(a.shared!=b.shared)return a.shared>b.shared;
         if(a.visible!=b.visible)return a.visible>b.visible;
         return a.id.ToString()<b.id.ToString();
     });
     const auto append=[&](base::EntityId id){
         modeling::GuideTableRow source;source.role=modeling::ChainRole::SourceSurface;
         source.sourceWireIds={id};source.sourceLabels={document.FindEntity(id)->displayName};table.rows.push_back(std::move(source));
+        table.selectedOpeningsOnly=true;
     };
     for(const auto& candidate:candidates) {
         // Do not flatten an ordinary curved perimeter onto a merely nearby,
         // unrelated plane. The existing projection allowance is appropriate
         // only for an opening or a skin referencing the selected source wires.
         const double allowance=opening||candidate.shared?tolerance.interactiveJoinMm:0;
-        const auto cut=kernel::TrimSurfaceRegion({candidate.handle},loops,tolerance,allowance);
+        auto cut=kernel::TrimSurfaceRegion({candidate.handle},loops,tolerance,allowance,nullptr,nullptr,
+            kernel::SupportOpenings::SelectedOnly);
+        // A support with an opening that spans several faces can still be
+        // usable when the user explicitly keeps its original trim.
+        if(!cut.HasValue())cut=kernel::TrimSurfaceRegion({candidate.handle},loops,tolerance,allowance);
         if(!cut.HasValue())continue;
         kernel::ReleaseShape(cut.Value());append(candidate.id);return;
     }

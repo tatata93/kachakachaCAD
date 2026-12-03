@@ -448,6 +448,7 @@ Result<GuideSurfaceRequest> ToGuideSurfaceRequest(const GuideTable& table,
     request.revolveAngleRad = table.revolveAngleRad;
     request.keepSectionOrder = table.lockSectionOrder;
     request.fourEdgeStyle = table.fourEdgeStyle;
+    request.selectedOpeningsOnly = table.selectedOpeningsOnly;
     for (std::size_t index = 0; index < table.rows.size(); ++index) {
         const GuideTableRow& row = table.rows[index];
         if (row.role == ChainRole::SourceSurface) {

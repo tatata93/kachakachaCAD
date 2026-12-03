@@ -107,8 +107,7 @@ V2LoopFacesTool::V2LoopFacesTool(V2MainWindow& window) : window_(window)
         if (!plan_.has_value() || face < 0 || static_cast<std::size_t>(face) >= plan_->faces.size()) {
             return;
         }
-        if (OffersRefill(face) && (methodIndex == 0 || methodIndex == 1)) {
-            methodOverride_[face] = methodIndex == 0 ? std::nullopt : std::optional{LoopFaceMethod::BoundaryFill};
+        if (SetSourceMethod(static_cast<std::size_t>(face), methodIndex)) {
             ShowPreview();
             return;
         }
@@ -582,14 +581,14 @@ void V2LoopFacesTool::ShowDock()
         V2LoopFaceRow row;
         row.number = static_cast<int>(at + 1);
         const LoopFaceMethod current = MethodOf(at);
-        if (OffersRefill(at)) {
-            row.methodChoicesJa = {QStringLiteral("元の面から切り出す"), QStringLiteral("境界から新たに張る（近似）")};
-            row.methodIndex = PreservesSource(at) ? 0 : 1;
+        const auto sourceMethods = SourceMethods(at);
+        if (!sourceMethods.empty()) {
+            for (const auto& label : sourceMethods) row.methodChoicesJa.push_back(label);
+            row.methodIndex = SourceMethodIndex(at);
         } else {
             const auto choices = MethodChoices(at);
             for (std::size_t index = 0; index < choices.size(); ++index) {
-                row.methodChoicesJa.push_back(PreservesSource(at) ? QStringLiteral("元の面から切り出す")
-                    : Text(kachakacha::v2::app::LoopFaceMethodLabelJa(choices[index])));
+                row.methodChoicesJa.push_back(Text(kachakacha::v2::app::LoopFaceMethodLabelJa(choices[index])));
                 if (choices[index] == current) row.methodIndex = static_cast<int>(index);
             }
         }
@@ -743,6 +742,7 @@ bool V2LoopFacesTool::Confirm()
         unused += (unused.isEmpty() ? QStringLiteral("") : QStringLiteral("、")) + Text(selections_[index].label);
     }
     recent.methods = methodOverride_;
+    for (const auto& table : networkTables_) recent.selectedOpeningsOnly.push_back(table.selectedOpeningsOnly);
     recent.make = make_;
     recent.styles = styles_;
     recent.continuity = continuity_;
@@ -817,6 +817,10 @@ bool V2LoopFacesTool::ReopenRecent()
         methodOverride_ = recent.methods;
         make_ = recent.make;
         continuity_ = recent.continuity;
+    }
+    if (recent.selectedOpeningsOnly.size() == networkTables_.size()) {
+        for (std::size_t i=0; i<networkTables_.size(); ++i)
+            networkTables_[i].selectedOpeningsOnly=recent.selectedOpeningsOnly[i];
     }
     if (recent.styles.size() == styles_.size()) styles_ = recent.styles;
     if (recent.leaveGap.size() == leaveGap_.size()) {

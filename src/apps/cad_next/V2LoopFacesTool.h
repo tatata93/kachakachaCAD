@@ -75,7 +75,11 @@ private:
     [[nodiscard]] bool Replan();
     [[nodiscard]] bool TryNetworkPlan();
     void AttachSourceSupports(kachakacha::v2::modeling::GuideTable& table,bool opening);
+    [[nodiscard]] bool HasSource(std::size_t face) const;
     [[nodiscard]] bool PreservesSource(std::size_t face) const;
+    [[nodiscard]] bool SetSourceMethod(std::size_t face, int index);
+    [[nodiscard]] std::vector<QString> SourceMethods(std::size_t face) const;
+    [[nodiscard]] int SourceMethodIndex(std::size_t face) const;
     [[nodiscard]] bool OffersRefill(std::size_t face) const;
     void ShowPreview();
     void ScheduleSurfacePreview();
@@ -145,6 +149,7 @@ private:
     struct Recent {
         kachakacha::v2::app::SelectionSet selection;
         std::vector<std::optional<kachakacha::v2::app::LoopFaceMethod>> methods;
+        std::vector<bool> selectedOpeningsOnly;
         std::vector<bool> make;
         std::vector<kachakacha::v2::modeling::FourEdgeStyle> styles;
         std::vector<std::vector<kachakacha::v2::modeling::SurfaceContinuity>> continuity;

@@ -26,6 +26,7 @@
 #include <QCheckBox>
 #include <QListWidget>
 #include "kachakacha/kernel/OcctOutput.h"
+#include "kachakacha/kernel/OcctTessellate.h"
 #include "kachakacha/app/GuideTableBuild.h"
 #include "kachakacha/app/ProfileRegion.h"
 #include "kachakacha/app/SurfaceNetwork.h"
@@ -43,6 +44,7 @@
 #include <QMouseEvent>
 #include <QEvent>
 #include <QTreeWidgetItem>
+#include <QTemporaryDir>
 #include <QString>
 #include <iostream>
 #include <cmath>
@@ -55,7 +57,9 @@ public:
     static bool ApproximateRegion(V2MainWindow& w,base::EntityId source,const QString& output);
     static bool ReopenApproximation(V2MainWindow& w,const QString& output,base::EntityId model);
     static bool ReopenMaterial(V2MainWindow& w,const QString& saved,base::EntityId model,base::EntityId part,std::size_t holeCount);
-    static bool RegionFixture(V2MainWindow& w,bool notch);
+    static bool RegionFixture(V2MainWindow& w,bool notch,bool onlySelected=false);
+    static bool SelectedOpenings(V2MainWindow& w,base::EntityId support,
+        const std::vector<std::vector<geometry::CurveSegment>>& loops);
     static bool PlanarGeneration(V2MainWindow& w);
     static bool Panorama(V2MainWindow& w);
     static bool PreparePanorama(V2MainWindow& w,std::vector<base::EntityId>& input,base::EntityId& perimeter,std::vector<geometry::CurveSegment>& outer,bool left=false,bool makeSources=true);
@@ -63,6 +67,7 @@ public:
     static bool Existing(V2MainWindow& w,bool curved,bool left=false);
     static bool PreviewMeshReuse(V2MainWindow& w);
     static bool RawSelection(V2MainWindow& w,bool extra=false);
+    static bool Er1SelectedOpenings(V2MainWindow& w,int mask,int route,bool retain=false,bool incomplete=false);
     static bool MultipleHoles(V2MainWindow& w,bool notch,bool island=false);
 };
 bool V2WindowHoleExercise::RawSelection(V2MainWindow& w,bool extra) {
@@ -278,7 +283,7 @@ bool V2WindowHoleExercise::ReopenMaterial(V2MainWindow& w,const QString& saved,b
         &&w.fabricationModels_.at(model.ToString()).panels.size()==1
         &&w.fabricationModels_.at(model.ToString()).panels[0].openings.size()==holeCount);
 }
-bool V2WindowHoleExercise::RegionFixture(V2MainWindow& w,bool notch) {
+bool V2WindowHoleExercise::RegionFixture(V2MainWindow& w,bool notch,bool onlySelected){
     w.RunCommand("selection.activate");w.RunCommand("file.new");
     using geometry::CurveSegment;using geometry::Vector3;using P=geometry::Point2;
     constexpr double pi=3.14159265358979323846;
@@ -308,12 +313,235 @@ bool V2WindowHoleExercise::RegionFixture(V2MainWindow& w,bool notch) {
     if(!w.Session().GetDocument().Run(document::AddFeatureCommand(feature,{entity},"穴付き曲面の回帰入力")).committed)return false;
     w.AdoptCurrentDocument();w.RebuildKernelShapes();w.resize(1600,1000);w.Viewport().SetViewDirection(ViewDirection::Isometric);w.Viewport().FitToDocument();
     auto output=qEnvironmentVariable("KACHACAD_MATERIAL_UI_OUTPUT");if(output.isEmpty())output=QDir::currentPath()+"/material-region-fixture";
+    if(onlySelected)return SelectedOpenings(w,entity.id,loops);
     if(!ApproximateRegion(w,entity.id,output+(notch?"/notch":"/six-holes")))return false;
     const auto part=w.Session().GetDocument().Snapshot().entities.back().id;
     const auto hit=[&](P at){const auto on=point(at);for(const auto& view:w.Viewport().ShapeViews())if(view.entityId==part)for(const auto& tri:view.mesh.triangles)
         if(modeling::RayHitsTriangle({on.x,100,on.z},{0,-1,0},tri))return true;return false;};
     return selftest::Explain("native generated solid has empty window rays and surrounding material",!hit(notch?P{.85,.36}:P{.175,.225})
         &&hit(notch?P{.85,.85}:P{.05,.5})&&(!notch||!hit({.3,.5})));
+}
+bool V2WindowHoleExercise::SelectedOpenings(V2MainWindow& w,base::EntityId support,
+    const std::vector<std::vector<geometry::CurveSegment>>& loops)
+{
+    using selftest::Explain;
+    QTemporaryDir checkpoints;
+    if(!checkpoints.isValid()||loops.size()!=3)return false;
+    std::vector<base::EntityId> wires;
+    for (const auto& loop : loops) {
+        const auto added=w.Session().AddWire(loop,false,"選択開口の回帰入力");
+        if(!added.committed||added.createdEntityIds.empty())return false;
+        wires.push_back(added.createdEntityIds.front());
+    }
+    if(!w.Session().GetDocument().Run(document::SetVisibilityCommand({support},domain::Visibility::Hidden)).committed)
+        return false;
+    w.AdoptCurrentDocument();w.RebuildKernelShapes();w.RefreshEntityList();
+    const auto original=kernel::CaptureOutputShape(w.guideShapes_.at(support.ToString()));
+    if(!original.HasValue())return false;
+    auto hasMaterial=[&](base::EntityId id,double u,double v) {
+        const geometry::Vector3 ray{20*u,100,30*std::sin(v*std::acos(-1.)/2)};
+        for(const auto& shape:w.Viewport().ShapeViews())if(shape.entityId==id)
+            for(const auto& triangle:shape.mesh.triangles)
+                if(modeling::RayHitsTriangle(ray,{0,-1,0},triangle))return true;
+        return false;
+    };
+    struct Case { int mask; bool retainSourceHoles; };
+    const Case cases[]{{0,false},{1,false},{2,false},{0,true},{3,false}};
+    for(const auto& test:cases) {
+        app::SelectionSet selected;selected.entityIds.push_back(wires[0]);
+        for(int i=0;i<2;++i) if(test.mask&(1<<i))selected.entityIds.push_back(wires[i+1]);
+        w.Viewport().SetSelection(selected);w.RunCommand("surface.from_lines");QApplication::processEvents();
+        auto* dock=w.LoopFacesTool().Dock();
+        if(!Explain("selecting outer and optional holes produces a single face row",dock->FaceRowCount()==1))return false;
+        if(test.retainSourceHoles&&!dock->ChooseMethod(0,2))return false;
+        const auto check=[&](base::EntityId id){
+            const auto* entity=w.Session().GetDocument().FindEntity(id);
+            const auto* feature=entity?w.Session().GetDocument().FindFeature(entity->createdBy):nullptr;
+            const auto* def=feature?std::get_if<domain::CreateGuideSurfaceDefinition>(&feature->definition):nullptr;
+            const bool left=(test.mask&1)||test.retainSourceHoles;
+            const bool right=(test.mask&2)||test.retainSourceHoles;
+            return def&&def->selectedOpeningsOnly!=test.retainSourceHoles&&hasMaterial(id,.85,.85)
+                &&hasMaterial(id,.85,.36)!=left&&hasMaterial(id,.85,.64)!=right;
+        };
+        const auto originalCount=selftest::CountOfKind(w,domain::EntityKind::GuideSurface);
+        if(!w.HandleToolKey(Qt::Key_Return,nullptr)||selftest::CountOfKind(w,domain::EntityKind::GuideSurface)!=originalCount+1)
+            return Explain("the requested opening mode commits one face",false);
+        const auto made=w.Session().GetDocument().Snapshot().entities.back().id;
+        if(!Explain("only requested opening centers are empty",check(made)))return false;
+        w.RunCommand("edit.undo");if(selftest::CountOfKind(w,domain::EntityKind::GuideSurface)!=originalCount)return false;
+        w.RunCommand("edit.redo");if(!check(made))return false;
+        if(test.mask==3) {
+            const auto path=checkpoints.filePath("selected-openings.kcd2");
+            w.SetPathChooser([&](bool){return path;});w.RunCommand("file.save_as");w.SetPathChooser({});
+            if(!w.OpenDocumentFile(path)||!w.RebuildProblems().isEmpty()||!check(made))return false;
+        } else {
+            w.RunCommand("edit.undo");
+        }
+    }
+    const auto after=kernel::CaptureOutputShape(w.guideShapes_.at(support.ToString()));
+    return Explain("the original native trim is unchanged",after.HasValue()&&after.Value()==original.Value());
+}
+bool V2WindowHoleExercise::Er1SelectedOpenings(V2MainWindow& w,int mask,int route,bool retain,bool incomplete)
+{
+    using selftest::Explain;
+    const auto path=qEnvironmentVariable("KACHACAD_ER1_OPENINGS_INPUT");
+    const auto output=qEnvironmentVariable("KACHACAD_ER1_OPENINGS_OUTPUT");
+    if(path.isEmpty()||output.isEmpty()||!w.OpenDocumentFile(path))return false;
+    const auto priorProblems=w.RebuildProblems();
+    auto& document=w.Session().GetDocument();
+    const auto id=[](const char* value){return std::string("00000000-0000-4000-8000-000000")+value;};
+    using Row=std::pair<const char*,std::vector<const char*>>;
+    std::vector<Row> inputs{{"006d0a",{"006d09"}},{"006d0d",{"006d0c"}},{"0004c0",{"0004bf"}},
+        {"0015dc",{"0015db"}},{"006d07",{"006d02","006cfe","006cff","006d00","006d03","006d04","006d05"}},
+        {"0015d3",{"0015d2"}},{"0004ba",{"0004b9"}}};
+    if(mask&1) {
+        inputs.push_back({"000d89",incomplete?std::vector<const char*>{"000d86"}:
+            std::vector<const char*>{"000d86","000d87","000d88"}});
+        if(!incomplete)inputs.push_back({"000d8c",{"000d8b"}});
+    }
+    if(mask&2) {
+        inputs.push_back({"000f3d",{"000f3a","000f3b","000f3c"}});
+        inputs.push_back({"000f40",{"000f3f"}});
+    }
+    app::SelectionSet exact;
+    for(const auto& [wire,segments]:inputs) {
+        const auto entity=base::EntityId::Parse(id(wire));if(!entity)return false;
+        exact.entityIds.push_back(*entity);
+        for(const auto* part : segments) {
+            const auto segment=base::SegmentId::Parse(id(part));if(!segment)return false;
+            app::SelectionRef ref;ref.entityId=*entity;ref.kind=app::SelectionElementKind::Edge;
+            ref.segmentId=*segment;exact.ordered.push_back(ref);
+        }
+    }
+    std::vector<base::EntityId> hidden;
+    for(const auto& entity:document.Snapshot().entities)
+        if(entity.kind==domain::EntityKind::Wire||entity.kind==domain::EntityKind::GuideSurface)
+            if(std::find(exact.entityIds.begin(),exact.entityIds.end(),entity.id)==exact.entityIds.end())hidden.push_back(entity.id);
+    if(!document.Run(document::SetVisibilityCommand(hidden,domain::Visibility::Hidden)).committed
+        ||!document.Run(document::SetVisibilityCommand(exact.entityIds,domain::Visibility::Visible)).committed)return false;
+    w.AdoptCurrentDocument();w.RefreshShapeViews();w.RefreshEntityList();
+    w.resize(1600,1000);w.Viewport().SetViewDirection(ViewDirection::Front);
+    w.Viewport().SetSelection(exact);w.RunCommand("view.fit_selection");
+    const auto source=base::EntityId::Parse(id("0022cf"));if(!source)return false;
+    const auto captureNative=[&](base::EntityId entity){return kernel::CaptureOutputShape(w.guideShapes_.at(entity.ToString()));};
+    const auto sourceBytes=captureNative(*source);if(!sourceBytes.HasValue())return false;
+    const int originalCount=selftest::CountOfKind(w,domain::EntityKind::GuideSurface);
+    const auto revision=document.Revision();
+    if(route==0) {
+        w.RunCommand("surface.from_lines");
+    } else {
+        w.Viewport().SetSelection({});w.RunCommand("surface.from_lines");QApplication::processEvents();
+        // The photographed seven-wire perimeter includes a 0.01 mm interval.
+        // Restore its exact interval selection, then add the actual hole wires
+        // with the active tool through the viewport or the entity list.
+        app::SelectionSet perimeter;
+        perimeter.entityIds.assign(exact.entityIds.begin(),exact.entityIds.begin()+7);
+        perimeter.ordered.assign(exact.ordered.begin(),exact.ordered.begin()+13);
+        w.Viewport().SetSelection(perimeter);
+        for(std::size_t i=13;i<exact.ordered.size();++i) {
+            const auto& target=exact.ordered[i];
+            const bool useTree=route==2;
+            if(useTree) {
+                if(app::IsSelected(w.Viewport().Selection(),target.entityId))continue;
+                auto* tree=w.EntityTree();
+                tree->setFocus(Qt::MouseFocusReason);QApplication::processEvents();
+                auto* item=w.ItemOfEntity(target.entityId);
+                if(!item)return Explain("opening wire has a left-list row",false);
+                for(auto* parent=item->parent();parent;parent=parent->parent())parent->setExpanded(true);
+                QApplication::processEvents();
+                tree->doItemsLayout();tree->scrollToItem(item,QAbstractItemView::PositionAtCenter);
+                QApplication::processEvents();
+                item=w.ItemOfEntity(target.entityId);if(!item)return false;
+                const QPointF p=tree->visualItemRect(item).intersected(tree->viewport()->rect()).center();
+                if(!Explain("opening row is visible at the click",tree->itemAt(p.toPoint())==item))return false;
+                for(const auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}) {
+                    QMouseEvent event(type,p,QPointF(w.entityTree_->viewport()->mapToGlobal(p.toPoint())),Qt::LeftButton,
+                        type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::ControlModifier);
+                    QApplication::sendEvent(tree->viewport(),&event);
+                }
+                QApplication::processEvents();
+                if(!Explain("left-list click adds the opening wire",app::IsSelected(w.Viewport().Selection(),target.entityId)))return false;
+                continue;
+            }
+            const auto& curves=w.Session().Scene().curves;
+            const auto curve=std::find_if(curves.begin(),curves.end(),[&](const auto& part){
+                return part.entityId==target.entityId&&part.segmentId==target.segmentId;});
+            if(curve==curves.end())return false;
+            const auto previous=w.Viewport().Selection();
+            bool chosen=false;
+            for(const double t:{.5,.32,.68,.17,.83}) {
+                const auto p=w.Viewport().Mapping().Project(curve->segment.Evaluate(t));if(!p)continue;
+                auto& view=w.Viewport();
+                view.RefreshPickCycleAt(QPointF(p->x,p->y));
+                for(int n=0;n<view.CandidateCount();++n) {
+                    const auto candidate=view.CurrentCandidate();
+                    if(candidate&&candidate->entityId==target.entityId&&candidate->segmentId==target.segmentId) {
+                        (void)view.SelectCandidate(static_cast<std::size_t>(view.CandidateIndex()),Qt::ControlModifier);
+                        break;
+                    }
+                    if(!view.CycleCandidate(false))break;
+                }
+                const auto& made=view.Selection();
+                chosen=std::any_of(made.ordered.begin(),made.ordered.end(),[&](const auto& ref){
+                    return ref.entityId==target.entityId&&ref.segmentId==target.segmentId;
+                });
+                if(chosen)break;
+                w.Viewport().SetSelection(previous);
+            }
+            if(!chosen)return Explain(target.segmentId->ToString().c_str(),false);
+        }
+    }
+    QApplication::processEvents();
+    if(document.Revision()!=revision)return false;
+    auto* dock=w.LoopFacesTool().Dock();
+    const auto tag=QStringLiteral("mask-%1-route-%2-old-%3-partial-%4").arg(mask).arg(route).arg(retain).arg(incomplete);
+    const auto folder=QDir(output).filePath(tag);if(!QDir().mkpath(folder))return false;
+    if(incomplete) {
+        if(!Explain("incomplete selected hole cannot produce a face",!dock->ConfirmEnabled()))return false;
+        (void)w.HandleToolKey(Qt::Key_Return,nullptr);
+        const bool refused=document.Revision()==revision;
+        (void)w.HandleToolKey(Qt::Key_Escape,nullptr);
+        return Explain("rejected confirmation and cancellation preserve the source",refused&&document.Revision()==revision);
+    }
+    if(!Explain("the owner inputs produce one ready face",dock->FaceRowCount()==1&&dock->ConfirmEnabled()))return false;
+    if(retain&&!dock->ChooseMethod(0,2))return false;
+    QApplication::processEvents();
+    w.grab().save(folder+"/preview.png");
+    const auto label=dock->SummaryTextJa()+QStringLiteral("\n") +dock->FaceRowTextJa(0);
+    QFile labelFile(folder+"/preview.txt");if(!labelFile.open(QIODevice::WriteOnly))return false;
+    labelFile.write(label.toUtf8());labelFile.close();
+    if(!w.HandleToolKey(Qt::Key_Return,nullptr)||selftest::CountOfKind(w,domain::EntityKind::GuideSurface)!=originalCount+1)
+        return Explain(w.StatusText().toUtf8().constData(),false);
+    const auto made=document.Snapshot().entities.back().id;
+    const auto check=[&](base::EntityId entity){
+        const auto& current=w.Session().GetDocument();
+        const auto* e=current.FindEntity(entity);
+        const auto* f=e?current.FindFeature(e->createdBy):nullptr;
+        const auto* def=f?std::get_if<domain::CreateGuideSurfaceDefinition>(&f->definition):nullptr;
+        if(!def||def->selectedOpeningsOnly==retain
+            ||std::find(f->inputEntityIds.begin(),f->inputEntityIds.end(),*source)==f->inputEntityIds.end())return false;
+        const auto data=captureNative(entity);if(!data.HasValue())return false;
+        const auto mesh=kernel::BuildShapeMesh(w.guideShapes_.at(entity.ToString()),.05);
+        if(!mesh.HasValue())return false;
+        const auto hit=[&](double x){return std::any_of(mesh.Value().triangles.begin(),mesh.Value().triangles.end(),[&](const auto& t){
+            return modeling::RayHitsTriangle({x,-10,10.8},{0,1,0},t).has_value();});};
+        return hit(0)&&hit(17.8)!=((mask&1)||retain)&&hit(-17.8)!=((mask&2)||retain);
+    };
+    if(!Explain("new owner face follows selected openings and retains the original support",check(made)))return false;
+    w.RunCommand("edit.undo");if(document.FindEntity(made))return false;
+    w.RunCommand("edit.redo");if(!check(made))return false;
+    app::SelectionSet face;face.entityIds={made};w.Viewport().SetSelection(face);w.Viewport().IsolateSelection();
+    w.RunCommand("view.fit_selection");QApplication::processEvents();w.grab().save(folder+"/face.png");
+    if(!ShowOnly(w,made))return false;
+    const auto saved=folder+"/result.kcd2";
+    w.SetPathChooser([&](bool){return saved;});w.RunCommand("file.save_as");w.SetPathChooser({});
+    const auto originalAgain=captureNative(*source);if(!originalAgain.HasValue()||originalAgain.Value()!=sourceBytes.Value())return false;
+    if(!w.OpenDocumentFile(saved)||w.RebuildProblems()!=priorProblems)return false;
+    const auto native=captureNative(made);
+    if(!native.HasValue())return false;
+    QFile brep(folder+"/face.brep");if(!brep.open(QIODevice::WriteOnly))return false;
+    if(brep.write(native.Value().data(),native.Value().size())!=static_cast<qint64>(native.Value().size()))return false;
+    return Explain("saved owner face reopens with the same placement and openings",check(made));
 }
 bool V2WindowHoleExercise::MultipleHoles(V2MainWindow& w,bool notch,bool island){
     w.RunCommand("selection.activate");w.RunCommand("file.new");
@@ -816,8 +1044,17 @@ bool NarrowPlanarMapping(V2MainWindow&)
     return true;
 }
 std::vector<SelfTestCase> WindowHoleOwnerCases(){
+    if(qEnvironmentVariableIsSet("KACHACAD_ER1_OPENINGS_INPUT"))return {
+        {"PROJ ER1 selected outer only",[](auto& w){return V2WindowHoleExercise::Er1SelectedOpenings(w,0,0);}},
+        {"PROJ ER1 3D outer and left opening",[](auto& w){return V2WindowHoleExercise::Er1SelectedOpenings(w,1,1);}},
+        {"PROJ ER1 tree outer and right opening",[](auto& w){return V2WindowHoleExercise::Er1SelectedOpenings(w,2,2);}},
+        {"PROJ ER1 outer and both openings",[](auto& w){return V2WindowHoleExercise::Er1SelectedOpenings(w,3,0);}},
+        {"PROJ ER1 explicit inheritance",[](auto& w){return V2WindowHoleExercise::Er1SelectedOpenings(w,0,0,true);}},
+        {"PROJ ER1 incomplete opening cannot fill",[](auto& w){return V2WindowHoleExercise::Er1SelectedOpenings(w,1,0,false,true);}},
+    };
     std::vector<SelfTestCase> cases={{"HP-FAB-REGION six curved windows one pattern and thick solid",[](auto& w){return V2WindowHoleExercise::RegionFixture(w,false);}},
         {"HP-FAB-PLANAR narrow curve boundaries retain native spans",NarrowPlanarMapping},
+        {"HP-LF-HOLES chosen openings and inherited trim are independent",[](auto& w){return V2WindowHoleExercise::RegionFixture(w,true,true);}},
         {"HP-FAB-REGION C notch two windows one pattern and thick solid",[](auto& w){return V2WindowHoleExercise::RegionFixture(w,true);}},
         {"PROJ planar generated curves preserve holes and rigid poses",V2WindowHoleExercise::PlanarGeneration},
         {"HP-TH-MESH worker preview mesh moves to confirmed part",V2WindowHoleExercise::PreviewMeshReuse},

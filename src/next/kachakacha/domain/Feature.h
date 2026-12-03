@@ -216,6 +216,8 @@ struct CreateGuideSurfaceDefinition {
     //! 独立したGPT版の生成経路。旧データはfalseのまま評価する。
     bool gptBuilder = false;
     double gptToleranceMm = 0.01;
+    //! 支持面の既存開口を含めるかは保存した面ごとに決める。旧文書は偽。
+    bool selectedOpeningsOnly = false;
 };
 
 //! 面の編集(合わせる・つなぐ・整える・対称に写す)。出来るのは新しい形状ガイドの面で、

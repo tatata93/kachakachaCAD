@@ -121,7 +121,7 @@ void Fields(Archive& a,modeling::GuideTableRow& v) {
     a.Values(v.role,v.sourceWireIds,v.sourceLabels,v.segments,v.reversed,v.continuity,v.supportSurfaceId);
 }
 void Fields(Archive& a,modeling::GuideTable& v) {
-    a.Values(v.method,v.rows,v.offsetDistanceMm,v.revolveAxisPoint,v.revolveAxisDirection,v.revolveAngleRad,v.lockSectionOrder,v.fourEdgeStyle);
+    a.Values(v.method,v.rows,v.offsetDistanceMm,v.revolveAxisPoint,v.revolveAxisDirection,v.revolveAngleRad,v.lockSectionOrder,v.fourEdgeStyle,v.selectedOpeningsOnly);
 }
 void Fields(Archive& a,modeling::MeshTriangle& v) {
     // Each transfer word remains the existing big-endian IEEE double or
@@ -232,7 +232,7 @@ bool ReadPreparedHeader(Archive& reader, const QString& token)
     std::string magic, identity;
     int version = 0;
     reader.Values(magic, version, identity);
-    return magic == "kachakacha-prepared-document" && version == 4 && identity == token.toStdString();
+    return magic == "kachakacha-prepared-document" && version == 5 && identity == token.toStdString();
 }
 }
 
@@ -261,7 +261,7 @@ bool CopyPreparedDocument(const QString& source,const QString& sourceToken,
         return WithPreparedOutput(destination, file, [&](QIODevice& output) {
             Archive writer(&output,false);
             std::string magic="kachakacha-prepared-document",id=destinationToken.toStdString();
-            int version=4;writer.Values(magic,version,id);
+            int version=5;writer.Values(magic,version,id);
             while(!input.atEnd()) {
                 if(!pulse())return false;
                 const auto bytes=input.read(1024*1024);
@@ -275,7 +275,7 @@ bool CopyPreparedDocument(const QString& source,const QString& sourceToken,
 bool WritePreparedDocument(const QString& path,const QString& token,V2PreparedDocument& data,V2PreparedFile file) {
     try {
         return WithPreparedOutput(path, file, [&](QIODevice& output) {
-            Archive stream(&output,false);std::string magic="kachakacha-prepared-document",id=token.toStdString();int version=4;
+            Archive stream(&output,false);std::string magic="kachakacha-prepared-document",id=token.toStdString();int version=5;
             stream.Values(magic,version,id,data);stream.Check();return true;
         });
     }catch(...){return false;}

@@ -67,6 +67,7 @@ struct GuideTable {
     bool lockSectionOrder = false;
     //! FourEdgePatch の張り方。表から要求へそのまま渡る。
     FourEdgeStyle fourEdgeStyle = FourEdgeStyle::Coons;
+    bool selectedOpeningsOnly = false;
 };
 
 //! 選択した線の束。ボタンはこれを受け取る。

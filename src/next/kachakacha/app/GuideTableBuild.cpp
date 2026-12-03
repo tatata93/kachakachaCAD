@@ -223,6 +223,7 @@ Result<GuideTable> GuideTableFromDefinition(const document::Document& document,
     table.revolveAxisDirection = definition.revolveAxisDirection;
     table.revolveAngleRad = definition.revolveAngleRad;
     table.lockSectionOrder = definition.lockSectionOrder;
+    table.selectedOpeningsOnly = definition.selectedOpeningsOnly;
     table.fourEdgeStyle = static_cast<modeling::FourEdgeStyle>(
         std::clamp(definition.fourEdgeStyle, 0, 3));
     for (std::size_t index = 0; index < definition.chains.size(); ++index) {
@@ -255,6 +256,7 @@ CreateGuideSurfaceDefinition DefinitionFromGuideTable(const GuideTable& table)
     definition.revolveAxisDirection = table.revolveAxisDirection;
     definition.revolveAngleRad = table.revolveAngleRad;
     definition.lockSectionOrder = table.lockSectionOrder;
+    definition.selectedOpeningsOnly = table.selectedOpeningsOnly;
     definition.fourEdgeStyle = static_cast<int>(table.fourEdgeStyle);
     bool anyContinuity = false;
     for (const auto& row : table.rows) {

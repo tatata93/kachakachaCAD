@@ -272,6 +272,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
         definition["revolveAngleRad"] = JsonValue::Number(guide->revolveAngleRad);
         // 断面順の手動固定。古い文書には無い。読むときは偽。
         definition["lockSectionOrder"] = JsonValue::Bool(guide->lockSectionOrder);
+        if (guide->selectedOpeningsOnly) definition["selectedOpeningsOnly"] = JsonValue::Bool(true);
         if (guide->gptBuilder) {
             definition["gptBuilder"] = JsonValue::Bool(true);
             definition["gptToleranceMm"] = JsonValue::Number(guide->gptToleranceMm);

@@ -98,6 +98,7 @@ bool Perform(Operation& operation, const TopoDS_Shape& a, const TopoDS_Shape& b)
     operation.SetArguments(arguments);
     operation.SetTools(tools);
     operation.SetNonDestructive(true);
+    operation.SetRunParallel(true);
     operation.Build();
     return operation.IsDone() && !operation.HasErrors();
 }
@@ -488,6 +489,7 @@ bool KeepSourceSide(TopoDS_Shape& result, const TopoDS_Shape& source,
 {
     BOPAlgo_Splitter split;
     split.SetNonDestructive(true);
+    split.SetRunParallel(true);
     split.AddArgument(result);
     for (const auto& separator : separators) split.AddTool(separator);
     split.Perform();
@@ -838,6 +840,7 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
     cut.SetArguments(arguments);
     cut.SetTools(obstacles);
     cut.SetNonDestructive(true);
+    cut.SetRunParallel(true);
     cut.Build();
     if (!cut.IsDone() || cut.HasErrors()) return {};
     const auto solid = OnlySolid(cut.Shape());

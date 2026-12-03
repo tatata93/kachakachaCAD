@@ -48,6 +48,7 @@
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <GeomTools.hxx>
+#include <GeomConvert_BSplineSurfaceToBezierSurface.hxx>
 #include <NCollection_Array2.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
@@ -796,6 +797,88 @@ std::optional<double> NormalConeSlope(const NCollection_Array2<gp_Pnt>& poles, c
     return slope;
 }
 
+bool NormalsFace(const TopoDS_Face& source, const gp_Vec& axis)
+{
+    const BRepAdaptor_Surface surface(source);
+    if (const auto poles = SinglePatchPoles(surface)) return NormalConeSlope(*poles, axis).has_value();
+    if (surface.GetType() != GeomAbs_BSplineSurface) return false;
+    const auto spline = surface.BSpline();
+    if (spline->IsURational() || spline->IsVRational()) return false;
+    GeomConvert_BSplineSurfaceToBezierSurface patches(spline);
+    for (int u = 1; u <= patches.NbUPatches(); ++u)
+        for (int v = 1; v <= patches.NbVPatches(); ++v)
+            if (!NormalConeSlope(patches.Patch(u, v)->Poles(), axis)) return false;
+    return true;
+}
+
+using ContactShapeSet = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+struct SolidContactSet {
+    ContactShapeSet obstacles;
+    ContactShapeSet allowedFaces;
+    bool usesFaceFilter = false;
+    bool touchesSheet = false;
+};
+
+std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const SolidContactSet& contacts, double signedThickness, double tolerance)
+{
+    if (signedThickness == 0 || contacts.touchesSheet || contacts.obstacles.IsEmpty()) return {};
+    TopExp_Explorer starts(source, TopAbs_FACE);
+    if (!starts.More()) return {};
+    const auto start = TopoDS::Face(starts.Current());
+    starts.Next();
+    if (starts.More()) return {};
+    const bool reverse = (start.Orientation() == TopAbs_REVERSED) != (signedThickness < 0);
+    NCollection_List<TopoDS_Shape> arguments, obstacles;
+    arguments.Append(stock);
+    for (const auto& obstacle : contacts.obstacles) obstacles.Append(obstacle);
+    BRepAlgoAPI_Cut cut;
+    cut.SetArguments(arguments);
+    cut.SetTools(obstacles);
+    cut.SetNonDestructive(true);
+    cut.Build();
+    if (!cut.IsDone() || cut.HasErrors()) return {};
+    const auto solid = OnlySolid(cut.Shape());
+    if (!solid) return {};
+
+    ContactShapeSet stockFaces;
+    for (TopExp_Explorer faces(stock, TopAbs_FACE); faces.More(); faces.Next()) {
+        stockFaces.Add(faces.Current());
+        for (const auto& piece : cut.Modified(faces.Current())) stockFaces.Add(piece);
+    }
+    ContactShapeSet allowedFaces;
+    if (contacts.usesFaceFilter) {
+        // Using an entire solid is equivalent to selecting only its cap
+        // when no unselected boundary contributes and no part of the
+        // starting skin was already occupied.
+        BRepAlgoAPI_Cut lostStart;
+        if (!Perform(lostStart, start, *solid) || Area(lostStart.Shape()) > tolerance*tolerance) return {};
+        for (const auto& face : contacts.allowedFaces) {
+            allowedFaces.Add(face);
+            for (const auto& piece : cut.Modified(face)) allowedFaces.Add(piece);
+        }
+    }
+    // Ordinary subtraction can leave material behind a thin obstacle. A new
+    // boundary must face along the sweep everywhere: crossing it can then
+    // only exit the retained stock, so there is no later re-entry. Interfaces
+    // between adjacent stop solids are absent from the final boundary.
+    bool foundEntrance = false;
+    for (TopExp_Explorer faces(*solid, TopAbs_FACE); faces.More(); faces.Next()) {
+        if (stockFaces.Contains(faces.Current())) continue;
+        if (contacts.usesFaceFilter && !allowedFaces.Contains(faces.Current())) return {};
+        const auto face = TopoDS::Face(faces.Current());
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() != GeomAbs_Plane) return {};
+        const auto plane = surface.Plane();
+        auto axis = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+        if ((face.Orientation() == TopAbs_REVERSED) != reverse) axis.Reverse();
+        if (!NormalsFace(start, axis)) return {};
+        foundEntrance = true;
+    }
+    return foundEntrance ? solid : std::nullopt;
+}
+
 std::optional<StoppedShape> TryFinitePlanarStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<TopoDS_Face>& stops, double signedThickness, double tolerance)
 {
@@ -909,6 +992,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     const auto localRange = frame ? ContactBoundsInFrame(nominal, *frame) : Bnd_Box{};
     std::vector<TopoDS_Shape> solidTargets;
     std::vector<TopoDS_Face> separators;
+    SolidContactSet solidContacts;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (!LookupShape(target.shape, obstacle))
@@ -946,6 +1030,13 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
                 return Result::Failure(Failure("停止面と生成範囲の交差を計算できません。"));
             if (!makesShadow) {
                 separators.push_back(face);
+                if (solidBoundary) {
+                    solidContacts.obstacles.Add(obstacle);
+                    solidContacts.allowedFaces.Add(face);
+                    solidContacts.usesFaceFilter |= target.face.has_value();
+                } else {
+                    solidContacts.touchesSheet = true;
+                }
                 continue;
             }
             auto cutResult = result.shape;
@@ -983,7 +1074,10 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         } else if (const auto finite = TryFinitePlanarStops(result.shape, source, separators, fallbackThickness, tolerance)) {
             result = *finite;
         } else {
-            return Result::Failure(Failure("この曲面では、停止面で材料全体を分けられる位置を指定してください。"));
+            const auto clipped = CutAtSolidEntrances(result.shape, source, solidContacts, fallbackThickness, tolerance);
+            if (!clipped)
+                return Result::Failure(Failure("この曲面では、停止面で材料全体を分けられる位置を指定してください。"));
+            result = {*clipped, true};
         }
     }
     return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance);
@@ -1101,7 +1195,7 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     if (!LookupShape(owned.handle, shape))
         return Result::Failure(Failure("厚みの下見を読み取れません。"));
     const auto sweep = ThicknessTravel(source, thickness, placement, tolerance.modelLinearMm);
-    const double fallbackThickness = correct ? 0 :
+    const double fallbackThickness = nominal.Value().corrected ? 0 :
         (placement == fabrication::ThicknessPlacement::Inside ? -thickness : thickness);
     auto stopped = TrimAtContacts(shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness);
     const auto* travel = std::get_if<gp_Vec>(&sweep);

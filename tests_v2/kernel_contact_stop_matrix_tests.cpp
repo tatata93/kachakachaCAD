@@ -516,6 +516,49 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarThicknessWithTwoEdgeOnlyJunction
     }
     kernel::ClearShapeCache();
 }
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedThicknessAtJoinedSolidEntrances)
+{
+    const auto face = TestFace(ShapeKind::Curved, 0, 10, 0);
+    const auto source = kernel::StoreShape(face);
+    const auto thin = BRepPrimAPI_MakeBox(gp_Pnt(-1,-1,.32), gp_Pnt(11,11,.33)).Solid();
+    const auto rear = BRepPrimAPI_MakeBox(gp_Pnt(-1,-1,.33), gp_Pnt(11,11,.50)).Solid();
+    std::vector<kernel::ContactStopTarget> targets{{kernel::StoreShape(thin), {}}, {kernel::StoreShape(rear), {}}};
+    for (int order = 0; order < 2; ++order) {
+        const auto result = Run(Operation::Thickness, source, targets);
+        Require(result.HasValue(), FailureOf(result));
+        VerifyRays(face, {thin}, result.Value(), Operation::Thickness, true);
+        kernel::ReleaseShape(result.Value());
+        std::reverse(targets.begin(), targets.end());
+    }
+
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(thin, TopAbs_FACE, faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const BRepAdaptor_Surface surface(TopoDS::Face(faces(i)));
+        if (surface.GetType() == GeomAbs_Plane && std::abs(surface.Plane().Location().Z() - .32) < 1e-9
+            && std::abs(surface.Plane().Axis().Direction().Z()) > .999)
+            targets.front().face = static_cast<std::size_t>(i - 1);
+    }
+    Require(targets.front().face.has_value(), "the thin obstacle's entering face is selectable");
+    const auto mixed = Run(Operation::Thickness, source, targets);
+    Require(mixed.HasValue(), FailureOf(mixed));
+    VerifyRays(face, {thin}, mixed.Value(), Operation::Thickness, true);
+    kernel::ReleaseShape(mixed.Value());
+    targets.front().face.reset();
+
+    // Removing the thin stock alone would leave a second interval on some
+    // normals. A successful result must still end at the first entrance.
+    const auto thinOnly = Run(Operation::Thickness, source, {targets.front()});
+    if (thinOnly.HasValue()) {
+        VerifyRays(face, {thin}, thinOnly.Value(), Operation::Thickness, true);
+        kernel::ReleaseShape(thinOnly.Value());
+    } else {
+        Require(!thinOnly.Diagnostics().empty() && thinOnly.Diagnostics().front().code == "KER-E006",
+            FailureOf(thinOnly));
+    }
+    kernel::ClearShapeCache();
+}
 #endif
 
 KACHA_V2_TEST_MAIN("kernel_contact_stop_matrix_tests")

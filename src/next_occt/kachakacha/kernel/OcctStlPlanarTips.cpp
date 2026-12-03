@@ -140,13 +140,33 @@ private:
         const std::array data{disA, disB};
         const std::array curves{&a, &b};
         std::array<std::map<double, gp_Pnt>, 2> replacements;
+        std::array<double, 2> endOfTip{};
         for (std::size_t side = 0; side < data.size(); ++side) {
             if (!data[side]->GetSameParam()) return false;
+            const auto& curve = *curves[side];
             const auto& polygon = data[side]->GetCurve();
-            for (int i = 0; i < polygon->ParametersNb(); ++i) {
+            const int count = polygon->ParametersNb();
+            if (count < 2) return false;
+            // Use the first passage out from the shared vertex. A distant
+            // portion of a folded curve may project back into this interval.
+            double previous = 0.0;
+            for (int step = 1; step < count; ++step) {
+                const int i = curve.tip < curve.end ? step : count - step - 1;
+                const double position = project(polygon->GetPoint(i));
+                if (position <= previous) return false;
+                if (position >= span) {
+                    endOfTip[side] = (polygon->GetParameter(i) - curve.tip) / (curve.end - curve.tip);
+                    break;
+                }
+                previous = position;
+            }
+            if (endOfTip[side] <= 0.0) return false;
+
+            for (int i = 0; i < count; ++i) {
                 const auto& point = polygon->GetPoint(i);
                 const double s = project(point);
-                if (i == 0 || i + 1 == polygon->ParametersNb() || s > span)
+                const double fraction = (polygon->GetParameter(i) - curve.tip) / (curve.end - curve.tip);
+                if (i == 0 || i + 1 == count || fraction >= endOfTip[side])
                     replacements[side].emplace(polygon->GetParameter(i), point);
                 else if (s > first)
                     stations.push_back(s);
@@ -161,7 +181,7 @@ private:
                 if (distance - lastStation < 0.15 * deflection_) continue;
                 // Intersect both boundary curves with the same planes normal
                 // to the common tangent. Independent chords can cross here.
-                double low = previous, high = 1.0;
+                double low = previous, high = endOfTip[side];
                 for (int i = 0; i < 48; ++i) {
                     const double fraction = (low + high) / 2.0;
                     const double u = std::lerp(curve.tip, curve.end, fraction);

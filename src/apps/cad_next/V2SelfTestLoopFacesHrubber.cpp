@@ -432,6 +432,40 @@ bool CaseLoopFacesOpenInner(V2MainWindow& window)
         &&CountOfKind(window,EntityKind::Wire)==3);
 }
 
+bool CaseLoopFacesSeparateOpenInner(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    const std::vector<Vector3> corners{{0,0,0}, {20,0,0}, {20,20,0}, {0,20,0}};
+    app::SelectionSet selected;
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        const auto edge = CurveSegment::MakeLine(corners[i], corners[(i + 1) % corners.size()]);
+        if (!edge.HasValue()) return false;
+        const auto wire = window.Session().AddWire({edge.Value()}, false, "外周辺");
+        if (!wire.committed) return false;
+        selected.entityIds.push_back(wire.createdEntityIds.front());
+    }
+    const auto opening = CurveSegment::MakeCubicBezier({{3,3,0}, {8,3,0}, {8,7,0}, {3,7,0}});
+    if (!opening.HasValue()) return false;
+    const auto wire = window.Session().AddWire({opening.Value()}, false, "閉じていない窓の曲線");
+    if (!wire.committed) return false;
+    selected.entityIds.push_back(wire.createdEntityIds.front());
+    window.Viewport().SetSelection(selected);
+    window.RunCommand("surface.from_lines");
+    const auto revision = window.Session().GetDocument().Revision();
+    const auto& plan = window.LoopFacesTool().Plan();
+    if (!Explain("外周が一面でも選択した内部区間を残して確定を止める",
+            plan && plan->faces.empty() && !window.LoopFacesTool().Dock()->ConfirmEnabled())) return false;
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    if (!Explain("Enterを押しても面や履歴は増えない",
+            window.Session().GetDocument().Revision() == revision
+            && CountOfKind(window, EntityKind::GuideSurface) == 0)) return false;
+    selected.entityIds.pop_back();
+    window.Viewport().SetSelection(selected);
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    return Explain("内側の区間を選択解除すれば元の外周だけで面を作れる",
+        CountOfKind(window, EntityKind::GuideSurface) == 1 && CountOfKind(window, EntityKind::Wire) == 5);
+}
+
 bool CaseLoopFacesAlignsNearPlanarEnds(V2MainWindow& window)
 {
     const auto prepare = [&](double innerHeight, bool includeInnerChord, bool outerArcOffPlane = false) {
@@ -694,6 +728,7 @@ bool CaseOwnerCurvedOpening(V2MainWindow& w)
 std::vector<SelfTestCase> LoopFacesHrubberCases()
 {
     std::vector<SelfTestCase> cases{{"HP-LF-OPEN-INNER 閉じていない窓を別の閉輪で埋めない",CaseLoopFacesOpenInner}};
+    cases.push_back({"HP-LF-OPEN-INNER-SEPARATE 1枚の外周と閉じていない曲線",CaseLoopFacesSeparateOpenInner});
     cases.push_back({"HP-LF-NEAR-PLANAR-HOLE aligns closed projected ends and preserves true gaps",CaseLoopFacesAlignsNearPlanarEnds});
     cases.push_back({"HP-LF-WHOLE-WIRES 部分区間から明示的に選択ワイヤー全体へ切り替える",CaseLoopFacesWholeWires});
     cases.push_back({"HP-LF-SPLINE-DIVIDER explorer preview confirm undo reopen",

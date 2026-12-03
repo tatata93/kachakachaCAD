@@ -140,11 +140,14 @@ void V2LoopFacesTool::BuildSurfacePreview()
                         handles[builtIds[at].ToString()]=built.Value().handle;
                         const auto mesh=kernel::BuildShapeMesh(built.Value().handle,0,8);
                         error=mesh.FirstSummaryJa();
-                        if (mesh.HasValue()) {
+                        if (mesh.HasValue() && !mesh.Value().triangles.empty()) {
                             prepared[at]={built.Value(),mesh.Value()};
                             combined.triangles.insert(combined.triangles.end(),mesh.Value().triangles.begin(),mesh.Value().triangles.end());
                             previewFaceStatus_[at]=QStringLiteral("下見OK / 境界の最大ずれ %1 mm").arg(built.Value().maximumDeviationMm,0,'g',3);
                             continue;
+                        }
+                        if (mesh.HasValue()) {
+                            error = "面は生成できましたが、表示用に三角形へ分割できませんでした。";
                         }
                     }
                 }

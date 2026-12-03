@@ -11,8 +11,10 @@
 #include "kachakacha/kernel/OcctMeshCache.h"
 
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepClass_FaceExplorer.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
@@ -23,6 +25,7 @@
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <Geom_Surface.hxx>
 #include <Poly_Triangulation.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
@@ -222,22 +225,58 @@ std::vector<std::vector<Vector3>> FaceIsoLines(const TopoDS_Face& face, int coun
 }
 
 namespace detail {
-TopoDS_Shape TessellatedCopy(const TopoDS_Shape& shape,double deflectionMm)
+namespace {
+
+TopoDS_Shape MakeMeshingCopy(const TopoDS_Shape& shape, double deflectionMm)
 {
-    const double chosen=deflectionMm>0.0?deflectionMm:DeflectionForSize(DiagonalOf(shape));
-    auto meshingShape=MeshReadyShape(shape);
-    if(meshingShape.IsSame(shape)) {
+    auto meshingShape = MeshReadyShape(shape);
+    if (meshingShape.IsSame(shape)) {
         // Meshing updates tolerances and representations on shared edges.
         // Those changes must not invalidate the editable/exportable BRep.
-        BRepBuilderAPI_Copy copy(shape,true,false);
-        if(!copy.IsDone())throw Standard_Failure("Cannot copy shape for display");
-        meshingShape=copy.Shape();
+        BRepBuilderAPI_Copy copy(shape, true, false);
+        if (!copy.IsDone()) throw Standard_Failure("Cannot copy shape for display");
+        meshingShape = copy.Shape();
     }
-    BRepMesh_IncrementalMesh mesh(meshingShape,chosen,false,0.12,true);
+    BRepMesh_IncrementalMesh mesh(meshingShape, deflectionMm, false, 0.12, true);
     (void)mesh;
     return meshingShape;
 }
+
+bool HasFaceTriangles(const TopoDS_Face& face)
+{
+    TopLoc_Location location;
+    const auto facets = BRep_Tool::Triangulation(face, location);
+    return !facets.IsNull() && facets->NbTriangles() > 0;
 }
+
+} // namespace
+
+TopoDS_Shape TessellatedCopy(const TopoDS_Shape& shape, double deflectionMm)
+{
+    const double chosen = deflectionMm > 0.0 ? deflectionMm : DeflectionForSize(DiagonalOf(shape));
+    auto display = MakeMeshingCopy(shape, chosen);
+    if (display.ShapeType() != TopAbs_FACE) return display;
+
+    const auto face = TopoDS::Face(display);
+    if (HasFaceTriangles(face) || BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane
+        || !BRepCheck_Analyzer(shape).IsValid()) return display;
+
+    // Coarse chords can close the gap between adjoining curved edges of a
+    // valid planar face. Start each retry with the original exact geometry.
+    for (const double factor : {0.5, 0.25, 0.125}) {
+        const double deflection = chosen * factor;
+        if (deflection < Precision::Confusion()) break;
+        try {
+            auto refined = MakeMeshingCopy(shape, deflection);
+            if (HasFaceTriangles(TopoDS::Face(refined))) return refined;
+        } catch (const Standard_Failure&) {
+            // The original copy still carries the displayable edges.
+        }
+    }
+    return display;
+}
+
+} // namespace detail
 
 Result<ShapeMesh> BuildShapeMesh(modeling::KernelShapeHandle handle, double deflectionMm,
     int isoLinesPerDirection)

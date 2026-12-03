@@ -102,6 +102,30 @@ KACHA_V2_TEST(thicken_quality, focal_inside_a_trim_corner_stops_the_normal_sweep
         "stop a real focal reversal that lies between the trim corner and first regular sample");
     Require(old.HasValue()&&after.HasValue()&&old.Value()==after.Value(),"refusal retains the exact source");
 }
+KACHA_V2_TEST(thicken_quality, focal_along_a_trim_edge_stops_the_normal_sweep)
+{
+    // The cross-section narrows only near v=.35. Neither the trim corners
+    // nor the usual three interior stations see the small local radius.
+    constexpr double waist = .35, base = .07, coefficient = 8.;
+    constexpr std::array scale{base + coefficient*waist*waist,
+        base + coefficient*(waist*waist-waist), base + coefficient*(1.-waist)*(1.-waist)};
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int i = 1; i <= 3; ++i) for (int j = 1; j <= 3; ++j) {
+        poles(i, j) = gp_Pnt((i-1)*.5*scale[j-1], 5.*(j-1), i == 3 ? 1. : 0.);
+    }
+    const occ::handle<Geom_Surface> surface = new Geom_BezierSurface(poles);
+    const auto face = BRepBuilderAPI_MakeFace(surface, .0005, 1., .08, .95, 1e-7).Face();
+    const auto source = kernel::StoreShape(face);
+    const auto original = kernel::CaptureOutputShape(source);
+    const auto result = kernel::ThickenSurface(source, .01, fabrication::ThicknessPlacement::Outside, {});
+    if (result.HasValue()) kernel::ReleaseShape(result.Value().handle);
+    const auto after = kernel::CaptureOutputShape(source);
+    kernel::ReleaseShape(source);
+    Require(!result.HasValue() && result.FirstSummaryJa() == "この厚みでは選んだ側で曲面が折り返します。",
+        "a focal reversal near the middle of a trim edge needs a specific refusal");
+    Require(original.HasValue() && after.HasValue() && original.Value() == after.Value(),
+        "refusal retains the exact source");
+}
 KACHA_V2_TEST(thicken_quality, dense_offset_integrates_native_spans_and_preserves_signed_volume_and_centroid)
 {
     const double pi=std::acos(-1.0),radius=12,height=30,thickness=.5;

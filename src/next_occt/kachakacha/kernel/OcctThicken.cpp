@@ -4,6 +4,7 @@
 #include <cmath>
 #include <string>
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <sstream>
 
@@ -208,13 +209,20 @@ struct OffsetFocalPoint {
 std::optional<OffsetFocalPoint> FindOffsetFocalPoint(const TopoDS_Shape& shape,double first,double last) {
     for(TopExp_Explorer e(shape,TopAbs_FACE);e.More();e.Next()) {
         const auto face=TopoDS::Face(e.Current());BRepAdaptor_Surface surface(face,true);
+        if(surface.GetType()==GeomAbs_Plane)continue;
         const int nu=surface.NbUIntervals(GeomAbs_CN),nv=surface.NbVIntervals(GeomAbs_CN);
         if(nu<=0||nv<=0||nu>20000/nv)continue;
         NCollection_Array1<double> us(1,nu+1),vs(1,nv+1);
         surface.UIntervals(us,GeomAbs_CN);surface.VIntervals(vs,GeomAbs_CN);
         const auto sample=[&](double u,double v)->std::optional<OffsetFocalPoint> {
-            if(BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),1e-9).State()!=TopAbs_IN)return {};
-            gp_Pnt p;gp_Vec du,dv,duu,dvv,duv;surface.D2(u,v,p,du,dv,duu,dvv,duv);
+            gp_Pnt p;
+            gp_Vec du, dv, duu, dvv, duv;
+            try {
+                surface.D2(u, v, p, du, dv, duu, dvv, duv);
+            } catch (const Standard_Failure&) {
+                // Other trim stations can still supply a valid witness.
+                return {};
+            }
             auto normal=du.Crossed(dv);const double area=normal.SquareMagnitude();if(area<1e-28)return {};
             normal.Normalize();if(face.Orientation()==TopAbs_REVERSED)normal.Reverse();
             const double E=du.Dot(du),F=du.Dot(dv),G=dv.Dot(dv);
@@ -222,7 +230,9 @@ std::optional<OffsetFocalPoint> FindOffsetFocalPoint(const TopoDS_Shape& shape,d
             const double mean=(l*G-2*m*F+n*E)/(2*area),gaussian=(l*n-m*m)/area;
             const double delta=std::sqrt(std::max(0.0,mean*mean-gaussian));
             for(double k:{mean-delta,mean+delta})for(double distance:{first,last})
-                if(std::isfinite(k)&&1-distance*k<=1e-9)return OffsetFocalPoint{p,normal,1/k};
+                if(std::isfinite(k)&&1-distance*k<=1e-9
+                    && BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),1e-9).State()==TopAbs_IN)
+                    return OffsetFocalPoint{p,normal,1/k};
             return {};
         };
         // At a nearly tangent corner the radius can collapse well before the
@@ -234,6 +244,25 @@ std::optional<OffsetFocalPoint> FindOffsetFocalPoint(const TopoDS_Shape& shape,d
         }
         for(int i=1;i<=nu;++i)for(int j=1;j<=nv;++j)for(double a:{1.0/6,.5,5.0/6})for(double b:{1.0/6,.5,5.0/6})
             if(const auto focal=sample(std::lerp(us(i),us(i+1),a),std::lerp(vs(j),vs(j+1),b)))return focal;
+        // Test along narrow bands of the trim's parameter bounds as well as
+        // their corners. The expensive inside test runs only at a witness.
+        constexpr std::array insets{.0001,.0005,.001,.003,.01,.03};
+        constexpr std::array along{.0005,.001,.003,.01,.03,.07,.12,.2,.35,.5,.65,.8,.88,.93,.97,.99,.997,.999,.9995};
+        const auto inspectBands=[&](const auto& sides,const auto& spans,int nSides,int nSpans,
+            bool swap)->std::optional<OffsetFocalPoint> {
+            if(nSpans>80)return {};
+            for (const double inset : insets) {
+                const std::array edges{std::lerp(sides(1),sides(2),inset),
+                    std::lerp(sides(nSides+1),sides(nSides),inset)};
+                for(const double side:edges)for(int j=1;j<=nSpans;++j)for(const double fraction:along) {
+                    const double station=std::lerp(spans(j),spans(j+1),fraction);
+                    if(const auto focal=swap?sample(station,side):sample(side,station))return focal;
+                }
+            }
+            return {};
+        };
+        if(const auto focal=inspectBands(us,vs,nu,nv,false))return focal;
+        if(const auto focal=inspectBands(vs,us,nv,nu,true))return focal;
     }
     return {};
 }

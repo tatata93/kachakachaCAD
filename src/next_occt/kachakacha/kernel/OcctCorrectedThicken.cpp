@@ -1,5 +1,6 @@
 #include "kachakacha/kernel/OcctCorrectedThicken.h"
 #include "kachakacha/kernel/OcctThickenSource.h"
+#include "kachakacha/kernel/OcctOppositeSkinFit.h"
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
@@ -8,11 +9,20 @@
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
+#include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepAdaptor_Curve2d.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepFill.hxx>
+#include <BRepLib.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
+#include <Geom2d_Curve.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
@@ -20,13 +30,18 @@
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopoDS_Wire.hxx>
+#include <TopoDS_Vertex.hxx>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -244,8 +259,106 @@ TopoDS_Face Cap(const Surface& first,const Surface& last,const Domain& d,int sid
     const Surface surface=new Geom_BSplineSurface(poles,weights,a->Knots(),knots,a->Multiplicities(),mults,degree,1);
     return BRepBuilderAPI_MakeFace(surface,tolerance).Face();
 }
+std::optional<TopoDS_Face> TrimmedSkin(const TopoDS_Face& source,const Surface& opposite,
+    double tolerance,std::vector<TopoDS_Face>& caps) {
+    auto face=TopoDS::Face(source.Oriented(TopAbs_FORWARD));
+    const auto outer=BRepTools::OuterWire(face);
+    if(outer.IsNull())return std::nullopt;
+    std::vector<TopoDS_Wire> wires{outer};
+    for(TopExp_Explorer e(face,TopAbs_WIRE);e.More();e.Next())
+        if(!e.Current().IsSame(outer))wires.push_back(TopoDS::Wire(e.Current()));
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> vertices;
+    std::vector<TopoDS_Vertex> matching;
+    const auto vertex=[&](const TopoDS_Vertex& original,const gp_Pnt2d& uv)->TopoDS_Vertex {
+        if(original.IsNull())return {};
+        const auto moved=opposite->Value(uv.X(),uv.Y());
+        if(const int index=vertices.FindIndex(original)) {
+            const auto& prior=matching[index-1];
+            return BRep_Tool::Pnt(prior).Distance(moved)<=tolerance ? prior : TopoDS_Vertex{};
+        }
+        const auto placed=BRepBuilderAPI_MakeVertex(moved).Vertex();
+        vertices.Add(original);
+        matching.push_back(placed);
+        return placed;
+    };
+    std::vector<TopoDS_Wire> offsetWires;
+    for(const auto& wire:wires) {
+        BRepBuilderAPI_MakeWire target;
+        int count=0,expected=0;
+        for(TopExp_Explorer e(wire,TopAbs_EDGE);e.More();e.Next())++expected;
+        for(BRepTools_WireExplorer e(wire,face);e.More();e.Next()) {
+            ++count;
+            const auto edge=TopoDS::Edge(e.Current().Oriented(TopAbs_FORWARD));
+            if(BRep_Tool::Degenerated(edge)||!BRep_Tool::SameRange(edge)||!BRep_Tool::SameParameter(edge))
+                return std::nullopt;
+            double first,last;
+            const auto curve=BRep_Tool::CurveOnSurface(edge,face,first,last);
+            if(curve.IsNull()||!(first<last))return std::nullopt;
+            const auto a=vertex(TopExp::FirstVertex(edge),curve->Value(first));
+            const auto b=vertex(TopExp::LastVertex(edge),curve->Value(last));
+            if(a.IsNull()||b.IsNull())return std::nullopt;
+            BRepBuilderAPI_MakeEdge offset(curve,opposite,a,b,first,last);
+            if(!offset.IsDone())return std::nullopt;
+            auto moved=offset.Edge();
+            if(!BRepLib::BuildCurve3d(moved,tolerance*.25))return std::nullopt;
+            const auto cap=BRepFill::Face(edge,moved);
+            if(cap.IsNull()||!BRepCheck_Analyzer(cap).IsValid())return std::nullopt;
+            caps.push_back(cap);
+            moved.Orientation(e.Current().Orientation());
+            target.Add(moved);
+            if(!target.IsDone())return std::nullopt;
+        }
+        if(count!=expected||count==0)return std::nullopt;
+        offsetWires.push_back(target.Wire());
+    }
+    BRepBuilderAPI_MakeFace made(opposite,offsetWires.front(),true);
+    if(!made.IsDone())return std::nullopt;
+    for(std::size_t i=1;i<offsetWires.size();++i)made.Add(offsetWires[i]);
+    if(!made.IsDone()||!BRepCheck_Analyzer(made.Face()).IsValid())return std::nullopt;
+    return made.Face();
+}
+// Sample the retained patch and every trim, including the edges of holes.
+std::vector<OppositeSkinSample> SampleTrimmedFace(const TopoDS_Face& face, const Surface& base,
+    const Domain& domain, NormalField& field)
+{
+    const auto sampleRange = [](const auto& knots, double lower, double upper) {
+        std::set<double> values{lower, upper};
+        for (int i = knots.Lower(); i <= knots.Upper(); ++i) values.insert(knots(i));
+        for (int i = knots.Lower(); i < knots.Upper(); ++i)
+            for (double t : {1. / 6., .25, .5, .75, 5. / 6.})
+                values.insert(std::lerp(knots(i), knots(i + 1), t));
+        for (int i = 1; i < 48; ++i) values.insert(std::lerp(lower, upper, i / 48.));
+        return values;
+    };
+    const auto u = sampleRange(base->UKnots(), domain.u0, domain.u1);
+    const auto v = sampleRange(base->VKnots(), domain.v0, domain.v1);
+    std::set<std::pair<double, double>> uv;
+    for (double s : u) for (double t : v) {
+        const auto state = BRepClass_FaceClassifier(face, gp_Pnt2d(s, t), 1e-9).State();
+        if (state == TopAbs_IN || state == TopAbs_ON) uv.emplace(s, t);
+    }
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+        double first, last;
+        const auto curve = BRep_Tool::CurveOnSurface(TopoDS::Edge(edges.Current()), face, first, last);
+        if (curve.IsNull() || !std::isfinite(first) || !std::isfinite(last)) return {};
+        for (int i = 0; i <= 32; ++i) {
+            const auto point = curve->Value(std::lerp(first, last, i / 32.));
+            uv.emplace(std::clamp(point.X(), domain.u0, domain.u1),
+                std::clamp(point.Y(), domain.v0, domain.v1));
+        }
+    }
+    std::vector<OppositeSkinSample> stations;
+    for (const auto& [s, t] : uv) {
+        gp_Pnt point;
+        for (const auto& direction : field.Directions(s, t, point))
+            stations.push_back({s, t, direction});
+    }
+    return stations;
+}
+
 bool Measure(const Surface& base,NormalField& field,const Surface& first,const Surface& last,const Domain& d,double sign,
-    double firstOffset,double lastOffset,double thickness,double tolerance,double sineTolerance2,ThickenedSolid& result) {
+    double firstOffset,double lastOffset,double thickness,double tolerance,double sineTolerance2,ThickenedSolid& result,
+    const TopoDS_Face* trim = nullptr) {
     std::vector<double> us,vs;
     NormalField firstNormals(first,d,sign,sineTolerance2),lastNormals(last,d,sign,sineTolerance2);
     const auto locations=[](const auto& knots,double lo,double hi) {
@@ -256,6 +369,10 @@ bool Measure(const Surface& base,NormalField& field,const Surface& first,const S
     us=locations(base->UKnots(),d.u0,d.u1);vs=locations(base->VKnots(),d.v0,d.v1);
     double sum=0;std::size_t count=0;result.normalThicknessMinMm=std::numeric_limits<double>::infinity();
     for(double u:us)for(double v:vs) {
+        if (trim) {
+            const auto state = BRepClass_FaceClassifier(*trim, gp_Pnt2d(u, v), 1e-9).State();
+            if (state != TopAbs_IN && state != TopAbs_ON) continue;
+        }
         gp_Pnt p;const auto directions=field.Directions(u,v,p);
         const auto a=first->Value(u,v),b=last->Value(u,v);
         for(const auto& n:directions) {
@@ -281,11 +398,13 @@ bool Measure(const Surface& base,NormalField& field,const Surface& first,const S
                 for(const auto& n:directions)if(sn.Dot(n)<=0)return false;}
         }
     }
+    if (count == 0) return false;
     result.rmsOffsetDeviationMm=std::sqrt(sum/count);return true;
 }
 }
-Out CorrectedThicken(modeling::KernelShapeHandle source,double thickness,fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance) {
+static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance, bool fitTrimmed)
+{
     try {
         if(!std::isfinite(thickness)||thickness<=tolerance.modelLinearMm)return Refused("厚みが許容値以下です。");
         TopoDS_Shape original;if(!LookupShape(source,original))return Refused("元の面がありません。");
@@ -294,17 +413,25 @@ Out CorrectedThicken(modeling::KernelShapeHandle source,double thickness,fabrica
         auto face=TopoDS::Face(faces.Current());faces.Next();
         if(faces.More())return Refused("補正は1枚の連続した曲面に対応しています。面を分けて指定してください。");
         Domain d;BRepTools::UVBounds(face,d.u0,d.u1,d.v0,d.v1);
-        if(!std::isfinite(d.u0+d.u1+d.v0+d.v1)||d.u1<=d.u0||d.v1<=d.v0||!Rectangle(face,d))
-            return Refused("穴や任意トリムのある面は補正で埋めません。一定厚みを使うか、面を分けてください。");
-        if(!Surface::DownCast(BRep_Tool::Surface(face)).IsNull()) {
+        if (!std::isfinite(d.u0 + d.u1 + d.v0 + d.v1) || d.u1 <= d.u0 || d.v1 <= d.v0)
+            return Refused("曲面の有限な範囲を特定できません。");
+        const bool rectangular = Rectangle(face, d);
+        const auto originalSpline = Surface::DownCast(BRep_Tool::Surface(face));
+        if (rectangular == fitTrimmed || (fitTrimmed &&
+            (originalSpline.IsNull() || placement == fabrication::ThicknessPlacement::Centered)))
+            return Refused("この面の外周と開口を保てる反対面を作れませんでした。");
+        if (rectangular && !originalSpline.IsNull()) {
             const auto canonical=CanonicalRectangularThickenFace(face,tolerance.modelLinearMm);
             if(!canonical)return Refused("元の面の輪郭を安全に再構成できません。穴や切欠きを埋めずに処理を中止しました。");
             face=TopoDS::Face(*canonical);
         }
-        auto base=GeomConvert::SurfaceToBSplineSurface(BRep_Tool::Surface(face));
+        auto base = fitTrimmed ? Surface::DownCast(originalSpline->Copy())
+            : GeomConvert::SurfaceToBSplineSurface(BRep_Tool::Surface(face));
         if(base->IsUPeriodic()||base->IsVPeriodic())return Refused("周期面の補正には対応していません。一定厚みを使ってください。");
         base->Segment(d.u0,d.u1,d.v0,d.v1);
         if(base->NbUPoles()>32768/base->NbVPoles())return Refused("補正面が複雑すぎます。面を分けてください。");
+        if (fitTrimmed && !CanFitOppositeSkin(*base))
+            return Refused("反対面補正を計算できる制御点数を超えています。");
         const double sign=face.Orientation()==TopAbs_REVERSED?-1:1;
         // Limit angular uncertainty by the allowed positional error at this wall
         // thickness. Cross products avoid rounding cos(small angle) to one.
@@ -317,16 +444,28 @@ Out CorrectedThicken(modeling::KernelShapeHandle source,double thickness,fabrica
             placement==fabrication::ThicknessPlacement::Centered?thickness*.5:thickness;
         const double precision=std::max(1e-9,thickness*.0002);
         const auto first=a==0?base:Opposite(base,normals,a,precision);
-        const auto last=Opposite(base,normals,b,precision);
+        const auto last = fitTrimmed
+            ? FitOppositeSkin(base, SampleTrimmedFace(face, base, d, field), normals, sign, b, tolerance)
+            : Opposite(base, normals, b, precision);
+        if (last.IsNull()) return Refused("元の面に沿う安全な反対面を近似できませんでした。");
         ThickenedSolid result;result.thicknessMm=thickness;result.corrected=true;
-        if(!Measure(base,field,first,last,d,sign,a,b,thickness,tolerance.modelLinearMm,sineTolerance2,result))
+        if(!Measure(base,field,first,last,d,sign,a,b,thickness,tolerance.modelLinearMm,sineTolerance2,result,
+            fitTrimmed ? &face : nullptr))
             return Refused("反対面の向き、厚み、位置ずれの検査に失敗しました。厚みを小さくするか面を分けてください。");
         const double sewing=std::max(1e-7,tolerance.modelLinearMm);
         BRepBuilderAPI_Sewing sew(sewing);
         // In one-sided mode this is the exact original face, not a refit.
         sew.Add(a==0?face:BRepBuilderAPI_MakeFace(first,sewing).Face());
-        sew.Add(BRepBuilderAPI_MakeFace(last,sewing).Face());
-        for(int side=0;side<4;++side)sew.Add(Cap(first,last,d,side,sewing));
+        if (fitTrimmed) {
+            std::vector<TopoDS_Face> sideFaces;
+            const auto opposite = TrimmedSkin(face, last, sewing, sideFaces);
+            if (!opposite) return Refused("反対面の外周と開口の縁を閉じられませんでした。");
+            sew.Add(*opposite);
+            for (const auto& side : sideFaces) sew.Add(side);
+        } else {
+            sew.Add(BRepBuilderAPI_MakeFace(last,sewing).Face());
+            for(int side=0;side<4;++side)sew.Add(Cap(first,last,d,side,sewing));
+        }
         sew.Perform();if(sew.SewedShape().ShapeType()!=TopAbs_SHELL)return Refused("厚みの側面を閉じられませんでした。");
         auto solid=BRepBuilderAPI_MakeSolid(TopoDS::Shell(sew.SewedShape())).Solid();
         GProp_GProps mass;VolumeProperties(solid,mass);if(mass.Mass()<0)solid.Reverse();
@@ -340,11 +479,30 @@ Out CorrectedThicken(modeling::KernelShapeHandle source,double thickness,fabrica
     } catch(const Standard_Failure& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}
       catch(const std::exception& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}
 }
+
+Out CorrectedThicken(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance)
+{
+    return BuildCorrectedThicken(source, thickness, placement, tolerance, false);
+}
+
+std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance)
+{
+    auto result = BuildCorrectedThicken(source, thickness, placement, tolerance, true);
+    if (!result.HasValue()) return {};
+    return std::move(result.Value());
+}
 }
 #else
 namespace kachakacha::v2::kernel::detail {
 base::Result<ThickenedSolid> CorrectedThicken(modeling::KernelShapeHandle,double,fabrication::ThicknessPlacement,const geometry::GeometryTolerance&) {
     return base::Result<ThickenedSolid>::Failure(base::MakeError(kThickenFailed,"幾何カーネルがありません。"));
+}
+std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHandle, double,
+    fabrication::ThicknessPlacement, const geometry::GeometryTolerance&)
+{
+    return {};
 }
 }
 #endif

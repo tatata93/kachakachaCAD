@@ -12,4 +12,9 @@ base::Result<ThickenedSolid> CorrectedThicken(modeling::KernelShapeHandle source
 std::optional<ThickenedSolid> DirectionalCorrectedThicken(modeling::KernelShapeHandle source,
     double thickness, fabrication::ThicknessPlacement placement,
     const geometry::GeometryTolerance& tolerance);
+
+// One-sided correction for a bounded trimmed spline using a fitted opposite face.
+std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHandle source,
+    double thickness, fabrication::ThicknessPlacement placement,
+    const geometry::GeometryTolerance& tolerance);
 }

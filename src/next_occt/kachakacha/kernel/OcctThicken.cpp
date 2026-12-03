@@ -462,7 +462,9 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     auto corrected = detail::CorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
     if (corrected.HasValue()) return corrected;
     auto swept = detail::DirectionalCorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
-    return swept ? Out::Success(std::move(*swept)) : std::move(corrected);
+    if (swept) return Out::Success(std::move(*swept));
+    auto fitted = detail::FitTrimmedCorrectedThicken(sourceShape, thicknessMm, placement, tolerance);
+    return fitted ? Out::Success(std::move(*fitted)) : std::move(corrected);
 }
 
 namespace {

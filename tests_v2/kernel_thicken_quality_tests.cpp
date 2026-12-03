@@ -633,6 +633,21 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
             test::RequireNear(ray.WParameter(1), 0, 1e-7, "the original outer skin stays at its original position");
             test::RequireNear(ray.WParameter(2), .30, 1e-7, "the new skin lies on the requested material side");
             kernel::ReleaseShape(corrected.Value().handle);
+            // Exercise the fitted fallback directly because the directional
+            // correction succeeds first for this particular trimmed face.
+            const auto fitted = kernel::detail::FitTrimmedCorrectedThicken(source, .30, side, {});
+            Require(fitted && fitted->corrected, "fitting can preserve the open outer skin");
+            const auto fitCheck = kernel::CheckSolidForExport(fitted->handle, 1e-6);
+            Require(fitCheck.HasValue() && fitCheck.Value().Ok(), "the fitted sheet is closed and valid");
+            Require(fitted->maxOffsetDeviationMm <= .30 * kernel::detail::kCorrectedOffsetErrorFraction,
+                "the fitted opposite skin stays within the declared deviation");
+            TopoDS_Shape fittedSolid;
+            Require(kernel::LookupShape(fitted->handle, fittedSolid), "native fitted sheet");
+            ray.Load(fittedSolid, 1e-8);
+            ray.Perform(gp_Lin(gp_Pnt(.11, 2, 0), gp_Dir(0, 0, 1)), -.01, .53);
+            Require(ray.NbPnt() == 0, "the fitted opposite skin leaves the opening clear");
+            Require(kernel::CaptureOutputShape(source).Value() == before.Value(), "the fit keeps the exact source and its trim");
+            kernel::ReleaseShape(fitted->handle);
             const auto distant = kernel::StoreShape(BRepBuilderAPI_MakeFace(
                 gp_Pln(gp_Pnt(0,0,1), gp_Dir(0,0,1)), -1, 1, -1, 5).Face());
             const auto withStop = kernel::ThickenUntilContact(source, .30, side, {{distant, {}}}, {}, true);

@@ -85,6 +85,19 @@ void ReleaseThickenPreview(V2ThickenPreviewState& state)
     for(const auto handle:state.built)kachakacha::v2::kernel::ReleaseShape(handle);
     state.built.clear();state.builtMeshes.clear();state.builtWires.clear();
 }
+
+void AppendThickenPreviewMesh(V2ThickenPreviewState& state, KernelShapeHandle handle,
+    kachakacha::v2::modeling::ShapeMesh preparedMesh)
+{
+    using namespace kachakacha::v2;
+    auto mesh = preparedMesh.Empty() ? kernel::BuildShapeMesh(handle)
+        : base::Result<modeling::ShapeMesh>::Success(std::move(preparedMesh));
+    if (!mesh.HasValue()) return;
+    auto& preview = state.builtMesh;
+    preview.edges.insert(preview.edges.end(), mesh.Value().edges.begin(), mesh.Value().edges.end());
+    preview.triangles.insert(preview.triangles.end(), mesh.Value().triangles.begin(), mesh.Value().triangles.end());
+    state.builtMeshes.emplace(handle.value, std::move(mesh.Value()));
+}
 auto BoundaryWiresFor(const V2ThickenPreviewState& state,
     kachakacha::v2::modeling::KernelShapeHandle handle,double tolerance)
 {
@@ -314,7 +327,6 @@ void V2MainWindow::RefreshThickenPreview()
     const ThickenSourceShape stop(end==guideShapes_.end()?KernelShapeHandle{}:end->second,
         input.toPlane&&!input.targetFaceBrep.empty()?&input.targetFaceBrep:nullptr);
     if (!stop.error.empty()) { thicken_->outcome.refusalJa=stop.error; return; }
-    std::vector<std::vector<geometry::Vector3>> lines;
     for (std::size_t index = 0; index < input.surfaces.size(); ++index) {
         const auto id=input.surfaces[index];
         const auto found = guideShapes_.find(id.ToString());
@@ -341,6 +353,7 @@ void V2MainWindow::RefreshThickenPreview()
             : V2GeometryJob::Thicken(this,source.handle,input.thicknessMm,placement,frame,tolerance,
                 true,input.correctOpposite,&preparedMesh,false,&preparedWires);
         if(thicken_->refreshPending||!thicken_->shelfShown||input.surfaces!=thicken_->input.surfaces
+            ||faces!=thicken_->faces
             ||input.thicknessMm!=thicken_->input.thicknessMm||input.placement!=thicken_->input.placement
             ||input.correctOpposite!=thicken_->input.correctOpposite
             ||reversed!=thicken_->reverseNormal
@@ -371,20 +384,12 @@ void V2MainWindow::RefreshThickenPreview()
         thicken_->builtEdges.push_back(built.Value().edges);
         thicken_->builtThickness.push_back(built.Value().thicknessMm);
         if(!input.toPlane && !stopped)thicken_->builtWires.emplace(built.Value().handle.value,std::move(preparedWires));
-        auto mesh = preparedMesh.Empty()?kachakacha::v2::kernel::BuildShapeMesh(built.Value().handle)
-            :kachakacha::v2::base::Result<kachakacha::v2::modeling::ShapeMesh>::Success(std::move(preparedMesh));
-        if (mesh.HasValue()) {
-            lines.insert(lines.end(), mesh.Value().edges.begin(), mesh.Value().edges.end());
-            thicken_->builtMesh.triangles.insert(thicken_->builtMesh.triangles.end(),
-                mesh.Value().triangles.begin(), mesh.Value().triangles.end());
-            thicken_->builtMeshes.emplace(built.Value().handle.value,std::move(mesh.Value()));
-        }
+        AppendThickenPreviewMesh(*thicken_, built.Value().handle, std::move(preparedMesh));
     }
     thicken_->outcome.available = true;
     thicken_->outcome.count = thicken_->built.size();
     thicken_->previewRevision = revision;
-    if (!lines.empty()) {
-        thicken_->builtMesh.edges = std::move(lines);
+    if (!thicken_->builtMesh.edges.empty()) {
         ShowSolidOutputPreview(*viewport_, thicken_->builtMesh, thickenDock_->OutputMode());
     }
 }

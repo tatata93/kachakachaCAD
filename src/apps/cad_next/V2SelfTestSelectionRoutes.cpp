@@ -586,6 +586,9 @@ bool ThickenTwoFacesOfOnePart(V2MainWindow& w)
     }
     if (!Explain("The two parts are on opposite sides of the source body",
         newHeights.size() == 2 && std::abs(newHeights[0]-newHeights[1]) > 0.1)) return false;
+    w.activateWindow();
+    w.Viewport().setFocus(Qt::ShortcutFocusReason);
+    QApplication::processEvents();
     if (!Key(w.Viewport(), Qt::Key_Z, Qt::ControlModifier) || !Explain("One Undo removes both additions", count() == before))
         return false;
     if (!Key(w.Viewport(), Qt::Key_Y, Qt::ControlModifier) || !Explain("One Redo restores both additions", count() == before+2))

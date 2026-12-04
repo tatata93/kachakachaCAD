@@ -75,7 +75,10 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
     guides.reserve(targets.size());
     for (const auto& target : targets) {
         TopoDS_Shape shape;
-        if (target.face || !LookupShape(target.shape, shape) || shape.ShapeType() != TopAbs_FACE) return {};
+        // A 3D pick carries face index zero for the same standalone face
+        // that the tree supplies as a whole entity.
+        if (target.face.value_or(0) != 0 || !LookupShape(target.shape, shape) ||
+            shape.ShapeType() != TopAbs_FACE) return {};
         auto guide = TopoDS::Face(shape);
         const BRepAdaptor_Surface surface(guide);
         if (surface.GetType() != GeomAbs_BSplineSurface) return {};

@@ -220,14 +220,21 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, SeparatedSplineGuidesStopPlanarThickne
     const auto left = guide(false);
     const auto right = guide(true);
     const auto sourceHandle = kernel::StoreShape(source);
-    std::vector<kernel::ContactStopTarget> stops{{kernel::StoreShape(left),{}},{kernel::StoreShape(right),{}}};
-    for (int order = 0; order < 2; ++order) {
-        const auto result = Run(Operation::Thickness,sourceHandle,stops);
-        Require(result.HasValue(),FailureOf(result));
-        VerifyRays(source,{left,right},result.Value(),Operation::Thickness,true);
-        kernel::ReleaseShape(result.Value());
-        std::reverse(stops.begin(),stops.end());
+    const auto leftHandle = kernel::StoreShape(left);
+    const auto rightHandle = kernel::StoreShape(right);
+    for (const auto facesPicked : {0, 1, 2}) {
+        std::vector<kernel::ContactStopTarget> stops{{leftHandle, {}}, {rightHandle, {}}};
+        for (int i = 0; i < facesPicked; ++i) stops[i].face = 0;
+        for (int order = 0; order < 2; ++order) {
+            const auto result = Run(Operation::Thickness, sourceHandle, stops);
+            Require(result.HasValue(), FailureOf(result));
+            VerifyRays(source, {left, right}, result.Value(), Operation::Thickness, true);
+            kernel::ReleaseShape(result.Value());
+            std::reverse(stops.begin(), stops.end());
+        }
     }
+    const auto invalid = Run(Operation::Thickness, sourceHandle, {{leftHandle, 1}, {rightHandle, {}}});
+    Require(!invalid.HasValue() && invalid.FirstDiagnostic().code == "KER-E006", FailureOf(invalid));
     kernel::ClearShapeCache();
 }
 

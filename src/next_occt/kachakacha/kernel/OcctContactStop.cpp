@@ -1,4 +1,5 @@
 #include "kachakacha/kernel/OcctContactStop.h"
+#include "kachakacha/kernel/OcctContactStopDetail.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
@@ -28,7 +29,6 @@
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
-#include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
@@ -36,7 +36,6 @@
 #include <BRepFill.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
-#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
@@ -86,31 +85,13 @@ base::Diagnostic Failure(const char* detail)
 }
 
 #ifdef KACHACAD_V2_WITH_OCCT
-struct ShapeGuard {
-    modeling::KernelShapeHandle handle;
-    ~ShapeGuard() { if (handle.Valid()) ReleaseShape(handle); }
-};
-
-template<class Operation>
-bool Perform(Operation& operation, const TopoDS_Shape& a, const TopoDS_Shape& b)
-{
-    NCollection_List<TopoDS_Shape> arguments, tools;
-    arguments.Append(a);
-    tools.Append(b);
-    operation.SetArguments(arguments);
-    operation.SetTools(tools);
-    operation.SetNonDestructive(true);
-    operation.SetRunParallel(true);
-    operation.Build();
-    return operation.IsDone() && !operation.HasErrors();
-}
-
-double Area(const TopoDS_Shape& shape)
-{
-    GProp_GProps properties;
-    BRepGProp::SurfaceProperties(shape, properties, true);
-    return properties.Mass();
-}
+using detail::AddContactOwner;
+using detail::Area;
+using detail::ContactBoundsInFrame;
+using detail::OnlySolid;
+using detail::Perform;
+using detail::ShapeGuard;
+using detail::StoppedShape;
 
 TopoDS_Shape FacesOf(const TopoDS_Shape& shape)
 {
@@ -176,15 +157,6 @@ Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
     // accepting that classification in the general normal-thickness path.
     if (verifyCoincidence && HasInteriorWitness(solid,boundary,face,tolerance)) return Contact::Hit;
     return Contact::None;
-}
-
-std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
-{
-    TopExp_Explorer solids(shape, TopAbs_SOLID);
-    if (!solids.More()) return {};
-    const auto solid = TopoDS::Solid(solids.Current());
-    solids.Next();
-    return solids.More() ? std::nullopt : std::optional(solid);
 }
 
 TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
@@ -525,20 +497,6 @@ bool OverlapsSolid(const TopoDS_Shape& result, const TopoDS_Shape& obstacle, dou
     return std::abs(volume.Mass()) > tolerance * tolerance * tolerance;
 }
 
-struct StoppedShape {
-    TopoDS_Shape shape;
-    bool changed = false;
-    bool relievedJunction = false;
-    double edgeProjectionBoundMm = 0;
-    std::optional<double> verifiedVolumeMm3;
-    std::vector<base::EntityId> contactOwners;
-};
-
-void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner)
-{
-    if (!owner.IsNil() && std::find(owners.begin(), owners.end(), owner) == owners.end()) owners.push_back(owner);
-}
-
 base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners)
 {
     for (const auto owner : owners) AddContactOwner(diagnostic.entityIds, owner);
@@ -765,18 +723,6 @@ std::optional<TopLoc_Location> ThicknessContactFrame(const TopoDS_Shape& source)
         frame.SetTransformation(gp_Ax3(point, gp_Dir(normal)));
         return TopLoc_Location(frame);
     } catch (const Standard_Failure&) { return {}; }
-}
-
-Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame)
-{
-    Bnd_Box bounds;
-    try {
-        // Use native geometry and its tolerances. A mesh at a shallow angle
-        // can miss a bulge, while world-axis boxes can overlap an opposite cap.
-        BRepBndLib::AddOptimal(shape.Moved(frame), bounds, false, true);
-    } catch (const Standard_Failure&) { bounds.SetWhole(); }
-    if (bounds.IsVoid()) bounds.SetWhole();
-    return bounds;
 }
 
 std::optional<NCollection_Array2<gp_Pnt>> SinglePatchPoles(const BRepAdaptor_Surface& surface)
@@ -1071,116 +1017,6 @@ try {
     return {};
 }
 
-std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance) try
-{
-    if (targets.empty() || source.IsNull() || source.ShapeType() != TopAbs_FACE ||
-        BRepAdaptor_Surface(TopoDS::Face(source)).GetType() != GeomAbs_Plane) return {};
-
-    std::vector<TopoDS_Face> guides;
-    guides.reserve(targets.size());
-    for (const auto& target : targets) {
-        TopoDS_Shape shape;
-        if (target.face || !LookupShape(target.shape, shape) || shape.ShapeType() != TopAbs_FACE) return {};
-        auto guide = TopoDS::Face(shape);
-        const BRepAdaptor_Surface surface(guide);
-        if (surface.GetType() != GeomAbs_BSplineSurface) return {};
-        const auto spline = surface.BSpline();
-        if (spline->NbUKnots() <= 2 && spline->NbVKnots() <= 2) return {};
-        guide.Orientation(TopAbs_FORWARD);
-        guides.push_back(std::move(guide));
-    }
-
-    gp_Trsf frame;
-    frame.SetTransformation(gp_Ax3(gp_Pnt(0,0,0), gp_Dir(travel)));
-    const auto localStock = BRepBuilderAPI_Transform(stock, frame, true, false).Shape();
-    Bnd_Box bounds;
-    BRepBndLib::AddOptimal(localStock, bounds, false, false);
-    if (bounds.IsVoid() || bounds.IsOpen()) return {};
-    double x0, y0, z0, x1, y1, z1;
-    bounds.Get(x0, y0, z0, x1, y1, z1);
-    for (const auto& guide : guides) {
-        const auto reach = ContactBoundsInFrame(guide, TopLoc_Location(frame));
-        if (reach.IsOpen() || reach.IsOut(bounds) ||
-            reach.GetZMin() > z0 + tolerance || reach.GetZMax() < z1 - tolerance) return {};
-    }
-
-    const auto cutSections = [&](int sectionCount) -> std::optional<StoppedShape> {
-        const auto inverse = frame.Inverted();
-        std::vector<TopoDS_Shape> sections;
-        sections.reserve(static_cast<std::size_t>(sectionCount));
-        const double margin = std::max(z1-z0, 4*tolerance);
-        for (int i = 0; i < sectionCount; ++i) {
-            const double low = std::lerp(z0, z1, static_cast<double>(i) / sectionCount);
-            const double high = std::lerp(z0, z1, static_cast<double>(i + 1) / sectionCount);
-            const auto slab = BRepPrimAPI_MakeBox(gp_Pnt(x0-margin, y0-margin, low),
-                gp_Pnt(x1+margin, y1+margin, high)).Shape();
-            sections.push_back(BRepBuilderAPI_Transform(slab, inverse, true, false).Shape());
-        }
-
-        StoppedShape result;
-        NCollection_List<TopoDS_Shape> cutters;
-        for (std::size_t i = 0; i < guides.size(); ++i) {
-            const auto previousCount = cutters.Size();
-            for (const auto& slab : sections) {
-                BRepAlgoAPI_Common clipped;
-                if (!Perform(clipped, guides[i], slab)) return {};
-                for (TopExp_Explorer faces(clipped.Shape(), TopAbs_FACE); faces.More(); faces.Next()) {
-                    TopoDS_Shape patch;
-                    const auto contact = InsidePatch(stock, TopoDS::Face(faces.Current()), tolerance, patch);
-                    if (contact == Contact::Failed) return {};
-                    if (contact == Contact::None) continue;
-                    for (TopExp_Explorer pieces(patch, TopAbs_FACE); pieces.More(); pieces.Next()) {
-                        const auto profiles = ShadowProfiles(TopoDS::Face(pieces.Current()), SweepDirection{travel}, tolerance);
-                        if (!profiles) return {};
-                        for (const auto& profile : *profiles) {
-                            auto shadow = StartShadow(profile, SweepDirection{travel}, tolerance);
-                            if (!shadow || !BRepLib::OrientClosedSolid(*shadow) ||
-                                !BRepCheck_Analyzer(*shadow).IsValid()) return {};
-                            cutters.Append(*shadow);
-                        }
-                    }
-                }
-            }
-            if (cutters.Size() != previousCount) AddContactOwner(result.contactOwners, targets[i].owner);
-        }
-        if (cutters.IsEmpty()) return {};
-
-        // All intersection patches come from the untouched stock. Cutting them
-        // together avoids losing a narrow contact when another guide alters the
-        // stock boundary first.
-        NCollection_List<TopoDS_Shape> object;
-        object.Append(stock);
-        BRepAlgoAPI_Cut cut;
-        cut.SetArguments(object);
-        cut.SetTools(cutters);
-        cut.SetNonDestructive(true);
-        cut.SetRunParallel(true);
-        cut.Build();
-        if (!cut.IsDone() || cut.HasErrors()) return {};
-        const auto solid = OnlySolid(cut.Shape());
-        if (!solid) return {};
-        const ShapeGuard handle{StoreShape(*solid)};
-        const auto checked = CheckSolidForExport(handle.handle, tolerance);
-        if (!checked.HasValue() || !checked.Value().Ok()) return {};
-        GProp_GProps nominalVolume;
-        BRepGProp::VolumeProperties(stock, nominalVolume);
-        if (nominalVolume.Mass() - checked.Value().volumeMm3 <= tolerance*tolerance*tolerance) return {};
-        BRepAlgoAPI_Cut lostStart;
-        if (!Perform(lostStart, source, *solid) || Area(lostStart.Shape()) > tolerance*tolerance) return {};
-
-        result.shape = *solid;
-        result.changed = true;
-        result.verifiedVolumeMm3 = checked.Value().volumeMm3;
-        return result;
-    };
-    if (auto result = cutSections(4)) return result;
-    // A narrower interval can avoid imprints at a coincident guide boundary.
-    return cutSections(8);
-} catch (const Standard_Failure&) {
-    return {};
-}
-
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
     double fallbackThickness = 0)
@@ -1192,7 +1028,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     BRepBndLib::Add(nominal, range, false);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (travel) {
-        if (auto stopped = TryPartitionedGuideStops(nominal, source, *travel, targets, tolerance))
+        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, *travel, targets, tolerance))
             return Result::Success(std::move(*stopped));
     }
     const auto starts = SweepEntrancePlanes(nominal, travel);
@@ -1473,6 +1309,28 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
 }
 #endif
 } // namespace
+
+#ifdef KACHACAD_V2_WITH_OCCT
+bool detail::AppendGuideShadowCutters(const TopoDS_Shape& stock, const TopoDS_Face& face,
+    const gp_Vec& travel, double tolerance, NCollection_List<TopoDS_Shape>& cutters)
+{
+    TopoDS_Shape patch;
+    const auto contact = InsidePatch(stock, face, tolerance, patch);
+    if (contact == Contact::Failed) return false;
+    if (contact == Contact::None) return true;
+    for (TopExp_Explorer pieces(patch, TopAbs_FACE); pieces.More(); pieces.Next()) {
+        const auto profiles = ShadowProfiles(TopoDS::Face(pieces.Current()), SweepDirection{travel}, tolerance);
+        if (!profiles) return false;
+        for (const auto& profile : *profiles) {
+            auto shadow = StartShadow(profile, SweepDirection{travel}, tolerance);
+            if (!shadow || !BRepLib::OrientClosedSolid(*shadow) || !BRepCheck_Analyzer(*shadow).IsValid())
+                return false;
+            cutters.Append(*shadow);
+        }
+    }
+    return true;
+}
+#endif
 
 base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResult& nominal,
     const geometry::Vector3& direction, double travelMm, const std::vector<ContactStopTarget>& targets,

@@ -4,6 +4,7 @@
 #include <QString>
 #include <functional>
 #include <memory>
+#include <string_view>
 #include <vector>
 class QCheckBox;
 class QWidget;
@@ -35,7 +36,8 @@ struct TrimSourceRemoval {
 TrimSourceRemoval PrepareTrimSourceReplacement(V2MainWindow& window,
     kachakacha::v2::base::EntityId source,
     const std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>>& chains,
-    bool keep, kachakacha::v2::base::IdGenerator& ids, const std::function<void()>& refreshShapes);
+    bool keep, kachakacha::v2::base::IdGenerator& ids, const std::function<void()>& refreshShapes,
+    std::string_view operation = "トリム");
 // Prepare/confirm before opening the generation transaction. Apply the command
 // inside that transaction, then create independent results. No hidden fallback.
 TrimSourceRemoval PrepareTrimSourceRemoval(V2MainWindow& window,

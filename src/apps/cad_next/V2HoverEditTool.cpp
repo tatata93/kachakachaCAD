@@ -154,9 +154,26 @@ void V2HoverEditTool::Clear()
     }
 }
 
-//! 残った鎖を新しいワイヤーとして入れ、元の線を消す。1 回で戻る。
+//! 下見した区間を確定する。1 回で戻る。
 void V2HoverEditTool::Apply(const kachakacha::v2::app::HoverEditOutcome& outcome)
 {
+    if (window_.session_->CurrentTool() == DrawingTool::Extend) {
+        const auto label = LabelJa();
+        window_.ReplaceWireSegment(outcome.source.entityId, outcome.source.segmentIds[outcome.segmentIndex],
+            outcome.chains.front()[outcome.segmentIndex], label,
+            label + QStringLiteral(": ") + Text(outcome.summaryJa)
+                + QStringLiteral(" 続けて押せます。Esc でやめます。"));
+        Clear();
+        return;
+    }
+    if (window_.session_->CurrentTool() == DrawingTool::Split) {
+        if (window_.CommitWireSplit(outcome.source.entityId, outcome.chains)) {
+            Clear();
+            window_.SetStatus(LabelJa() + QStringLiteral(": ") + Text(outcome.summaryJa)
+                + QStringLiteral(" 続けて押せます。Esc でやめます。"));
+        }
+        return;
+    }
     using kachakacha::v2::document::AddFeatureCommand;
     using kachakacha::v2::domain::Entity;
     using kachakacha::v2::domain::EntityKind;
@@ -173,13 +190,9 @@ void V2HoverEditTool::Apply(const kachakacha::v2::app::HoverEditOutcome& outcome
     const std::string baseName = source->displayName;
     const auto groupId = source->groupId;
     const bool datum = source->datum;
-    const bool trim = window_.session_->CurrentTool() == DrawingTool::Trim;
-    const bool keep = trim && v2ui::TrimKeepsOriginal(window_, "trimKeepOriginal");
-    auto removal = trim
-        ? v2ui::PrepareTrimSourceReplacement(window_, outcome.source.entityId,
-            outcome.chains,
-            keep, *window_.ids_, [this] { window_.RefreshShapeViews(); })
-        : v2ui::TrimSourceRemoval{};
+    const bool keep = v2ui::TrimKeepsOriginal(window_, "trimKeepOriginal");
+    auto removal = v2ui::PrepareTrimSourceReplacement(window_, outcome.source.entityId, outcome.chains,
+        keep, *window_.ids_, [this] { window_.RefreshShapeViews(); });
     if (!removal.accepted) { window_.SetStatus(removal.message); return; }
     if (keep && outcome.chains.empty()) {
         Clear(); window_.SetStatus(QStringLiteral("トリム後に残る線はありません。元の線は残しました。")); return;
@@ -223,7 +236,6 @@ void V2HoverEditTool::Apply(const kachakacha::v2::app::HoverEditOutcome& outcome
             return;   // Transaction が捨てる
         }
     }
-    if (!trim) window_.RemoveConsumedWires({outcome.source.entityId});
     if (removal.rebuildShapes) {
         window_.AdoptCurrentDocument();
         window_.RebuildKernelShapes();
@@ -241,6 +253,6 @@ void V2HoverEditTool::Apply(const kachakacha::v2::app::HoverEditOutcome& outcome
     Clear();
     window_.AdoptCurrentDocument();
     window_.SetStatus(LabelJa() + QStringLiteral(": ") + Text(outcome.summaryJa)
-        + (trim ? (keep ? QStringLiteral(" 元の線を残しました。") : QStringLiteral(" 下見した区間だけを削除しました。")) : QString())
+        + (keep ? QStringLiteral(" 元の線を残しました。") : QStringLiteral(" 下見した区間だけを削除しました。"))
         + QStringLiteral(" 続けて押せます。Esc でやめます。"));
 }

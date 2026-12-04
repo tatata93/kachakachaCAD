@@ -184,6 +184,112 @@ bool CaseTrimDerivedWireSurvivesSourceDeletion(V2MainWindow& w)
             && std::abs(Length(w.Session().Scene(), offset) - 9.) < 1.e-8);
 }
 
+bool CaseExtendKeepsWireAndSegments(V2MainWindow& w, bool preselected)
+{
+    w.RunCommand("file.new");
+    const auto line = [](geometry::Vector3 a, geometry::Vector3 b) { return geometry::CurveSegment::MakeLine(a,b).Value(); };
+    const auto upstream = w.Session().AddWire({line({0,-5,0},{10,-5,0})}, false, "元線");
+    const auto boundary = w.Session().AddWire({line({11,-2,0},{11,2,0})}, false, "延長先");
+    if (!upstream.committed || !boundary.committed) return false;
+    base::DeterministicIdGenerator ids(891100);
+    const auto elbow = line({-5,3,0},{0,0,0});
+    const auto target = Baked(w, {elbow, line({0,0,0},{10,0,0})}, {upstream.createdEntityIds.front()}, "オフセット済みの折れ線", ids);
+    if (target.IsNil() || !w.SaveAndReopen("extension-in-place-source.kcd2")) return false;
+    const auto& document = w.Session().GetDocument();
+    const auto before = w.Session().Scene();
+    const auto owner = document.FindEntity(target)->createdBy;
+    const auto& sourceFeature = *document.FindFeature(owner);
+    const auto oldSegments = std::get<domain::CreateWireDefinition>(sourceFeature.definition).segmentIds;
+    const auto oldInputs = sourceFeature.inputEntityIds;
+
+    if (preselected) {
+        app::SelectionSet selection;
+        selection.entityIds = {target, boundary.createdEntityIds.front()};
+        w.Viewport().SetSelection(selection);
+    }
+    w.RunCommand("wire.extend");
+    w.Viewport().SetViewDirection(ViewDirection::Top);
+    w.Viewport().SetViewCenter({4,0,0});
+    w.Viewport().SetVisibleWidthMm(25);
+    if (!PointAt(w, {9.4,0,0}, target, true)) return false;
+
+    const auto matches = [&](double endpoint, bool derived) {
+        const auto* entity = document.FindEntity(target);
+        const auto* feature = entity ? document.FindFeature(entity->createdBy) : nullptr;
+        const auto* wire = feature ? std::get_if<domain::CreateWireDefinition>(&feature->definition) : nullptr;
+        return wire && feature->id == owner && feature->inputEntityIds == (derived ? oldInputs : std::vector<base::EntityId>{})
+            && wire->segmentIds == oldSegments && wire->segments.size() == 2
+            && Same(wire->segments[0], elbow) && geometry::Distance(wire->segments[1].EndPoint(), {endpoint,0,0}) < 1e-8;
+    };
+    if (!Explain("延長した線と隣の区間を同じ識別子で保持し、相手の線を編集しない",
+            matches(11., false) && OthersIntact(before,w.Session().Scene(),target))) return false;
+    w.RunCommand("edit.undo");
+    if (!Explain("一度の取り消しで元の長さと参照へ戻る", matches(10., true))) return false;
+    w.RunCommand("edit.redo");
+    return matches(11., false) && w.SaveAndReopen("extension-in-place-result.kcd2")
+        && Explain("保存再読込で11 mmと両区間の識別子を維持", matches(11., false));
+}
+
+bool CaseSplitKeepsUneditedSegments(V2MainWindow& w, bool preselected)
+{
+    w.RunCommand("file.new");
+    const auto line = [](geometry::Vector3 a, geometry::Vector3 b) { return geometry::CurveSegment::MakeLine(a,b).Value(); };
+    const auto upstream = w.Session().AddWire({line({0,-5,0},{10,-5,0})}, false, "元線");
+    const auto boundary = w.Session().AddWire({line({5,-2,0},{5,2,0})}, false, "分割の境界");
+    if (!upstream.committed || !boundary.committed) return false;
+    base::DeterministicIdGenerator ids(891200);
+    const auto elbow = line({10,0,0},{15,3,0});
+    const auto target = Baked(w, {line({0,0,0},{10,0,0}), elbow}, {upstream.createdEntityIds.front()}, "分割する折れ線", ids);
+    if (target.IsNil() || !w.SaveAndReopen("split-in-place-source.kcd2")) return false;
+    const auto& document = w.Session().GetDocument();
+    const auto before = w.Session().Scene();
+    const auto owner = document.FindEntity(target)->createdBy;
+    const auto& feature = *document.FindFeature(owner);
+    const auto oldSegments = std::get<domain::CreateWireDefinition>(feature.definition).segmentIds;
+    const auto oldInputs = feature.inputEntityIds;
+    const std::vector<base::EntityId> originalEntities{upstream.createdEntityIds.front(), boundary.createdEntityIds.front(), target};
+
+    if (preselected) {
+        app::SelectionSet selection;
+        selection.entityIds = {target, boundary.createdEntityIds.front()};
+        w.Viewport().SetSelection(selection);
+    }
+    w.RunCommand("wire.split");
+    if (!preselected) {
+        w.Viewport().SetViewDirection(ViewDirection::Top);
+        w.Viewport().SetViewCenter({7,0,0});
+        w.Viewport().SetVisibleWidthMm(25);
+        if (!PointAt(w, {4.,0,0}, target, true)) return false;
+    }
+
+    const auto matches = [&] {
+        const auto* entity = document.FindEntity(target);
+        const auto* edited = entity ? document.FindFeature(entity->createdBy) : nullptr;
+        if (!edited || edited->id != owner || !edited->inputEntityIds.empty()) return false;
+        std::vector<geometry::CurveSegment> pieces;
+        bool keepsElbow = false;
+        for (const auto& curve : w.Session().Scene().curves) {
+            if (curve.entityId != target && std::find(originalEntities.begin(), originalEntities.end(), curve.entityId) != originalEntities.end()) continue;
+            if (curve.segmentId == oldSegments[1]) keepsElbow = Same(curve.segment, elbow);
+            else pieces.push_back(curve.segment);
+        }
+        return keepsElbow && pieces.size() == 2
+            && std::all_of(pieces.begin(), pieces.end(), [](const auto& piece) {
+                const geometry::Vector3 crossing{5,0,0};
+                return (geometry::Distance(piece.StartPoint(), crossing) < 1e-8 || geometry::Distance(piece.EndPoint(), crossing) < 1e-8)
+                    && std::abs(piece.TotalLength(1e-8) - 5.) < 1e-8;
+            });
+    };
+    if (!Explain("分割位置と隣の区間を保持し、境界はそのまま", matches()
+            && document.FindEntity(boundary.createdEntityIds.front()))) return false;
+    w.RunCommand("edit.undo");
+    if (!Explain("一度の取り消しで折れ線と旧参照に戻る", document.FindFeature(owner)->inputEntityIds == oldInputs
+            && OthersIntact(before, w.Session().Scene(), {}))) return false;
+    w.RunCommand("edit.redo");
+    return matches() && w.SaveAndReopen("split-in-place-result.kcd2")
+        && Explain("再読込しても分割位置と隣の区間の識別子を維持", matches());
+}
+
 bool CaseSplitDimension(V2MainWindow& w) {
     w.RunCommand("file.new");base::DeterministicIdGenerator ids(890000);
     const auto a=w.Session().AddWire({geometry::CurveSegment::MakeLine({0,0,0},{10,0,0}).Value(),
@@ -260,7 +366,11 @@ std::vector<SelfTestCase> TrimPreservationCases() {
         {"HP-TR-09 untouched curve geometry and segment identities survive partial trim",CaseUntouchedSegments},
         {"HP-TR-10 split preserves unedited dimension references",CaseSplitDimension},
         {"HP-TR-11 native consumer failure rolls back geometry and history",CaseNativeRollback},
-        {"HP-TR-12 derived trim remains after deleting the old source",CaseTrimDerivedWireSurvivesSourceDeletion}};
+        {"HP-TR-12 derived trim remains after deleting the old source",CaseTrimDerivedWireSurvivesSourceDeletion},
+        {"HP-EXT-WIRE-01 hover extension preserves the edited and adjacent segment IDs",[](auto& w) { return CaseExtendKeepsWireAndSegments(w,false); }},
+        {"HP-EXT-WIRE-02 preselected wire and boundary extend the clicked segment",[](auto& w) { return CaseExtendKeepsWireAndSegments(w,true); }},
+        {"HP-SPLIT-WIRE-01 hover split preserves the adjacent segment ID",[](auto& w) { return CaseSplitKeepsUneditedSegments(w,false); }},
+        {"HP-SPLIT-WIRE-02 preselected split preserves the adjacent segment ID",[](auto& w) { return CaseSplitKeepsUneditedSegments(w,true); }}};
     if(qEnvironmentVariableIsSet("KACHACAD_TRIM_OWNER_FILE"))cases.push_back({"HP-TR-OWNER actual 115 one millimeter trim preserves all rounded geometry",CaseOwner});
     return cases;
 }

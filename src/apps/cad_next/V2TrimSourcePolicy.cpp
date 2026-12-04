@@ -13,8 +13,9 @@ namespace {
 using namespace kachakacha::v2;
 class TrimRemoval final : public document::DocumentCommand {
 public:
-    explicit TrimRemoval(document::DocumentSnapshot after) : after_(std::move(after)) {}
-    std::string Label() const override { return "トリム前の線を削除"; }
+    explicit TrimRemoval(document::DocumentSnapshot after, std::string label = "トリム前の線を削除")
+        : after_(std::move(after)), label_(std::move(label)) {}
+    std::string Label() const override { return label_; }
     std::vector<base::Diagnostic> Apply(document::DocumentSnapshot& current) const override {
         if (current.id != after_.id || current.revision != after_.revision)
             return {base::MakeError("DOC-C001", "削除の確認中に文書が変わりました。やり直してください。")};
@@ -23,6 +24,7 @@ public:
     }
 private:
     document::DocumentSnapshot after_;
+    std::string label_;
 };
 }
 
@@ -178,7 +180,7 @@ void RemapDimensions(document::DocumentSnapshot& after, base::EntityId source,
 }
 v2ui::TrimSourceRemoval v2ui::PrepareTrimSourceReplacement(V2MainWindow& window,
     base::EntityId source, const std::vector<std::vector<geometry::CurveSegment>>& chains,
-    bool keep, base::IdGenerator& ids, const std::function<void()>& refreshShapes)
+    bool keep, base::IdGenerator& ids, const std::function<void()>& refreshShapes, std::string_view operation)
 {
     if (keep || chains.empty()) return PrepareTrimSourceRemoval(window, {source}, keep, refreshShapes);
     TrimSourceRemoval result;
@@ -187,7 +189,10 @@ v2ui::TrimSourceRemoval v2ui::PrepareTrimSourceReplacement(V2MainWindow& window,
     auto feature = entity == after.entities.end() ? after.features.end()
         : std::find_if(after.features.begin(), after.features.end(), [&](const auto& f) { return f.id == entity->createdBy; });
     if (feature == after.features.end() || feature->outputs.size() != 1) {
-        result.accepted = false; result.message = QStringLiteral("この共有出力は他の線を変えずにトリムできません。何も変更していません。"); return result;
+        result.accepted = false;
+        result.message = QStringLiteral("この共有出力は他の線を変えずに%1できません。何も変更していません。")
+            .arg(QString::fromUtf8(operation.data(), static_cast<qsizetype>(operation.size())));
+        return result;
     }
     domain::CreateWireDefinition original;
     if (const auto* baked = std::get_if<domain::CreateWireDefinition>(&feature->definition)) original = *baked;
@@ -215,7 +220,7 @@ v2ui::TrimSourceRemoval v2ui::PrepareTrimSourceReplacement(V2MainWindow& window,
         if (i == 0) { feature->definition = wire; ++feature->revision; ++entity->revision; }
         else {
             domain::Feature added; added.id = ids.NextTyped<base::IdKind::Feature>(); added.type = domain::FeatureType::TransformWire;
-            added.displayName = "トリム"; added.definition = wire;
+            added.displayName = operation; added.definition = wire;
             output.id = ids.NextTyped<base::IdKind::Entity>(); output.createdBy = added.id;
             output.displayName += " " + std::to_string(i + 1); added.outputs = {{"wire", output.id, output.kind}};
             after.features.push_back(std::move(added)); after.entities.push_back(output);
@@ -230,5 +235,5 @@ v2ui::TrimSourceRemoval v2ui::PrepareTrimSourceReplacement(V2MainWindow& window,
         result.accepted = false; result.message = QStringLiteral("寸法の削除を取り消しました。線は変更していません。"); return result;
     }
     result.reusesSource = true; result.rebuildShapes = NativeConsumer(before, source);
-    result.command = std::make_unique<TrimRemoval>(std::move(after)); return result;
+    result.command = std::make_unique<TrimRemoval>(std::move(after), std::string(operation)); return result;
 }

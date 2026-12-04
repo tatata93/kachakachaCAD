@@ -524,7 +524,6 @@ public:
     //! 一覧の行が、どのものを指しているか。指していなければ nullptr。
     [[nodiscard]] const kachakacha::v2::base::EntityId* EntityForItem(
         const QTreeWidgetItem* item) const;
-    //! 線の編集を1つ実行して Feature を足す。判断は core にある。
     void RunWireTransform(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         const QString& labelJa, bool consumesFirstOnly, bool consumesInputs = true, bool perWire = false);
@@ -532,7 +531,8 @@ public:
         const QString& labelJa, bool consumesInputs);
     [[nodiscard]] bool TransformOneWire(const kachakacha::v2::domain::TransformWireDefinition& definition,
         kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource,
-        const kachakacha::v2::app::SelectionSet& selection);
+        const kachakacha::v2::app::SelectionSet& selection,
+        std::vector<std::unique_ptr<kachakacha::v2::document::DocumentCommand>>* pending = nullptr);
     [[nodiscard]] bool TransformOnePart(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         const kachakacha::v2::base::EntityId& partId, const QString& labelJa, bool replacesSource);
@@ -542,15 +542,15 @@ public:
     [[nodiscard]] bool TransformOneEntity(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         kachakacha::v2::base::EntityId entityId, const QString& labelJa);
-    //! 制御点を1つ動かした結果を文書へ入れる。元のワイヤーは置き換える。
+    //! 識別子を保ち、ワイヤーの区間を一つ更新する。
     void ReplaceWireSegment(kachakacha::v2::base::EntityId entityId,
         kachakacha::v2::base::SegmentId segmentId,
-        const kachakacha::v2::geometry::CurveSegment& replacement);
+        const kachakacha::v2::geometry::CurveSegment& replacement, QString label = QStringLiteral("制御点を動かす"), QString success = QStringLiteral("制御点を動かしました。"));
     //! 移動・複製・鏡映・回転を、いま選んでいる線へ当てる。
     //! 何をするかは core の PlanTransform が決めたものをそのまま使う。
     void ApplyTransformPlan(const kachakacha::v2::modeling::TransformPlan& plan);
-    //! トリム・延長は押した場所で意味が決まる。1回だけ押す場所を聞く。
-    void BeginTrimOrExtend(bool trim);
+    [[nodiscard]] bool BeginSelectedWireExtension();
+    [[nodiscard]] bool CommitWireSplit(kachakacha::v2::base::EntityId source, const std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>>& chains);
     //! 選んだ線を作業平面へ落とす。元の線は残す。
     void ProjectSelectedWires();
     //! 線を、作業平面の向きに沿って形状ガイドの曲面へ落とす(折れ線になる)。

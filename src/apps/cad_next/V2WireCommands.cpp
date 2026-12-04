@@ -5,6 +5,7 @@
 #include "V2WireSource.h"
 #include "V2GeneratedWirePicking.h"
 #include "V2PointTransform.h"
+#include "V2TrimSourcePolicy.h"
 #include "kachakacha/document/Dimension.h"
 //! 線の編集コマンド(V2MainWindow の一部)。
 //!
@@ -32,6 +33,7 @@
 #include "kachakacha/fabrication/WrapProjection.h"
 #include "kachakacha/document/FeatureReevaluation.h"
 #include "kachakacha/geometry/CurveProjection.h"
+#include "kachakacha/geometry/CurveTrim.h"
 #include "kachakacha/geometry/Measurement.h"
 
 #include <QString>
@@ -393,22 +395,18 @@ void V2MainWindow::RunWireEditCommand(std::string_view id)
     if (id == "wire.trim") {
         return;   // 道具だけ(EnterToolFor)。線の上に置いて押す(V2HoverEditTool)
     }
-    if (id == "wire.extend" || id == "wire.split") {
-        // 線を 2 本以上選んでから押した昔の道(相手を選ぶ)は残す。選んでいなければ、
-        // 道具を持って線の上に置いて押す(Inventor の手順)。
-        const auto inputs = kachakacha::v2::app::SelectedCurves(viewport_->Selection(), session_->Scene());
-        if (inputs.size() < 2) {
-            SelectTool(id == "wire.extend" ? kachakacha::v2::modeling::DrawingTool::Extend
-                                           : kachakacha::v2::modeling::DrawingTool::Split);
-            SetStatus(id == "wire.extend"
-                    ? QStringLiteral("延長: 伸ばしたい線の端の近くに置くと伸びる先が見えます。押すと伸びます。Esc でやめます。")
-                    : QStringLiteral("分割: 線の上に置くと分かれる点が見えます。押すとそこで 2 本になります。Esc でやめます。"));
-            return;
-        }
-        if (id == "wire.extend") {
-            BeginTrimOrExtend(false);
-            return;
-        }
+    if (id == "wire.extend") {
+        if (BeginSelectedWireExtension()) return;
+        SelectTool(kachakacha::v2::modeling::DrawingTool::Extend);
+        SetStatus(QStringLiteral("延長: 伸ばしたい線の端の近くに置くと伸びる先が見えます。押すと伸びます。Esc でやめます。"));
+        return;
+    }
+    const auto& selected = viewport_->Selection();
+    if (id == "wire.split" && (kachakacha::v2::app::SelectionItemCount(selected) < 2
+            || kachakacha::v2::app::SelectedCurves(selected, session_->Scene()).size() < 2)) {
+        SelectTool(kachakacha::v2::modeling::DrawingTool::Split);
+        SetStatus(QStringLiteral("分割: 線の上に置くと分かれる点が見えます。押すとそこで 2 本になります。Esc でやめます。"));
+        return;
     }
     if (id == "wire.intersection_points") {
         MakeIntersectionPoints();
@@ -652,11 +650,7 @@ void V2MainWindow::RunWireTransform(
     const QString& labelJa, bool consumesFirstOnly, bool consumesInputs, bool perWire)
 {
     using kachakacha::v2::document::AddFeatureCommand;
-    using kachakacha::v2::domain::Entity;
-    using kachakacha::v2::domain::EntityKind;
-    using kachakacha::v2::domain::Feature;
-    using kachakacha::v2::domain::FeatureOutput;
-    using kachakacha::v2::domain::FeatureType;
+    using namespace kachakacha::v2::domain;
 
     if (perWire && viewport_->Selection().entityIds.size() > 1) {
         RunWireTransformEach(definition, labelJa, consumesInputs);
@@ -682,6 +676,15 @@ void V2MainWindow::RunWireTransform(
         ReportDiagnostics(computed.Diagnostics());
         return;
     }
+    auto segments = computed.Value();
+    KeepUneditedSegments(segments, selection, session_->Scene(), consumed, consumesFirstOnly);
+    if (definition.method == WireTransformMethod::Split && !consumed.empty()) {
+        if (CommitWireSplit(consumed.front(), {std::move(segments)})) {
+            SetStatus(QStringLiteral("分割: 1本目を%1本にしました。相手の線はそのままです。")
+                .arg(static_cast<int>(computed.Value().size())));
+        }
+        return;
+    }
 
     Feature feature;
     feature.id = ids_->NextTyped<kachakacha::v2::base::IdKind::Feature>();
@@ -692,8 +695,7 @@ void V2MainWindow::RunWireTransform(
     for (const auto id : inputIds)
         if (std::find(consumed.begin(), consumed.end(), id) == consumed.end()) feature.inputEntityIds.push_back(id);
     kachakacha::v2::domain::CreateWireDefinition wire;
-    wire.segments = computed.Value();
-    KeepUneditedSegments(wire.segments, selection, session_->Scene(), consumed, consumesFirstOnly);
+    wire.segments = std::move(segments);
     for (std::size_t index = 0; index < wire.segments.size(); ++index) {
         wire.segmentIds.push_back(
             ids_->NextTyped<kachakacha::v2::base::IdKind::Segment>());
@@ -733,22 +735,14 @@ void V2MainWindow::RunWireTransform(
     if (!consumesInputs && definition.method == WireTransformMethod::Offset) {
         V2OffsetTool::AdoptAddedWires(*this, std::span{&entity.id, 1}, [this]{AdoptCurrentDocument();});
     } else AdoptCurrentDocument();
+    const int outputCount = static_cast<int>(computed.Value().size());
     if (!consumesInputs) {
-        SetStatus(QStringLiteral("%1: %2本の線を写しました。元の線は残っています。")
-                .arg(labelJa)
-                .arg(static_cast<int>(computed.Value().size())));
-        return;
+        SetStatus(QStringLiteral("%1: %2本の線を写しました。元の線は残っています。").arg(labelJa).arg(outputCount));
+    } else if (consumesFirstOnly) {
+        SetStatus(QStringLiteral("%1: 1本目を%2本にしました。相手の線は残っています。").arg(labelJa).arg(outputCount));
+    } else {
+        SetStatus(QStringLiteral("%1: %2本の線から%3本にしました。").arg(labelJa).arg(static_cast<int>(inputs.size())).arg(outputCount));
     }
-    if (consumesFirstOnly) {
-        SetStatus(QStringLiteral("%1: 1本目を%2本にしました。相手の線は残っています。")
-                .arg(labelJa)
-                .arg(static_cast<int>(computed.Value().size())));
-        return;
-    }
-    SetStatus(QStringLiteral("%1: %2本の線から%3本にしました。")
-            .arg(labelJa)
-            .arg(static_cast<int>(inputs.size()))
-            .arg(static_cast<int>(computed.Value().size())));
 }
 
 //! 線ごとに別々に直す(オフセット・角の加工)。何本選んでも 1 本ずつ直し、1 回の取り消しで戻る。
@@ -912,41 +906,90 @@ void V2MainWindow::AdoptCurrentDocument(bool refreshEdges)
     viewport_->update();
 }
 
-void V2MainWindow::BeginTrimOrExtend(bool trim)
+bool V2MainWindow::CommitWireSplit(kachakacha::v2::base::EntityId source,
+    const std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>>& chains)
 {
-    using kachakacha::v2::domain::WireTransformMethod;
-
-    // どこを切るか、どちら側へ延ばすかは「押した場所」で決まる。
-    // 選択だけでは決まらないので、1回だけ押す場所を聞く。
-    const auto& selection = viewport_->Selection();
-    const auto inputs = kachakacha::v2::app::SelectedCurves(selection, session_->Scene());
-    const QString label = trim ? QStringLiteral("トリム") : QStringLiteral("延長");
-    if (inputs.size() < 2) {
-        SetStatus(QStringLiteral("%1: 線を2本選んでください"
-                                 "(1本目が直す線、2本目が境界です)。")
-                .arg(label));
-        return;
+    constexpr auto label = "分割";
+    auto replacement = v2ui::PrepareTrimSourceReplacement(*this, source, chains, false,
+        *ids_, [this] { RefreshShapeViews(); }, label);
+    if (!replacement.accepted || !replacement.command) {
+        SetStatus(replacement.message);
+        return false;
     }
-    const kachakacha::v2::geometry::CurveSegment target = inputs.front();
-    viewport_->BeginPointPick(
-        [this, trim, target, label](const V2Viewport::PickedPoint& picked) {
-            // 押した場所を、直す線の上の位置(0..1)へ直す。
-            const auto closest = kachakacha::v2::geometry::MeasurePointToCurve(
-                picked.point, target);
-            kachakacha::v2::domain::TransformWireDefinition definition;
-            definition.method = trim ? WireTransformMethod::Trim
-                                     : WireTransformMethod::Extend;
-            // トリムは「捨てる側」を、延長は「延ばす端」を、この数で伝える。
-            definition.scalarArgument.value = trim
-                ? closest.secondParameter
-                : (closest.secondParameter >= 0.5 ? 1.0 : 0.0);
-            definition.scalarArgument.kind =
-                kachakacha::v2::geometry::QuantityKind::Scalar;
-            RunWireTransform(definition, label, true);
-        },
-        trim ? "トリム: 捨てる側を1回押してください(Esc でやめます)。"
-             : "延長: 延ばしたい端の近くを1回押してください(Esc でやめます)。");
+    const auto previousProblems = rebuildProblems_;
+    v2ui::TrimGenerationTransaction transaction(*session_, label);
+    const auto changed = session_->GetDocument().Run(*replacement.command);
+    if (!changed.committed) {
+        ReportDiagnostics(changed.diagnostics);
+        return false;
+    }
+    if (replacement.rebuildShapes) {
+        RefreshPartEdges();
+        RebuildKernelShapes();
+    }
+    if (rebuildProblems_ != previousProblems || !transaction.Commit()) {
+        const auto error = rebuildProblems_;
+        transaction.Rollback();
+        if (replacement.rebuildShapes) RebuildKernelShapes();
+        AdoptCurrentDocument(false);
+        SetStatus(QStringLiteral("分割を取り消しました。 %1").arg(error));
+        return false;
+    }
+    AdoptCurrentDocument(!replacement.rebuildShapes);
+    return true;
 }
+
+bool V2MainWindow::BeginSelectedWireExtension()
+{
+    using namespace kachakacha::v2;
+    const auto& document = session_->GetDocument();
+    const auto& scene = session_->Scene();
+    const auto selection = app::PruneSelection(viewport_->Selection(), document.Snapshot());
+    std::vector<modeling::SnapCurve> targets;
+    std::vector<geometry::CurveSegment> boundaries;
+    for (const auto& ref : selection.ordered) {
+        const app::SelectionSet selected{{ref.entityId}, {ref}};
+        auto curves = v2ui::SourceWireCurves(document, scene, ref.entityId);
+        std::erase_if(curves, [&](const auto& curve) {
+            return !app::IsCurveSelected(selected, curve.entityId, curve.segmentId);
+        });
+        if (curves.empty()) continue;
+        if (targets.empty()) {
+            const auto* source = document.FindEntity(ref.entityId);
+            if (!source || source->kind != domain::EntityKind::Wire) continue;
+            targets = std::move(curves);
+            continue;
+        }
+        for (const auto& curve : curves) {
+            if (std::none_of(targets.begin(), targets.end(), [&](const auto& target) {
+                    return curve.entityId == target.entityId && curve.segmentId == target.segmentId;
+                })) boundaries.push_back(curve.segment);
+        }
+    }
+    if (targets.empty() || boundaries.empty()) return false;
+    viewport_->BeginPointPick(
+        [this, revision = document.Revision(), targets = std::move(targets), boundaries = std::move(boundaries)]
+        (const V2Viewport::PickedPoint& picked) {
+            if (revision != session_->GetDocument().Revision()) {
+                SetStatus(QStringLiteral("文書が変わりました。延長する線を選び直してください。"));
+                return;
+            }
+            const auto distance = [&](const auto& curve) {
+                return geometry::MeasurePointToCurve(picked.point, curve.segment).distanceMm;
+            };
+            const auto candidate = std::min_element(targets.begin(), targets.end(), [&](const auto& a, const auto& b) {
+                return distance(a) < distance(b);
+            });
+            const auto closest = geometry::MeasurePointToCurve(picked.point, candidate->segment);
+            const auto result = geometry::ExtendToNearestBoundary(candidate->segment, closest.secondParameter >= .5 ? 1 : 0,
+                boundaries, session_->GetDocument().Snapshot().settings.tolerance);
+            if (!result.HasValue()) { ReportDiagnostics(result.Diagnostics()); return; }
+            ReplaceWireSegment(candidate->entityId, candidate->segmentId, result.Value().extended,
+                QStringLiteral("延長"), QStringLiteral("延長: %1 mm 伸びて境界に届きました。").arg(result.Value().addedMm, 0, 'g', 8));
+        }, "延長: 延ばしたい端の近くを1回押してください(Esc でやめます)。");
+    return true;
+}
+
 
 namespace {
 
@@ -1026,6 +1069,29 @@ private:
     std::string label_;
 };
 
+class ReplaceSelectedWires final : public kachakacha::v2::document::DocumentCommand {
+public:
+    using Commands = std::vector<std::unique_ptr<kachakacha::v2::document::DocumentCommand>>;
+    ReplaceSelectedWires(Commands commands, std::string label)
+        : commands_(std::move(commands)), label_(std::move(label)) {}
+
+    std::string Label() const override { return label_; }
+    std::vector<kachakacha::v2::base::Diagnostic> Apply(kachakacha::v2::document::DocumentSnapshot& snapshot) const override
+    {
+        std::vector<kachakacha::v2::base::Diagnostic> diagnostics;
+        for (const auto& command : commands_) {
+            const auto changed = command->Apply(snapshot);
+            diagnostics.insert(diagnostics.end(), changed.begin(), changed.end());
+            if (std::any_of(changed.begin(), changed.end(), [](const auto& result) { return result.IsError(); })) break;
+        }
+        return diagnostics;
+    }
+
+private:
+    Commands commands_;
+    std::string label_;
+};
+
 std::vector<kachakacha::v2::app::ShapeRebuildStep> ShapesFollowingWireEdit(
     const kachakacha::v2::document::Document& document,
     const std::vector<kachakacha::v2::base::EntityId>& selected)
@@ -1046,12 +1112,20 @@ std::vector<kachakacha::v2::app::ShapeRebuildStep> ShapesFollowingWireEdit(
     return steps;
 }
 
-bool SelectionIncludesRebuiltShape(const std::vector<kachakacha::v2::app::ShapeRebuildStep>& steps,
-    const std::vector<kachakacha::v2::base::EntityId>& selected)
+QString TransformSelectionError(const kachakacha::v2::document::Document& document,
+    const kachakacha::v2::app::SelectionSet& selection, kachakacha::v2::modeling::TransformKind kind,
+    const std::vector<kachakacha::v2::app::ShapeRebuildStep>& steps)
 {
-    return std::any_of(steps.begin(), steps.end(), [&](const auto& step) {
+    using namespace kachakacha::v2;
+    const auto& selected = selection.entityIds;
+    if (selected.empty()) return QStringLiteral("先に作図点・線・部品を選んでください。");
+    if (kind == modeling::TransformKind::Scale
+        && app::SelectedCountOfKind(selection, document.Snapshot(), domain::EntityKind::Part) > 0)
+        return QStringLiteral("作図点か線を選んでください。部品はスケールできません。");
+    if (std::any_of(steps.begin(), steps.end(), [&](const auto& step) {
         return std::find(selected.begin(), selected.end(), step.outputEntityId) != selected.end();
-    });
+    })) return QStringLiteral("輪郭とそれを使う部品が選ばれています。輪郭だけを選ぶと部品も追従します。");
+    return {};
 }
 
 QString TransformResult(const kachakacha::v2::modeling::TransformPlan& plan, const QString& label,
@@ -1074,7 +1148,7 @@ QString TransformResult(const kachakacha::v2::modeling::TransformPlan& plan, con
 bool V2MainWindow::TransformOneWire(
     const kachakacha::v2::domain::TransformWireDefinition& definition,
     kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource,
-    const kachakacha::v2::app::SelectionSet& selection)
+    const kachakacha::v2::app::SelectionSet& selection, ReplaceSelectedWires::Commands* pending)
 {
     using kachakacha::v2::document::AddFeatureCommand;
     using kachakacha::v2::domain::Entity;
@@ -1092,10 +1166,15 @@ bool V2MainWindow::TransformOneWire(
         return false;
     }
     const auto curves = v2ui::SourceWireCurves(document, session_->Scene(), entityId);
+    app::SelectionSet wireSelection;
+    for (const auto& ref : selection.ordered) if (ref.entityId == entityId) wireSelection.ordered.push_back(ref);
+    if (!wireSelection.ordered.empty() || (selection.ordered.empty()
+        && std::find(selection.entityIds.begin(), selection.entityIds.end(), entityId) != selection.entityIds.end()))
+        wireSelection.entityIds.push_back(entityId);
     std::vector<std::size_t> indices;
     std::vector<geometry::CurveSegment> inputs;
     for (std::size_t index = 0; index < curves.size(); ++index) {
-        if (!app::IsCurveSelected(selection, entityId, curves[index].segmentId)) continue;
+        if (!app::IsCurveSelected(wireSelection, entityId, curves[index].segmentId)) continue;
         indices.push_back(index);
         inputs.push_back(curves[index].segment);
     }
@@ -1126,7 +1205,12 @@ bool V2MainWindow::TransformOneWire(
         }
         for (std::size_t index = 0; index < indices.size(); ++index)
             wire.segments[indices[index]] = computed.Value()[index];
-        const auto changed = document.Run(ReplaceTransformedWire(entityId,std::move(wire),labelJa.toStdString()));
+        auto command = std::make_unique<ReplaceTransformedWire>(entityId, std::move(wire), labelJa.toStdString());
+        if (pending) {
+            pending->push_back(std::move(command));
+            return true;
+        }
+        const auto changed = document.Run(*command);
         if (!changed.committed) ReportDiagnostics(changed.diagnostics);
         return changed.committed;
     }
@@ -1168,29 +1252,16 @@ void V2MainWindow::ApplyTransformPlan(
     const auto& selected = selection.entityIds;
     auto& document = session_->GetDocument();
     const QString label = QString::fromStdString(plan.summaryJa);
-    if (selected.empty()) {
-        SetStatus(QStringLiteral("%1: 先に作図点・線・部品を選んでください。").arg(label));
-        return;
-    }
-    const auto partSelected = [&document](base::EntityId id) {
-        const auto* entity = document.FindEntity(id);
-        return entity && entity->kind == domain::EntityKind::Part;
-    };
-    if (plan.kind == modeling::TransformKind::Scale && std::any_of(selected.begin(), selected.end(), partSelected)) {
-        SetStatus(QStringLiteral("%1: 作図点か線を選んでください。部品はスケールできません。").arg(label));
-        return;
-    }
+    const auto affectedShapes = plan.keepsSource ? std::vector<app::ShapeRebuildStep>{}
+        : ShapesFollowingWireEdit(document, selected);
+    const auto selectionError = TransformSelectionError(document, selection, plan.kind, affectedShapes);
+    if (!selectionError.isEmpty()) { SetStatus(label + QStringLiteral(": ") + selectionError); return; }
     const auto definition = DefinitionFor(plan);
     int wires = 0;
     int parts = 0;
     int points = 0;
     std::vector<base::EntityId> consumedParts;
-    const auto affectedShapes = plan.keepsSource ? std::vector<app::ShapeRebuildStep>{}
-        : ShapesFollowingWireEdit(document, selected);
-    if (SelectionIncludesRebuiltShape(affectedShapes, selected)) {
-        SetStatus(QStringLiteral("%1: 輪郭とそれを使う部品が選ばれています。輪郭だけを選ぶと部品も追従します。").arg(label));
-        return;
-    }
+    ReplaceSelectedWires::Commands pending;
     const auto previousProblems = rebuildProblems_;
     // 複数対象とその参照先を一度に確認し、どれかが失敗すれば文書を戻す。
     auto transaction = std::make_unique<document::Document::Transaction>(document,plan.summaryJa);
@@ -1225,7 +1296,7 @@ void V2MainWindow::ApplyTransformPlan(
             }
             ++parts;
             if (!plan.keepsSource) consumedParts.push_back(entityId);
-        } else if (TransformOneWire(definition, entityId, label, !plan.keepsSource, selection)) {
+        } else if (TransformOneWire(definition, entityId, label, !plan.keepsSource, selection, &pending)) {
             ++wires;
         } else {
             const auto problem = StatusText();
@@ -1237,6 +1308,14 @@ void V2MainWindow::ApplyTransformPlan(
     if (points + wires + parts == 0) {
         SetStatus(QStringLiteral("%1: 動かせる作図点・線・部品がありませんでした。").arg(label));
         return;
+    }
+    if (!pending.empty()) {
+        const auto applied = document.Run(ReplaceSelectedWires(std::move(pending), plan.summaryJa));
+        if (!applied.committed) {
+            rollback();
+            ReportDiagnostics(applied.diagnostics);
+            return;
+        }
     }
     if (!HideConsumedParts(consumedParts)) {
         rollback();
@@ -1265,29 +1344,36 @@ void V2MainWindow::ApplyTransformPlan(
 
 void V2MainWindow::ReplaceWireSegment(kachakacha::v2::base::EntityId entityId,
     kachakacha::v2::base::SegmentId segmentId,
-    const kachakacha::v2::geometry::CurveSegment& replacement)
+    const kachakacha::v2::geometry::CurveSegment& replacement, QString label, QString success)
 {
     using namespace kachakacha::v2;
     auto& document = session_->GetDocument();
     const auto* source = document.FindEntity(entityId);
     const auto* owner = source ? document.FindFeature(source->createdBy) : nullptr;
     const auto* original = owner ? std::get_if<domain::CreateWireDefinition>(&owner->definition) : nullptr;
-    if (!original) {
-        SetStatus(QStringLiteral("動かした線が見つかりませんでした。"));
+    if (!source || source->kind != domain::EntityKind::Wire || !owner || !owner->enabled) {
+        SetStatus(QStringLiteral("%1: 編集する線が見つかりませんでした。").arg(label));
         return;
     }
-    const auto segment = std::find(original->segmentIds.begin(), original->segmentIds.end(), segmentId);
-    if (segment == original->segmentIds.end()) {
-        SetStatus(QStringLiteral("動かした区間が見つかりませんでした。"));
+    domain::CreateWireDefinition wire;
+    if (original) wire = *original;
+    else {
+        wire.construction = source->construction;
+        for (const auto& curve : v2ui::SourceWireCurves(document, session_->Scene(), entityId)) {
+            wire.segments.push_back(curve.segment);
+            wire.segmentIds.push_back(curve.segmentId);
+        }
+    }
+    const auto segment = std::find(wire.segmentIds.begin(), wire.segmentIds.end(), segmentId);
+    if (segment == wire.segmentIds.end()) {
+        SetStatus(QStringLiteral("%1: 編集する区間が見つかりませんでした。").arg(label));
         return;
     }
-    auto wire = *original;
-    wire.segments[static_cast<std::size_t>(segment - original->segmentIds.begin())] = replacement;
-    constexpr auto label = "制御点を動かす";
+    wire.segments[static_cast<std::size_t>(segment - wire.segmentIds.begin())] = replacement;
     const bool rebuild = !ShapesFollowingWireEdit(document, {entityId}).empty();
     const auto previousProblems = rebuildProblems_;
-    auto transaction = std::make_unique<document::Document::Transaction>(document, label);
-    const auto changed = document.Run(ReplaceTransformedWire(entityId, std::move(wire), label));
+    auto transaction = std::make_unique<document::Document::Transaction>(document, label.toStdString());
+    const auto changed = document.Run(ReplaceTransformedWire(entityId, std::move(wire), label.toStdString()));
     if (!changed.committed) {
         ReportDiagnostics(changed.diagnostics);
         return;
@@ -1301,11 +1387,11 @@ void V2MainWindow::ReplaceWireSegment(kachakacha::v2::base::EntityId entityId,
         transaction.reset();
         RebuildKernelShapes();
         AdoptCurrentDocument(false);
-        SetStatus(QStringLiteral("参照先を作り直せないため、制御点の変更を取り消しました。%1").arg(problem));
+        SetStatus(QStringLiteral("%1: 参照先を作り直せないため、変更を取り消しました。%2").arg(label, problem));
         return;
     }
     AdoptCurrentDocument(!rebuild);
-    SetStatus(QStringLiteral("制御点を動かしました。"));
+    SetStatus(success);
 }
 
 void V2MainWindow::ApplyToolSettings(const kachakacha::v2::modeling::ToolSettings& settings)

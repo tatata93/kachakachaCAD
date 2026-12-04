@@ -686,16 +686,30 @@ bool CaseMoveWireWithDependentPart(V2MainWindow& w)
     const auto bothRevision = w.Session().GetDocument().Revision();
     if (!move() || !Explain("輪郭と参照先の立体を同時に変換する場合は二重適用を防ぐ",
             w.Session().GetDocument().Revision() == bothRevision && std::abs(leftExtent() - before) < 1.e-8)) return false;
+    const auto line = geometry::CurveSegment::MakeLine({-20,30,0},{-16,30,0}).Value();
+    const auto added = w.Session().AddWire({line}, false, "同時に選ぶ独立した線");
+    if (!added.committed) return false;
+    const auto otherWire = added.createdEntityIds.front();
     w.RunCommand("selection.activate");
     const auto pick = viewport.Mapping().Project(original.front().segment.Evaluate(.5));
     if (!pick) return false;
     viewport.SelectAt({pick->x, pick->y}, Qt::NoModifier);
     if (!Explain("押し出しの元輪郭を1区間だけ選ぶ", viewport.Selection().ordered.size() == 1
             && viewport.Selection().ordered.front().segmentId == original.front().segmentId)) return false;
+    auto batch = viewport.Selection();
+    app::SelectionRef neighbor;
+    neighbor.entityId = otherWire;
+    batch.entityIds.insert(batch.entityIds.begin(), otherWire);
+    batch.ordered.insert(batch.ordered.begin(), neighbor);
+    viewport.SetSelection(batch);
     const auto revision = w.Session().GetDocument().Revision();
-    return move() && Explain("閉じた輪郭を壊す移動は中止し、ワイヤーと立体を保つ",
+    if (!move()) return false;
+    const auto& curves = w.Session().Scene().curves;
+    const auto other = std::find_if(curves.begin(),curves.end(),[&](const auto& curve) { return curve.entityId == otherWire; });
+    return Explain("閉じた輪郭を壊す移動では一緒に選んだ線・輪郭・立体のすべてを元に戻す",
         w.Session().GetDocument().Revision() == revision && std::abs(leftExtent() - before) < 1.e-8
-            && w.Session().Scene().curves.front().segment.StartPoint() == original.front().segment.StartPoint());
+            && curves.front().segment.StartPoint() == original.front().segment.StartPoint()
+            && other != curves.end() && other->segment.StartPoint() == line.StartPoint());
 }
 
 bool CaseOwnerSectionDisplay(V2MainWindow& w) {

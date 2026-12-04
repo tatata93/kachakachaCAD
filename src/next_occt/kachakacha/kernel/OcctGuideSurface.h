@@ -51,6 +51,10 @@ inline constexpr const char* kSurfaceUnsupportedMethod = "KER-S005";
 //! 知らない handle を渡しても落ちない(false を返す)。
 bool ReleaseShape(modeling::KernelShapeHandle handle);
 
+//! 同じ形を読むための別の所有番号。片方の番号を解放しても、もう片方は使える。
+//! 形状自体を変更する操作に渡す場合は、呼出し側で独立した形状を作る。
+[[nodiscard]] modeling::KernelShapeHandle RetainShape(modeling::KernelShapeHandle handle);
+
 //! その handle が表にいるか。
 [[nodiscard]] bool HasShape(modeling::KernelShapeHandle handle);
 

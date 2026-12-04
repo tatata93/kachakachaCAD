@@ -1144,6 +1144,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2SelfTestReporting.cpp
         src/apps/cad_next/V2SelfTestReporting.h
         src/apps/cad_next/V2ThickenPreviewState.h
+        src/apps/cad_next/V2ContactThicknessCache.h
         src/apps/cad_next/V2SelfTestBasics.cpp
         src/apps/cad_next/V2SelfTestMenu.cpp
         src/apps/cad_next/V2SelfTestInput.cpp
@@ -1297,6 +1298,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2OutputPreview.cpp
         src/apps/cad_next/V2OverlapBrowser.cpp
         src/apps/cad_next/V2ThickenCommands.cpp
+        src/apps/cad_next/V2ContactThicknessCache.cpp
         src/apps/cad_next/V2ThickenReferences.cpp
         src/apps/cad_next/V2SolidOutputPreview.cpp
         src/apps/cad_next/V2GeometryJob.cpp

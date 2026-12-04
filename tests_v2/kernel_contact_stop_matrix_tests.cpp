@@ -674,6 +674,31 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, RefusedContactsIdentifyTheRelevantTarg
     Require(extrusion.FirstDiagnostic().entityIds == std::vector{owner}, "only the part occupying the start is named");
     kernel::ClearShapeCache();
 }
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, RetainedContactPreviewPreservesNativeGeometryDuringHandleRelease)
+{
+    const auto initialHandles = kernel::CachedShapeCount();
+    const auto source = kernel::StoreShape(TestFace(ShapeKind::Plane, 0, 10, 0));
+    const auto curved = kernel::StoreShape(TestFace(ShapeKind::Curved, -1, 11, .16));
+    const auto preview = Run(Operation::Thickness, source, {{curved, {}}});
+    Require(preview.HasValue(), FailureOf(preview));
+    const auto before = kernel::CaptureOutputShape(preview.Value());
+    Require(before.HasValue(), FailureOf(before));
+
+    const auto retained = kernel::RetainShape(preview.Value());
+    Require(retained.Valid() && retained.value != preview.Value().value, "independent retained handle");
+    Require(kernel::ReleaseShape(preview.Value()), "discard first displayed preview");
+    Require(!kernel::RetainShape(preview.Value()).Valid(), "released handles cannot be retained again");
+    const auto restored = kernel::RetainShape(retained);
+    Require(restored.Valid() && restored.value != retained.value, "independent replacement preview handle");
+    Require(kernel::ReleaseShape(retained), "discard cached reference");
+
+    const auto after = kernel::CaptureOutputShape(restored);
+    Require(after.HasValue() && after.Value() == before.Value(), "the same native geometry survived both releases");
+    Require(kernel::ReleaseShape(restored), "discard replacement preview");
+    Require(kernel::ReleaseShape(curved) && kernel::ReleaseShape(source), "discard source and contact guides");
+    Require(kernel::CachedShapeCount() == initialHandles, "preview references do not leak");
+}
 #endif
 
 KACHA_V2_TEST_MAIN("kernel_contact_stop_matrix_tests")

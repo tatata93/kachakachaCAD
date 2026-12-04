@@ -111,15 +111,23 @@ void AddThickenMeasurements(kachakacha::v2::app::ThickenPreviewOutcome& outcome,
 
 auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
     const kachakacha::v2::app::ThickenInputState& input, KernelShapeHandle source,
-    ThicknessPlacement placement, const kachakacha::v2::geometry::GeometryTolerance& tolerance)
+    ThicknessPlacement placement, const kachakacha::v2::geometry::GeometryTolerance& tolerance,
+    V2ContactThicknessCache& cache, std::uint64_t revision, const std::string* pickedFace)
 {
     using namespace kachakacha::v2;
     const auto targets = contact.Resolve(input.surfaces);
     if (!targets.HasValue()) return base::Result<kernel::ThickenedSolid>::Failure(targets.Diagnostics());
     contact.RememberPreviewTargets(targets.Value());
+    V2ContactThicknessCache::Request request{revision, pickedFace ? 0 : source.value,
+        pickedFace ? *pickedFace : std::string{}, targets.Value(), input.thicknessMm,
+        placement, input.correctOpposite, tolerance};
+    if (auto cached = cache.Find(request)) return std::move(*cached);
     auto result = V2Calculation::Call(&window, "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
         source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
-    if (result.HasValue()) return result;
+    if (result.HasValue()) {
+        cache.Remember(std::move(request), result);
+        return result;
+    }
     auto diagnostics = result.Diagnostics();
     for (auto& diagnostic : diagnostics) diagnostic = contact.NameDiagnosticStops(std::move(diagnostic));
     return base::Result<kernel::ThickenedSolid>::Failure(std::move(diagnostics));
@@ -315,7 +323,8 @@ void V2MainWindow::RefreshThickenPreview()
         auto* contact = thickenDock_->ContactStop();
         const bool stopped = !input.toPlane && contact && contact->Active();
         const auto placement = EffectivePlacement(input.placement, reversed);
-        const auto built = stopped ? BuildStoppedThickness(*this, *contact, input, source.handle, placement, tolerance)
+        const auto built = stopped ? BuildStoppedThickness(*this, *contact, input, source.handle, placement, tolerance,
+            thicken_->contactThicknessCache, revision, face==thicken_->faces.end() ? nullptr : &face->second.brep)
             : input.toPlane ? V2Calculation::Call(this,"終端の面まで計算しています…",
             [](const auto&... args){return kachakacha::v2::kernel::ThickenSurfaceToFace(args...);},
             source.handle,stop.handle,frame,input.targetOffsetMm,tolerance)
@@ -511,6 +520,7 @@ void V2MainWindow::ApplyThickenThicknessMm(double value)
 void V2MainWindow::EndThicken(bool keepTool)
 {
     V2GeometryJob::CancelPreview(this);
+    thicken_->contactThicknessCache.Clear();
     thicken_->shelfShown = keepTool;
     viewport_->CancelReferencePick();
     if (!keepTool) {

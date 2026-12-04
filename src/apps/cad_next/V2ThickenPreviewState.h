@@ -1,5 +1,6 @@
 #pragma once
 
+#include "V2ContactThicknessCache.h"
 #include "kachakacha/app/ThickenInputState.h"
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/modeling/ShapeMesh.h"
@@ -46,6 +47,7 @@ struct V2ThickenPreviewState {
     bool mirroring = false;
     bool refreshing = false;
     bool refreshPending = false;
+    V2ContactThicknessCache contactThicknessCache;
     std::uint64_t previewRevision = 0;
 };
 

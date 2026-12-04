@@ -12,6 +12,7 @@ using kachakacha::v2::geometry::ConnectCurves;
 using kachakacha::v2::geometry::CurveKind;
 using kachakacha::v2::geometry::CurveSegment;
 using kachakacha::v2::geometry::JoinCurves;
+using kachakacha::v2::geometry::JoinCurvesWithSources;
 using kachakacha::v2::geometry::SplitCurveAtIntersections;
 using kachakacha::v2::geometry::Vector3;
 using kachakacha::v2::test::Require;
@@ -233,6 +234,9 @@ KACHA_V2_TEST(wire_connect, unordered_closed_edges_follow_the_analyzed_segment_i
     const auto joined=JoinCurves(input,kTolerance);
     Require(joined.HasValue(),"a shuffled and partly reversed rectangle joins");
     Require(joined.Value().size()==input.size(),"every original edge is retained once");
+    const auto mapped=JoinCurvesWithSources(input,kTolerance);
+    Require(mapped.HasValue()&&mapped.Value().size()==input.size(),"the new path also identifies each original edge");
+    std::vector<bool> visited(input.size(),false);
     for(std::size_t i=0;i<input.size();++i){
         const auto& current=joined.Value()[i];
         RequireNear(GapBetween(current.EndPoint(),joined.Value()[(i+1)%input.size()].StartPoint()),
@@ -241,6 +245,12 @@ KACHA_V2_TEST(wire_connect, unordered_closed_edges_follow_the_analyzed_segment_i
         for(const auto& source:input)original=original||
             GapBetween(current.Evaluate(.5),source.Evaluate(.5))<1e-9;
         Require(original,"ordering does not replace or deform an edge");
+        const auto& match=mapped.Value()[i];
+        Require(match.inputIndex<input.size()&&!visited[match.inputIndex],"each source index is used once");
+        visited[match.inputIndex]=true;
+        RequireNear(GapBetween(current.StartPoint(),match.segment.StartPoint()),0.,1e-9,"legacy traversal is preserved");
+        RequireNear(GapBetween(match.segment.Evaluate(.5),input[match.inputIndex].Evaluate(.5)),
+            0.,1e-9,"ID follows the original source even when its direction is reversed");
     }
 }
 

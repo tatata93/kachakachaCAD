@@ -18,6 +18,7 @@
 #include "kachakacha/base/Diagnostic.h"
 #include "kachakacha/geometry/CurveSegment.h"
 
+#include <cstddef>
 #include <vector>
 
 namespace kachakacha::v2::geometry {
@@ -58,6 +59,15 @@ struct ConnectResult {
 //! つながっている線を1本の並びにする。端点が離れていれば断る。
 //! 並べ替えと向きの反転はするが、形は変えない。
 [[nodiscard]] base::Result<std::vector<CurveSegment>> JoinCurves(
+    const std::vector<CurveSegment>& curves, double toleranceMm);
+
+struct JoinedCurve {
+    CurveSegment segment;
+    std::size_t inputIndex;
+};
+
+//! 結合後の各区間が、入力のどの区間から来たかも返す。
+[[nodiscard]] base::Result<std::vector<JoinedCurve>> JoinCurvesWithSources(
     const std::vector<CurveSegment>& curves, double toleranceMm);
 
 } // namespace kachakacha::v2::geometry

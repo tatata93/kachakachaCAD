@@ -220,10 +220,10 @@ Result<std::vector<CurveSegment>> SplitCurveAtIntersections(const CurveSegment& 
     return Out::Success(std::move(pieces));
 }
 
-Result<std::vector<CurveSegment>> JoinCurves(const std::vector<CurveSegment>& curves,
+Result<std::vector<JoinedCurve>> JoinCurvesWithSources(const std::vector<CurveSegment>& curves,
     double toleranceMm)
 {
-    using Out = Result<std::vector<CurveSegment>>;
+    using Out = Result<std::vector<JoinedCurve>>;
     if (curves.size() < 2) {
         return Out::Failure(MakeError("GEO-E016", "つなぐ線が足りません。",
             "結合するには2本以上選んでください。"));
@@ -250,23 +250,36 @@ Result<std::vector<CurveSegment>> JoinCurves(const std::vector<CurveSegment>& cu
         // つながっていない・枝分かれしている、をそのまま伝える。
         return Out::Failure(analysis.Diagnostics());
     }
-    std::vector<CurveSegment> ordered;
+    std::vector<JoinedCurve> ordered;
     ordered.reserve(curves.size());
     for (std::size_t index = 0; index < analysis.Value().order.segments.size(); ++index) {
         const auto& oriented = analysis.Value().order.segments[index];
         // The traversal reorders edges. Its position is not an input index.
-        const CurveSegment& segment = curves[sourceIndices.at(oriented.segmentId)];
+        const auto inputIndex = sourceIndices.at(oriented.segmentId);
+        const CurveSegment& segment = curves[inputIndex];
         if (!oriented.reversed) {
-            ordered.push_back(segment);
+            ordered.push_back({segment, inputIndex});
             continue;
         }
         const auto flipped = ReverseCurve(segment);
         if (!flipped.HasValue()) {
             return Out::Failure(flipped.Diagnostics());
         }
-        ordered.push_back(flipped.Value());
+        ordered.push_back({flipped.Value(), inputIndex});
     }
     return Out::Success(std::move(ordered));
+}
+
+Result<std::vector<CurveSegment>> JoinCurves(const std::vector<CurveSegment>& curves,
+    double toleranceMm)
+{
+    using Out = Result<std::vector<CurveSegment>>;
+    const auto joined = JoinCurvesWithSources(curves, toleranceMm);
+    if (!joined.HasValue()) return Out::Failure(joined.Diagnostics());
+    std::vector<CurveSegment> ordered;
+    ordered.reserve(joined.Value().size());
+    for (const auto& segment : joined.Value()) ordered.push_back(segment.segment);
+    return Out::Success(std::move(ordered), joined.Diagnostics());
 }
 
 } // namespace kachakacha::v2::geometry

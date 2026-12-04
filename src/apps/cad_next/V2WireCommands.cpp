@@ -425,6 +425,7 @@ void V2MainWindow::RunWireEditCommand(std::string_view id)
         return;
     }
     const auto& selection = viewport_->Selection();
+    if (binding->method == WireTransformMethod::Join) return RunWireJoin(selection, QString::fromUtf8(binding->labelJa));
     const auto inputs = kachakacha::v2::app::SelectedCurves(selection, session_->Scene());
     if (inputs.empty()) {
         SetStatus(QStringLiteral("%1: 先に線を選んでください。")

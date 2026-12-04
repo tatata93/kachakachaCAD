@@ -590,10 +590,12 @@ SelectionSet SelectionWithout(const SelectionSet& selection,
     return SelectionFromRefs(std::move(kept));
 }
 
-std::vector<geometry::CurveSegment> SelectedCurves(const SelectionSet& selection,
-    const modeling::SnapScene& scene)
+namespace {
+template<class Item, class Project>
+std::vector<Item> CollectSelectedCurves(const SelectionSet& selection,
+    const modeling::SnapScene& scene, Project project)
 {
-    std::vector<geometry::CurveSegment> curves;
+    std::vector<Item> curves;
     if(selection.entityIds.empty()&&selection.ordered.empty())return curves;
     std::unordered_map<base::EntityId,std::vector<const modeling::SnapCurve*>> byEntity;
     for(const auto& curve:scene.curves)byEntity[curve.entityId].push_back(&curve);
@@ -606,11 +608,26 @@ std::vector<geometry::CurveSegment> SelectedCurves(const SelectionSet& selection
                 continue;
             }
             if (added[curve->entityId].insert(curve->segmentId).second) {
-                curves.push_back(curve->segment);
+                curves.push_back(project(*curve));
             }
         }
     }
     return curves;
+}
+} // namespace
+
+std::vector<geometry::CurveSegment> SelectedCurves(const SelectionSet& selection,
+    const modeling::SnapScene& scene)
+{
+    return CollectSelectedCurves<geometry::CurveSegment>(selection, scene,
+        [](const modeling::SnapCurve& curve) -> const geometry::CurveSegment& { return curve.segment; });
+}
+
+std::vector<const modeling::SnapCurve*> SelectedCurveSpans(const SelectionSet& selection,
+    const modeling::SnapScene& scene)
+{
+    return CollectSelectedCurves<const modeling::SnapCurve*>(selection, scene,
+        [](const modeling::SnapCurve& curve) { return &curve; });
 }
 
 std::vector<geometry::CurveSegment> SelectedWholeCurves(const SelectionSet& selection,

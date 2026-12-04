@@ -18,6 +18,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QDir>
+#include <algorithm>
 #include <array>
 
 namespace kachakacha::v2::selftest {
@@ -98,8 +99,17 @@ bool AlternateSaveDuringInput(V2MainWindow& w)
     }
     w.SetPathChooser([](bool){return QString();});
     point=w.Viewport().Mapping().Project({20,10,0});if(!point)return false;w.Viewport().SelectAt({point->x,point->y},Qt::NoModifier);
+    std::vector<base::SegmentId> inputSegments;
+    for (const auto* curve : app::SelectedCurveSpans(w.Viewport().Selection(), w.Session().Scene())) {
+        inputSegments.push_back(curve->segmentId);
+    }
     w.ConfirmPendingCommand();
-    return Explain("saved pending command can continue and commit",w.PendingCommandLabel().isEmpty()&&w.Session().GetDocument().Revision()>revision);
+    const auto& curves = w.Session().Scene().curves;
+    return Explain("saved pending command can continue and commit",w.PendingCommandLabel().isEmpty()&&w.Session().GetDocument().Revision()>revision)
+        && Explain("join retains the two original segment IDs", inputSegments.size()==2 && curves.size()==2
+            && std::all_of(inputSegments.begin(), inputSegments.end(), [&](const auto id) {
+                return std::any_of(curves.begin(), curves.end(), [&](const auto& curve) { return curve.segmentId==id; });
+            }));
 }
 bool AlternateSavePreservesHistory(V2MainWindow& w)
 {

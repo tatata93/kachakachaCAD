@@ -524,8 +524,8 @@ public:
     //! 一覧の行が、どのものを指しているか。指していなければ nullptr。
     [[nodiscard]] const kachakacha::v2::base::EntityId* EntityForItem(
         const QTreeWidgetItem* item) const;
-    void RunWireTransform(
-        const kachakacha::v2::domain::TransformWireDefinition& definition,
+    void RunWireJoin(const kachakacha::v2::app::SelectionSet& selection, const QString& labelJa);
+    void RunWireTransform(const kachakacha::v2::domain::TransformWireDefinition& definition,
         const QString& labelJa, bool consumesFirstOnly, bool consumesInputs = true, bool perWire = false);
     void RunWireTransformEach(const kachakacha::v2::domain::TransformWireDefinition& definition,
         const QString& labelJa, bool consumesInputs);

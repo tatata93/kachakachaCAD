@@ -8,6 +8,7 @@
 #include "V2ThickenDock.h"
 #include "kachakacha/app/UiMode.h"
 #include "kachakacha/io/AtomicFile.h"
+#include "kachakacha/kernel/OcctExtrude.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeTransfer.h"
@@ -41,6 +42,8 @@
 #include <QJsonDocument>
 #include <QCryptographicHash>
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -690,6 +693,107 @@ bool OwnerRead(V2MainWindow& w) {
     return Explain("owner read cache keeps native geometry, history and source bytes",Snapshot(w)==snapshot&&w.KernelShapeCount()==count
         &&w.RebuildProblems().isEmpty()&&io::ReadWholeFile(path.toStdString()).Value()==original.Value());
 }
+
+std::string CacheTestPrism(geometry::Vector3 start, double width, double height, double depth) {
+    const std::array corners{start, start + geometry::Vector3{width,0,0},
+        start + geometry::Vector3{width,height,0}, start + geometry::Vector3{0,height,0}};
+    modeling::ExtrudeProfile profile;
+    profile.closed = true;
+    for (std::size_t i=0;i<corners.size();++i)
+        profile.segments.push_back(geometry::CurveSegment::MakeLine(corners[i],corners[(i+1)%corners.size()]).Value());
+    modeling::ExtrudeRequest request;
+    request.profiles = {std::move(profile)};
+    request.directionMode = modeling::ExtrudeDirectionMode::WorldZ;
+    request.distanceMm = depth;
+    request.outputs.part = true;
+    const geometry::GeometryTolerance tolerance;
+    const auto plan=modeling::AnalyzeExtrudeRequest(request,tolerance);
+    if (!plan.HasValue()) return {};
+    const auto result=kernel::BuildExtrude(request,plan.Value(),tolerance);
+    if (!result.HasValue()) return {};
+    const auto clean=qScopeGuard([&] { for (const auto& part:result.Value().parts) kernel::ReleaseShape(part.handle); });
+    if (result.Value().parts.size()!=1) return {};
+    const auto captured=kernel::CaptureOutputShape(result.Value().parts.front().handle);
+    return captured.HasValue() ? captured.Value() : std::string{};
+}
+
+bool OpenBooleanRevision(V2MainWindow& w, const QString& path, const QString& tracePath,
+    base::EntityId output, bool expectReuse, double expectedVolume) {
+    if (!OpenWithWorkerCacheStage(w,path,tracePath,"read-cache-miss")) return false;
+    QStringList events;
+    for (const auto& entry : QDir(tracePath).entryInfoList({"load-*.jsonl"}, QDir::Files)) {
+        QFile trace(entry.absoluteFilePath());
+        if (!trace.open(QIODevice::ReadOnly)) return false;
+        while (!trace.atEnd()) {
+            const auto event=QJsonDocument::fromJson(trace.readLine()).object();
+            if (event.value("scope").toString()!=QStringLiteral("rebuild")) continue;
+            const auto stage=event.value("stage").toString();
+            if (stage.endsWith("-kind-3") || stage.endsWith("-kind-3-cache")) events.append(stage);
+        }
+    }
+    if (!Explain("Boolean reuse matches its transitive geometry history",events.size()==1
+        && events.front().endsWith("-cache")==expectReuse)) return false;
+    const auto source=io::ReadWholeFile(path.toStdString());
+    const auto payload=source.HasValue() ? V2DocumentCache::Read(source.Value()) : std::nullopt;
+    if (!payload || !payload->parts.contains(output.ToString())) return false;
+    const auto solid=kernel::RestoreTransferShape(payload->parts.at(output.ToString()));
+    if (!solid.HasValue()) return false;
+    const auto held=qScopeGuard([&] { kernel::ReleaseShape(solid.Value()); });
+    const auto volume=kernel::ShapeVolume(solid.Value());
+    return Explain("saved Boolean result uses the actual cutter position", volume.HasValue()
+        && std::abs(volume.Value()-expectedVolume)<1e-7 && w.RebuildProblems().isEmpty());
+}
+
+bool BooleanRevisionCache(V2MainWindow& w) {
+    CacheScope cache;
+    if (!cache.folder.isValid()) return false;
+    w.RunCommand("file.new");
+    auto doc=V2DocumentOpen::FileForSave(w);
+    base::DeterministicIdGenerator ids(950000);
+    const auto add=[&](auto recipe, domain::FeatureType type, std::vector<base::EntityId> inputs, const char* name) {
+        domain::Feature feature;
+        feature.id=ids.NextTyped<base::IdKind::Feature>();
+        feature.displayName=name;
+        feature.type=type;
+        feature.inputEntityIds=std::move(inputs);
+        feature.definition=std::move(recipe);
+        domain::Entity entity;
+        entity.id=ids.NextTyped<base::IdKind::Entity>();
+        entity.kind=domain::EntityKind::Part;
+        entity.createdBy=feature.id;
+        entity.displayName=name;
+        entity.editPolicy=type==domain::FeatureType::FreezeDerived ? domain::EditPolicy::Frozen : domain::EditPolicy::Derived;
+        feature.outputs.push_back({"part",entity.id,entity.kind});
+        doc.snapshot.features.push_back(std::move(feature));
+        doc.snapshot.entities.push_back(entity);
+        return entity.id;
+    };
+    domain::FreezeDerivedDefinition stock, cutter;
+    stock.frozenBrep=CacheTestPrism({0,0,0},10.,10.,4.);
+    cutter.frozenBrep=CacheTestPrism({2,2,-1},4.,4.,6.);
+    if (stock.frozenBrep.empty() || cutter.frozenBrep.empty()) return false;
+    const auto base=add(stock,domain::FeatureType::FreezeDerived,{},"Boolean stock");
+    const auto die=add(cutter,domain::FeatureType::FreezeDerived,{},"Tool geometry");
+    domain::TransformPartDefinition move;
+    move.method=1;
+    move.source=die;
+    move.vectorArgument={.5,0,0};
+    const auto tool=add(move,domain::FeatureType::TransformPart,{die},"Positioned tool");
+    domain::BooleanDefinition cut;
+    cut.mode=1;
+    cut.targets={base};
+    cut.tools={tool};
+    const auto result=add(cut,domain::FeatureType::Boolean,{base,tool},"Boolean result");
+
+    const auto original=cache.folder.filePath("original.kcd2");
+    const auto renamed=cache.folder.filePath("label.kcd2");
+    const auto edited=cache.folder.filePath("tool-location.kcd2");
+    if (!Write(original,doc) || !OpenBooleanRevision(w,original,cache.folder.filePath("cold"),result,false,336.)) return false;
+    doc.snapshot.entities.back().displayName="Renamed result";
+    if (!Write(renamed,doc) || !OpenBooleanRevision(w,renamed,cache.folder.filePath("renamed"),result,true,336.)) return false;
+    std::get<domain::TransformPartDefinition>(doc.snapshot.features[doc.snapshot.features.size()-2].definition).vectorArgument.x=5.;
+    return Write(edited,doc) && OpenBooleanRevision(w,edited,cache.folder.filePath("edited"),result,false,352.);
+}
 }
 std::vector<SelfTestCase> DocumentOpenCases(){std::vector<SelfTestCase> cases{
     {"HP-OPEN-01 Escape cancels saved vessel history with an armed editor and preserves Undo",Cancel},
@@ -702,6 +806,7 @@ std::vector<SelfTestCase> DocumentOpenCases(){std::vector<SelfTestCase> cases{
     {"HP-OPEN-08 parallel independent surfaces match serial cold rebuild",ParallelRead},
     {"HP-OPEN-09 prepared transfer identities cancellation and poisoned cache",TransferValidation},
     {"HP-OPEN-10 cancellation during foreground restoration releases the prepared shapes",ForegroundRestore},
+    {"HP-OPEN Boolean cache follows transitive cutter geometry across document revisions",BooleanRevisionCache},
     {"HP-PERF-01 dense face hover and image compositing",Interaction},
     {"HP-PROFILE-CACHE source identity geometry visibility and reload",ProfileCache}};
     if(qEnvironmentVariableIsSet("KACHACAD_OWNER_OPEN_FILE"))cases.push_back({"HP-OPEN-OWNER actual KCD load timing",OwnerRead});return cases;}

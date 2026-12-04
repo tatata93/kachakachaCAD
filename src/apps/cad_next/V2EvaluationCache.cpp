@@ -121,8 +121,14 @@ template<class Map> void CopyOne(const Map& source,Map& target,const std::string
 bool Cacheable(const app::ShapeRebuildStep& step,const document::Document& document) {
     using Kind=app::ShapeRebuildKind;
     if(step.kind==Kind::Extrude||step.kind==Kind::ThickenSurface)return true;
-    if(step.kind!=Kind::GuideSurface)return false;
     const auto* feature=document.FindFeature(step.featureId);
+    if (step.kind == Kind::Boolean && feature && feature->outputs.size() == 1) {
+        const auto* definition = std::get_if<domain::BooleanDefinition>(&feature->definition);
+        // Fragment selections depend on contact-specific matching. Ordinary
+        // results have one output and match the complete operand history.
+        return definition && definition->fragmentIndex < 0 && definition->mode >= 0 && definition->mode <= 2;
+    }
+    if(step.kind!=Kind::GuideSurface)return false;
     const auto* definition=feature?std::get_if<domain::CreateGuideSurfaceDefinition>(&feature->definition):nullptr;
     return definition&&!definition->gptBuilder;
 }

@@ -235,6 +235,17 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, SeparatedSplineGuidesStopPlanarThickne
     }
     const auto invalid = Run(Operation::Thickness, sourceHandle, {{leftHandle, 1}, {rightHandle, {}}});
     Require(!invalid.HasValue() && invalid.FirstDiagnostic().code == "KER-E006", FailureOf(invalid));
+
+    const auto farPlane = kernel::StoreShape(TestFace(ShapeKind::Plane, -1, 11, 4.));
+    const auto farPart = kernel::StoreShape(BRepPrimAPI_MakeBox(gp_Pnt(20, 0, 0), gp_Pnt(23,10,.4)).Solid());
+    std::vector<kernel::ContactStopTarget> mixed{{farPart,{}}, {leftHandle,0}, {farPlane,{}}, {rightHandle,{}}};
+    for (int order = 0; order < 2; ++order) {
+        const auto result = Run(Operation::Thickness, sourceHandle, mixed);
+        Require(result.HasValue(), FailureOf(result));
+        VerifyRays(source, {left, right}, result.Value(), Operation::Thickness, true);
+        kernel::ReleaseShape(result.Value());
+        std::reverse(mixed.begin(), mixed.end());
+    }
     kernel::ClearShapeCache();
 }
 

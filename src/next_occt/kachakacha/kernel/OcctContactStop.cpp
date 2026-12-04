@@ -1028,7 +1028,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     BRepBndLib::Add(nominal, range, false);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (travel) {
-        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, *travel, targets, tolerance))
+        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, range, *travel, targets, tolerance))
             return Result::Success(std::move(*stopped));
     }
     const auto starts = SweepEntrancePlanes(nominal, travel);

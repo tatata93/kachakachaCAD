@@ -66,28 +66,39 @@ Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& f
 }
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance) try
+    const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
+    double tolerance) try
 {
     if (targets.empty() || source.IsNull() || source.ShapeType() != TopAbs_FACE ||
         BRepAdaptor_Surface(TopoDS::Face(source)).GetType() != GeomAbs_Plane) return {};
 
-    std::vector<TopoDS_Face> guides;
+    struct Guide {
+        TopoDS_Face face;
+        base::EntityId owner;
+    };
+    std::vector<Guide> guides;
     guides.reserve(targets.size());
     for (const auto& target : targets) {
         TopoDS_Shape shape;
+        if (!LookupShape(target.shape, shape)) return {};
+        Bnd_Box targetRange;
+        BRepBndLib::Add(shape, targetRange, false);
+        // Auto detection lists every visible shape. A disjoint shape cannot
+        // intersect the stock, regardless of its surface type.
+        if (stockRange.IsOut(targetRange)) continue;
         // A 3D pick carries face index zero for the same standalone face
         // that the tree supplies as a whole entity.
-        if (target.face.value_or(0) != 0 || !LookupShape(target.shape, shape) ||
-            shape.ShapeType() != TopAbs_FACE) return {};
+        if (target.face.value_or(0) != 0 || shape.ShapeType() != TopAbs_FACE) return {};
         auto guide = TopoDS::Face(shape);
         const BRepAdaptor_Surface surface(guide);
         if (surface.GetType() != GeomAbs_BSplineSurface) return {};
         const auto spline = surface.BSpline();
         if (spline->NbUKnots() <= 2 && spline->NbVKnots() <= 2) return {};
         guide.Orientation(TopAbs_FORWARD);
-        guides.push_back(std::move(guide));
+        guides.push_back({std::move(guide), target.owner});
     }
 
+    if (guides.empty()) return {};
     gp_Trsf frame;
     frame.SetTransformation(gp_Ax3(gp_Pnt(0,0,0), gp_Dir(travel)));
     const auto localStock = BRepBuilderAPI_Transform(stock, frame, true, false).Shape();
@@ -97,7 +108,7 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
     double x0, y0, z0, x1, y1, z1;
     bounds.Get(x0, y0, z0, x1, y1, z1);
     for (const auto& guide : guides) {
-        const auto reach = ContactBoundsInFrame(guide, TopLoc_Location(frame));
+        const auto reach = ContactBoundsInFrame(guide.face, TopLoc_Location(frame));
         if (reach.IsOpen() || reach.IsOut(bounds) ||
             reach.GetZMin() > z0 + tolerance || reach.GetZMax() < z1 - tolerance) return {};
     }
@@ -117,17 +128,17 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
 
         StoppedShape result;
         NCollection_List<TopoDS_Shape> cutters;
-        for (std::size_t i = 0; i < guides.size(); ++i) {
+        for (const auto& guide : guides) {
             const auto previousCount = cutters.Size();
             for (const auto& slab : sections) {
                 BRepAlgoAPI_Common clipped;
-                if (!Perform(clipped, guides[i], slab)) return {};
+                if (!Perform(clipped, guide.face, slab)) return {};
                 for (TopExp_Explorer faces(clipped.Shape(), TopAbs_FACE); faces.More(); faces.Next()) {
                     if (!AppendGuideShadowCutters(stock, TopoDS::Face(faces.Current()), travel, tolerance, cutters))
                         return {};
                 }
             }
-            if (cutters.Size() != previousCount) AddContactOwner(result.contactOwners, targets[i].owner);
+            if (cutters.Size() != previousCount) AddContactOwner(result.contactOwners, guide.owner);
         }
         if (cutters.IsEmpty()) return {};
 

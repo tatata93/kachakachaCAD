@@ -55,7 +55,8 @@ bool AppendGuideShadowCutters(const TopoDS_Shape& stock, const TopoDS_Face& face
     const gp_Vec& travel, double tolerance, NCollection_List<TopoDS_Shape>& cutters);
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance);
+    const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
+    double tolerance);
 
 } // namespace kachakacha::v2::kernel::detail
 #endif

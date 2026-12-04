@@ -1,6 +1,7 @@
 #include "V2MainWindow.h"
 #include "V2GptFabricationTool.h"
 #include "V2FabricationDock.h"
+#include "V2FabricationMaterial.h"
 #include "V2SurfaceEditTool.h"
 #include "kachakacha/app/GroupTree.h"
 #include <algorithm>
@@ -9,6 +10,51 @@
 #include "kachakacha/kernel/OcctExtrude.h"
 using namespace kachakacha::v2;
 namespace {
+modeling::ShapeMesh PlanarPanelMesh(const fabrication::PatternPanel& panel)
+{
+    if (!panel.assemblyFrame || panel.outline.size() < 3) return {};
+    const auto& frame = *panel.assemblyFrame;
+    const auto [uMin, uMax] = std::minmax_element(panel.outline.begin(), panel.outline.end(),
+        [](const auto& a, const auto& b) { return a.u < b.u; });
+    const auto [vMin, vMax] = std::minmax_element(panel.outline.begin(), panel.outline.end(),
+        [](const auto& a, const auto& b) { return a.v < b.v; });
+    const double height = vMax->v - vMin->v;
+    if (uMax->u <= uMin->u || height <= 0.) return {};
+    const auto pointOnPlane = [&](geometry::Point2 p) {
+        return frame.origin + frame.uDirection * p.u + frame.vDirection * p.v;
+    };
+
+    // A single flat strip covers the panel chart. The existing material mesher
+    // can then fill its outer boundary while leaving every opening empty.
+    app::FabricationEvaluation::MaterialPanel material;
+    material.axis = fabrication::BandSplitAxis::U;
+    material.low = uMin->u;
+    material.high = uMax->u;
+    material.longitudinal = {0., 1.};
+    material.loopsUv = {panel.outline};
+    material.loopsUv.insert(material.loopsUv.end(), panel.openings.begin(), panel.openings.end());
+    for (auto& loop : material.loopsUv) for (auto& point : loop)
+        point.v = (point.v - vMin->v) / height;
+    auto mesh = V2MaterialMesh(material, {
+        {pointOnPlane({uMin->u, vMin->v}), pointOnPlane({uMin->u, vMax->v})},
+        {pointOnPlane({uMax->u, vMin->v}), pointOnPlane({uMax->u, vMax->v})}});
+    for (auto& triangle : mesh.triangles) triangle.faceIndex = 0;
+
+    const auto appendPath = [&](const std::vector<geometry::Point2>& path, bool closed) {
+        if (path.size() < 2) return;
+        auto& edge = mesh.edges.emplace_back();
+        edge.reserve(path.size() + static_cast<std::size_t>(closed));
+        for (const auto point : path) edge.push_back(pointOnPlane(point));
+        if (closed) edge.push_back(edge.front());
+    };
+    appendPath(panel.outline, true);
+    for (const auto& opening : panel.openings) appendPath(opening, true);
+    for (const auto& fold : panel.folds) appendPath(fold.path, false);
+    for (const auto& cut : panel.reliefCuts) appendPath(cut, false);
+    modeling::RefreshBounds(mesh);
+    return mesh;
+}
+
 bool FollowsPanel(const modeling::KernelShapeHandle& shape,const fabrication::GptApproxPanel& panel,
     double progress,const geometry::GeometryTolerance& tolerance)
 {
@@ -35,14 +81,25 @@ void V2MainWindow::BeginGptFabrication()
     SelectTool(modeling::DrawingTool::Select); EndOwnedToolsBut(gptFabrication_.get());
     viewport_->SetSelection(selected); gptFabrication_->Begin();
 }
-void V2MainWindow::AppendGptFabricationViews(std::vector<V2Viewport::ShapeView>& shapes) const
+void V2MainWindow::AppendFabricationPanelViews(std::vector<V2Viewport::ShapeView>& shapes) const
 {
     if (fabricationDock_ && !fabricationDock_->ShowApprox()) { return; }
     const auto& snapshot=session_->GetDocument().Snapshot();
     for (const auto& entity:snapshot.entities) {
         if (entity.kind!=domain::EntityKind::FabricationModel || !app::EntityEffectivelyVisible(snapshot,entity)) { continue; }
         const auto found=fabricationModels_.find(entity.id.ToString());
-        if (found==fabricationModels_.end() || found->second.gptPanels.empty()) { continue; }
+        if (found==fabricationModels_.end()) continue;
+        for (const auto& panel : found->second.panels) {
+            if (!panel.assemblyFrame) continue;
+            auto mesh = PlanarPanelMesh(panel);
+            if (mesh.Empty()) continue;
+            V2Viewport::ShapeView view;
+            view.entityId = entity.id;
+            view.surface = true;
+            view.mesh = std::move(mesh);
+            shapes.push_back(std::move(view));
+        }
+        if (found->second.gptPanels.empty()) continue;
         const auto* feature=session_->GetDocument().FindFeature(entity.createdBy);
         const auto* definition=feature ? std::get_if<domain::CreateFabricationModelDefinition>(&feature->definition) : nullptr;
         if (!definition) { continue; }

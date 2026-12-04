@@ -82,6 +82,7 @@ Result<PatternPanel> BuildPlanarPanel(const PlanarPanelRequest& request,
 
     PatternPanel panel;
     panel.panelId = request.panelId;
+    panel.assemblyFrame = frame;
     panel.outline = geometry::ProjectToFrame(SampleAll(request.boundary, toleranceMm),
         frame);
     for (const auto& opening : request.openings) {

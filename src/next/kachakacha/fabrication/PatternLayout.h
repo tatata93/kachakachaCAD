@@ -52,6 +52,8 @@ struct PatternPanel {
         std::vector<Point2> path;
     };
     std::vector<Mate> mates;
+    //! 直接展開した平面部材を元の組立位置へ戻す座標系。型紙の配置とは独立。
+    std::optional<geometry::PlanarFrame> assemblyFrame;
 };
 
 //! 用紙。

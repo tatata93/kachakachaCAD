@@ -895,9 +895,66 @@ bool CaseNativeRectangularCurvedMaterial(V2MainWindow& window)
     return true;
 }
 
+bool CasePlanarFabricationShowsPanelWithHole(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    const auto world = [](double u, double v) { return geometry::Vector3{12. + .8*u, 3. + v, -21. + .6*u}; };
+    const auto loop = [&](double x, double y, double width, double height) {
+        return std::vector{world(x, y), world(x + width, y), world(x + width, y + height), world(x, y + height)};
+    };
+    const auto outer = loop(0, 0, 30, 20);
+    const auto opening = loop(7, 2, 8, 6);
+    const auto tolerance = window.Session().GetDocument().Snapshot().settings.tolerance;
+    const auto surface = V2BuildMaterialSurface({{outer[0], outer[1]}, {outer[3], outer[2]}},
+        {outer, opening}, tolerance, tolerance.modelLinearMm);
+    if (!Explain("working fixture contains a native tilted plane with a hole", surface.HasValue())) return false;
+    const auto release = qScopeGuard([&] { kernel::ReleaseShape(surface.Value().handle); });
+    base::DeterministicIdGenerator ids(1830000);
+    const auto stored = V2StoreMaterialGuide(window.Session().GetDocument(), ids, surface.Value().handle, "平面の窓枠");
+    if (!stored.HasValue() || !window.SaveAndReopen("fabrication-planar-source.kcd2")) return false;
+    const auto source = stored.Value();
+    const auto selectSource = [&] { app::SelectionSet selected; selected.entityIds = {source}; window.Viewport().SetSelection(selected); };
+    selectSource();
+    window.FabricationDock().SetShowApprox(true);
+    window.RunCommand("fabrication.create");
+    window.RunCommand("fabrication.create");
+    if (!Explain("fabrication tool creates one planar assembly", window.FabricationModelCount() == 1)) return false;
+    const auto& entities = window.Session().GetDocument().Snapshot().entities;
+    const auto model = std::find_if(entities.begin(), entities.end(), [](const auto& entity) {
+        return entity.kind == domain::EntityKind::FabricationModel;
+    });
+    if (model == entities.end()) return false;
+    const auto panel = model->id;
+    selectSource();
+    window.RunCommand("view.hide_selected");
+    const auto sourceHidden = [&] {
+        const auto* entity = window.Session().GetDocument().FindEntity(source);
+        return entity && entity->visibility == domain::Visibility::Hidden;
+    };
+    const auto exactDisplay = [&] {
+        const auto& views = window.Viewport().ShapeViews();
+        const auto shown = std::find_if(views.begin(), views.end(), [&](const auto& view) { return view.entityId == panel; });
+        if (shown == views.end() || shown->mesh.edges.size() != 2 || shown->mesh.triangles.empty()) return false;
+        double area = 0.;
+        const geometry::Vector3 normal{-.6, 0., .8};
+        for (const auto& triangle : shown->mesh.triangles) {
+            for (const auto point : triangle.points)
+                if (std::abs(geometry::Dot(point - outer.front(), normal)) > 1.e-8) return false;
+            area += geometry::Cross(triangle.points[1] - triangle.points[0],
+                triangle.points[2] - triangle.points[0]).Length() * .5;
+        }
+        return std::abs(area - (600. - 48.)) < 1.e-7;
+    };
+    if (!Explain("with the source hidden the displayed panel keeps its position, outer edge and opening",
+            sourceHidden() && exactDisplay())) return false;
+    if (!window.SaveAndReopen("fabrication-planar-with-hole.kcd2")) return false;
+    return Explain("reopening preserves the planar display and empty window", sourceHidden() && exactDisplay());
+}
+
 std::vector<SelfTestCase> FabricationCases()
 {
     return {
+        {"HP-FAB-PLANAR 平面部材は元面を隠しても穴と組立位置を保つ", CasePlanarFabricationShowsPanelWithHole},
         {"HP-FAB-NATIVE-RECT hole-free curved faces retain flat and assembled contours",CaseNativeRectangularCurvedMaterial},
         {"HP-FAB-NATIVE-TRIM tangent faces preserve crossing cutouts in one-piece patterns",CaseNativeMaterialAcrossTangentFaces},
         {"HP-FAB-COMPACT flat dense contours retain exact holes in compact solids",CaseFlatMaterialDenseContours},

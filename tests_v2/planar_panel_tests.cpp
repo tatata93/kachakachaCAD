@@ -134,6 +134,29 @@ KACHA_V2_TEST(planar_panel, 開口も型紙に載る)
     Require(!panel.Value().openings.front().empty(), "点がある");
 }
 
+KACHA_V2_TEST(planar_panel, 組立の座標系で外周と開口を復元できる)
+{
+    const auto world = [](double u, double v) { return Vector3{12 + .8*u, 3 + v, -21 + .6*u}; };
+    const auto loop = [&](double u, double v, double width, double height) {
+        const auto a = world(u, v);
+        const auto b = world(u + width, v);
+        const auto c = world(u + width, v + height);
+        const auto d = world(u, v + height);
+        return std::vector{Line(a,b), Line(b,c), Line(c,d), Line(d,a)};
+    };
+    PlanarPanelRequest request;
+    request.boundary = loop(0,0,20,10);
+    request.openings = {loop(7,2,5,3)};
+    const auto panel = BuildPlanarPanel(request, kTolerance);
+    Require(panel.HasValue() && panel.Value().assemblyFrame.has_value(), "型紙と元の平面座標系を保持");
+    const auto& frame = *panel.Value().assemblyFrame;
+    const auto restored = [&](const auto& point) {
+        return frame.origin + frame.uDirection*point.u + frame.vDirection*point.v;
+    };
+    RequireNear((restored(panel.Value().outline.front()) - world(0,0)).Length(), 0, 1e-9, "元の外周");
+    RequireNear((restored(panel.Value().openings.front().front()) - world(7,2)).Length(), 0, 1e-9, "元の開口");
+}
+
 KACHA_V2_TEST(planar_panel, 切れ目は型紙に載り閉じずに切る線になる)
 {
     // V1 の plate_relief_cut。開いた線を切るが、部材は分かれない。

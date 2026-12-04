@@ -846,7 +846,7 @@ private:
     void BeginGptFabrication();
     bool FreezeGptContours(const kachakacha::v2::domain::CreateFabricationModelDefinition& definition,
         const kachakacha::v2::app::FabricationEvaluation& evaluation, int& wires, int* surfaces=nullptr);
-    void AppendGptFabricationViews(std::vector<V2Viewport::ShapeView>& shapes) const;
+    void AppendFabricationPanelViews(std::vector<V2Viewport::ShapeView>& shapes) const;
     [[nodiscard]] bool BeginToolFirstCommand(std::string_view id);
     //! 自分の棚を持つ道具(立体・辺の丸め面取り・シェル分割・面にする)を、keep 以外やめる。
     void EndOwnedToolsBut(const void* keep);

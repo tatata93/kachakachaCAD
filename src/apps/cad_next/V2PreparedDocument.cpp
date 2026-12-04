@@ -24,6 +24,7 @@
 
 namespace {
 using namespace kachakacha::v2;
+constexpr int kPreparedDocumentVersion = 6;
 template<class T> struct IsVector:std::false_type {};
 template<class T> struct IsVector<std::vector<T>>:std::true_type {};
 template<class T> struct IsOptional:std::false_type {};
@@ -85,7 +86,8 @@ void Fields(Archive& a,geometry::CurveSegment& curve) {
 void Fields(Archive& a,fabrication::SurfacePatchSamples& v){a.Values(v.points,v.rowCount,v.columnCount);}
 void Fields(Archive& a,fabrication::PatternPanel::Fold& v){a.Values(v.foldId,v.path,v.sense,v.angleRad);}
 void Fields(Archive& a,fabrication::PatternPanel::Mate& v){a.Values(v.matePairId,v.path);}
-void Fields(Archive& a,fabrication::PatternPanel& v){a.Values(v.panelId,v.outline,v.openings,v.reliefCuts,v.folds,v.mates);}
+void Fields(Archive& a,geometry::PlanarFrame& v){a.Values(v.origin,v.uDirection,v.vDirection,v.normal);}
+void Fields(Archive& a,fabrication::PatternPanel& v){a.Values(v.panelId,v.outline,v.openings,v.reliefCuts,v.folds,v.mates,v.assemblyFrame);}
 void Fields(Archive& a,app::PanelOrigin& v){a.Values(v.entityId,v.faceIndex);}
 void Fields(Archive& a,fabrication::ApproximatedBand& v) {
     a.Values(v.number,v.minimumParameter,v.maximumParameter,v.widthMm,v.estimatedDeviationMm,v.planar);
@@ -232,7 +234,7 @@ bool ReadPreparedHeader(Archive& reader, const QString& token)
     std::string magic, identity;
     int version = 0;
     reader.Values(magic, version, identity);
-    return magic == "kachakacha-prepared-document" && version == 5 && identity == token.toStdString();
+    return magic == "kachakacha-prepared-document" && version == kPreparedDocumentVersion && identity == token.toStdString();
 }
 }
 
@@ -261,7 +263,7 @@ bool CopyPreparedDocument(const QString& source,const QString& sourceToken,
         return WithPreparedOutput(destination, file, [&](QIODevice& output) {
             Archive writer(&output,false);
             std::string magic="kachakacha-prepared-document",id=destinationToken.toStdString();
-            int version=5;writer.Values(magic,version,id);
+            int version=kPreparedDocumentVersion;writer.Values(magic,version,id);
             while(!input.atEnd()) {
                 if(!pulse())return false;
                 const auto bytes=input.read(1024*1024);
@@ -275,7 +277,7 @@ bool CopyPreparedDocument(const QString& source,const QString& sourceToken,
 bool WritePreparedDocument(const QString& path,const QString& token,V2PreparedDocument& data,V2PreparedFile file) {
     try {
         return WithPreparedOutput(path, file, [&](QIODevice& output) {
-            Archive stream(&output,false);std::string magic="kachakacha-prepared-document",id=token.toStdString();int version=5;
+            Archive stream(&output,false);std::string magic="kachakacha-prepared-document",id=token.toStdString();int version=kPreparedDocumentVersion;
             stream.Values(magic,version,id,data);stream.Check();return true;
         });
     }catch(...){return false;}

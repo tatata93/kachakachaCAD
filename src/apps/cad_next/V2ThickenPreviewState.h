@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <vector>
 #include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 
@@ -16,9 +17,11 @@ struct V2ThickenFacePick {
     std::string brep;
 };
 
+using V2ThickenSourceFaces = std::vector<std::shared_ptr<const V2ThickenFacePick>>;
+
 struct V2ThickenDraft {
     kachakacha::v2::app::ThickenInputState input;
-    std::map<kachakacha::v2::base::EntityId, V2ThickenFacePick> faces;
+    V2ThickenSourceFaces faces;
     std::string sourceHint;
     bool reverseNormal = false;
 };
@@ -32,7 +35,42 @@ struct V2ThickenPreviewState {
     kachakacha::v2::app::SelectionSet linearSelection;
     std::optional<V2ThickenDraft> extrusionDraft;
     kachakacha::v2::app::ThickenInputState input;
-    std::map<kachakacha::v2::base::EntityId, V2ThickenFacePick> faces;
+    // One entry per selected source. Several entries can belong to the same
+    // part, with different frozen faces. A guide uses no frozen face.
+    V2ThickenSourceFaces faces;
+    [[nodiscard]] std::optional<std::size_t> SourceIndex(
+        kachakacha::v2::base::EntityId owner, std::optional<std::size_t> faceIndex) const
+    {
+        for (std::size_t i = 0; i < faces.size(); ++i)
+            if (input.surfaces[i] == owner
+                && (faces[i] ? faces[i]->ref.pickedFaceIndex : std::nullopt) == faceIndex) return i;
+        return std::nullopt;
+    }
+    void AppendSource(kachakacha::v2::base::EntityId owner, std::optional<V2ThickenFacePick> face = {})
+    {
+        faces.push_back(face ? std::make_shared<const V2ThickenFacePick>(std::move(*face)) : nullptr);
+        try {
+            input.surfaces.push_back(owner);
+        } catch (...) {
+            faces.pop_back();
+            throw;
+        }
+    }
+    void RemoveSource(std::size_t index)
+    {
+        input.surfaces.erase(input.surfaces.begin()+index);
+        faces.erase(faces.begin()+index);
+    }
+    void ToggleGuide(kachakacha::v2::base::EntityId owner)
+    {
+        if (const auto source = SourceIndex(owner, {})) RemoveSource(*source);
+        else AppendSource(owner);
+    }
+    void ClearSources()
+    {
+        input.surfaces.clear();
+        faces.clear();
+    }
     std::string sourceHint;
     kachakacha::v2::app::ThickenPreviewOutcome outcome;
     // 確定は下見に使った形をそのまま入れる。欄の面と同じ並び。

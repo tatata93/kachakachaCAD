@@ -25,12 +25,12 @@ void V2MainWindow::ShowThickenDirectionLabels()
         const auto id=input.surfaces[i];
         const auto shape=std::find_if(scene.begin(),scene.end(),[&](const auto& view){return view.entityId==id;});
         if (shape==scene.end()) continue;
-        const auto face=thicken_->faces.find(id);
-        const auto index=face!=thicken_->faces.end()?face->second.ref.pickedFaceIndex:std::nullopt;
+        const auto& face=thicken_->faces[i];
+        const auto index=face?face->ref.pickedFaceIndex:std::nullopt;
         const auto& handles=index?partShapes_:guideShapes_;
         const auto handle=handles.find(id.ToString());
         if (handle==handles.end()) continue;
-        const auto samplePoint=index ? face->second.ref.hitPoint : (shape->mesh.minimum+shape->mesh.maximum)*0.5;
+        const auto samplePoint=index ? face->ref.hitPoint : (shape->mesh.minimum+shape->mesh.maximum)*0.5;
         const auto pose=kernel::FacePoseNear(handle->second,index.value_or(0),samplePoint,tolerance);
         if (!pose.HasValue()) continue;
         const auto label=input.surfaces.size()==1?QStringLiteral("SURFACE")
@@ -45,6 +45,7 @@ bool V2MainWindow::AddThickenFace(const kachakacha::v2::app::SelectionRef& ref)
 {
     using namespace kachakacha::v2;
     if (ref.kind != app::SelectionElementKind::Face || !ref.pickedFaceIndex) return false;
+    if (thicken_->SourceIndex(ref.entityId, ref.pickedFaceIndex)) return false;
     const auto part = partShapes_.find(ref.entityId.ToString());
     if (part == partShapes_.end()) return false;
     const auto face = kernel::OutputFace(part->second, *ref.pickedFaceIndex);
@@ -52,11 +53,7 @@ bool V2MainWindow::AddThickenFace(const kachakacha::v2::app::SelectionRef& ref)
     const auto captured = kernel::CaptureOutputShape(face.Value());
     kernel::ReleaseShape(face.Value());
     if (!captured.HasValue()) { ReportDiagnostics(captured.Diagnostics()); return false; }
-    thicken_->faces.insert_or_assign(ref.entityId, V2ThickenFacePick{ref,captured.Value()});
-    if (std::find(thicken_->input.surfaces.begin(),thicken_->input.surfaces.end(),ref.entityId)
-        == thicken_->input.surfaces.end()) {
-        thicken_->input = app::WithThickenPick(thicken_->input,ref.entityId);
-    }
+    thicken_->AppendSource(ref.entityId, V2ThickenFacePick{ref,captured.Value()});
     return true;
 }
 
@@ -99,8 +96,7 @@ void V2MainWindow::PrepareThickenProfile()
     kernel::ReleaseShape(surface.Value().handle);
     if (!brep.HasValue()) { thicken_->sourceHint=brep.FirstSummaryJa(); return; }
     app::SelectionRef ref; ref.entityId=wires.front();
-    thicken_->faces.insert_or_assign(ref.entityId,V2ThickenFacePick{ref,brep.Value()});
-    thicken_->input=app::WithThickenPick(thicken_->input,ref.entityId);
+    thicken_->AppendSource(ref.entityId,V2ThickenFacePick{ref,brep.Value()});
     thicken_->sourceHint.clear();
 }
 
@@ -120,12 +116,10 @@ void V2MainWindow::BeginThickenSourcePick()
         const auto* entity=session_->GetDocument().FindEntity(pick->entityId);
         if (!entity) return;
         if (entity->kind==domain::EntityKind::GuideSurface) {
-            thicken_->input=app::WithThickenPick(thicken_->input,pick->entityId);
+            thicken_->ToggleGuide(pick->entityId);
         } else {
-            const auto old=thicken_->faces.find(pick->entityId);
-            if (old!=thicken_->faces.end() && old->second.ref.pickedFaceIndex==pick->pickedFaceIndex) {
-                thicken_->input=app::WithoutThickenSurface(thicken_->input,pick->entityId);
-                thicken_->faces.erase(old);
+            if (const auto old=thicken_->SourceIndex(pick->entityId,pick->pickedFaceIndex)) {
+                thicken_->RemoveSource(*old);
             } else {
                 app::SelectionRef ref;
                 ref.entityId=pick->entityId;
@@ -150,10 +144,11 @@ void V2MainWindow::BindThickenInputs()
         return entity ? QString::fromStdString(entity->displayName) : QStringLiteral("未選択");
     };
     QStringList surfaces;
-    for(const auto& id:thicken_->input.surfaces) {
-        const auto face=thicken_->faces.find(id);
-        surfaces.push_back(face==thicken_->faces.end()?name(id):face->second.ref.pickedFaceIndex
-            ? name(id)+QStringLiteral("：フェイス（選択時の形を保持）")
+    for(std::size_t i=0;i<thicken_->input.surfaces.size();++i) {
+        const auto id=thicken_->input.surfaces[i];
+        const auto& face=thicken_->faces[i];
+        surfaces.push_back(!face?name(id):face->ref.pickedFaceIndex
+            ? name(id)+QStringLiteral("：フェイス %1（選択時の形を保持）").arg(*face->ref.pickedFaceIndex+1)
             : QStringLiteral("閉じた平面輪郭（選択時の形を保持）"));
     }
     thickenDock_->SetSurfaceItems(surfaces);
@@ -168,8 +163,7 @@ void V2MainWindow::BindThickenInputs()
     thickenDock_->armStop=[this] {BeginThickenStopPick();};
     thickenDock_->removeSurface=[this](int i) {
         if(i<0||i>=static_cast<int>(thicken_->input.surfaces.size()))return;
-        thicken_->faces.erase(thicken_->input.surfaces[static_cast<std::size_t>(i)]);
-        thicken_->input.surfaces.erase(thicken_->input.surfaces.begin()+i);
+        thicken_->RemoveSource(static_cast<std::size_t>(i));
         MirrorThickenToSelection(); RefreshThickenAll();
     };
     thickenDock_->changeOffset=[this](double value) {thicken_->input.targetOffsetMm=value;RefreshThickenAll();};

@@ -515,6 +515,88 @@ bool ListedFace(V2MainWindow& w, base::EntityId entity, std::size_t faceIndex)
     return false;
 }
 
+template<bool withContact>
+bool ThickenTwoFacesOfOnePart(V2MainWindow& w)
+{
+    if (!Fixture(w) || !Ribbon(w, "part.thicken")) return false;
+    w.Viewport().SetViewDirection(ViewDirection::Top);
+    auto* role = Role(w, QStringLiteral("厚みを付ける面"));
+    if (!role || !Press(role->arm) || !Pick(w, "part0", false)) return false;
+    const auto parent = Id("part0");
+    const auto selectedFaceIndices = [&] {
+        std::vector<std::size_t> result;
+        for (const auto& ref : w.Viewport().Selection().ordered)
+            if (ref.entityId == parent && ref.pickedFaceIndex) result.push_back(*ref.pickedFaceIndex);
+        return result;
+    };
+    const auto initial = selectedFaceIndices();
+    if (!Explain("The hit in 3D is one native face", initial.size() == 1)) return false;
+    const auto& shapes = w.Viewport().ShapeViews();
+    const auto part = std::find_if(shapes.begin(), shapes.end(), [parent](const auto& shape) {
+        return shape.entityId == parent;
+    });
+    if (part == shapes.end()) return false;
+    const auto picked = std::find_if(part->mesh.triangles.begin(), part->mesh.triangles.end(), [&](const auto& triangle) {
+        return triangle.faceIndex == initial.front();
+    });
+    if (picked == part->mesh.triangles.end()) return false;
+    const auto other = std::find_if(part->mesh.triangles.begin(), part->mesh.triangles.end(), [&](const auto& triangle) {
+        return triangle.faceIndex != modeling::kNoFaceIndex && triangle.faceIndex != initial.front()
+            && geometry::Dot(triangle.normal, picked->normal) < -0.99999
+            && std::abs(geometry::Dot(picked->normal, triangle.Center() - picked->Center())) > 0.1;
+    });
+    if (!Explain("The original part has a distinct opposite face", other != part->mesh.triangles.end())) return false;
+    const auto opposite = other->faceIndex;
+    if (!Press(role->arm) || !ListedFace(w, parent, opposite)) return false;
+    if (!Explain("Selecting a second face in the left pane retains both source roles",
+        selectedFaceIndices() == std::vector<std::size_t>{initial.front(), opposite}
+        && role->list->count() == 2 && role->list->isVisible()
+        && role->list->item(0)->text() != role->list->item(1)->text())) return false;
+    const auto secondRow = role->list->visualItemRect(role->list->item(1)).center();
+    if (!Mouse(*role->list->viewport(), secondRow) || !Press(role->remove)) return false;
+    if (!Explain("Removing one face preserves its sibling and original body",
+        selectedFaceIndices() == initial && role->list->count() == 1)) return false;
+    if (!Press(role->arm) || !ListedFace(w, parent, opposite)) return false;
+    if (!Press(role->arm) || !Pick(w, "part0", false)) return false;
+    if (!Explain("Picking the first face again in 3D removes only that source",
+        selectedFaceIndices() == std::vector<std::size_t>{opposite})) return false;
+    if (!Press(role->arm) || !Pick(w, "part0", false)) return false;
+    if constexpr (withContact) {
+        if (!Choose(w.findChild<QComboBox*>("thickenContactStop"),QStringLiteral("面に触れたら止める")))
+            return false;
+        if (!Explain("Contact stop preserves both independently selected sources", selectedFaceIndices().size() == 2))
+            return false;
+    }
+    const auto originalParts = w.Session().GetDocument().Snapshot().entities;
+    const auto count = [&] {
+        const auto snapshot = w.Session().GetDocument().Snapshot();
+        return std::count_if(snapshot.entities.begin(), snapshot.entities.end(), [](const auto& entity) {
+            return entity.kind == domain::EntityKind::Part;
+        });
+    };
+    const auto before = count();
+    if (!Key(w.Viewport(), Qt::Key_Return) || !Explain("Two selected faces produce two parts", count() == before+2))
+        return false;
+    std::vector<double> newHeights;
+    for (const auto& view : w.Viewport().ShapeViews()) {
+        const auto* entry = w.Session().GetDocument().FindEntity(view.entityId);
+        if (entry && entry->kind == domain::EntityKind::Part
+            && std::none_of(originalParts.begin(), originalParts.end(), [&](const auto& original) { return original.id == view.entityId; }))
+            newHeights.push_back((view.mesh.minimum.z + view.mesh.maximum.z) * .5);
+    }
+    if (!Explain("The two parts are on opposite sides of the source body",
+        newHeights.size() == 2 && std::abs(newHeights[0]-newHeights[1]) > 0.1)) return false;
+    if (!Key(w.Viewport(), Qt::Key_Z, Qt::ControlModifier) || !Explain("One Undo removes both additions", count() == before))
+        return false;
+    if (!Key(w.Viewport(), Qt::Key_Y, Qt::ControlModifier) || !Explain("One Redo restores both additions", count() == before+2))
+        return false;
+    if (!w.SaveAndReopen(withContact ? "two-thickness-faces-with-contact.kcd2" : "two-thickness-faces-same-part.kcd2"))
+        return false;
+    return Explain("Both resulting parts and the source body reopen", count() == before+2
+        && w.Session().GetDocument().FindEntity(parent) != nullptr);
+}
+
+
 bool ShellListedFace(V2MainWindow& w)
 {
     if (!Fixture(w) || !Ribbon(w, "part.shell")) return false;
@@ -829,6 +911,8 @@ std::vector<SelfTestCase> SelectionRouteCases() {
         {"HP-SELECT point invalid input stale click and tool transition",PointRejectAndStale},
         {"HP-SELECT grid origin accepts explicit tree point",GridPoint},
         {"HP-SELECT shell opening face matches tree and viewport after reopen", ShellListedFace},
+        {"HP-SELECT thickness keeps two faces from one part",ThickenTwoFacesOfOnePart<false>},
+        {"HP-SELECT thickness keeps two faces through automatic contact stop",ThickenTwoFacesOfOnePart<true>},
         {"HP-SELECT output surface reference picks release temporary faces",OutputFaceOwnership}});
     return cases;
 }

@@ -42,10 +42,10 @@ void AppendTransformGhost(const V2Viewport& view,const kachakacha::v2::app::Draw
     hover.preview.clear();
     const auto delta=TransformDragDelta(view,session,hover,panel,cursorDelta);
     if(!delta)return;
-    // ApplyTransformPlan acts on entire entity IDs, including a partially picked wire.
     std::unordered_set<base::EntityId> selected(selection.entityIds.begin(),selection.entityIds.end());
     for(const auto& id:selection.entityIds)for(const auto& curve:SourceWireCurves(session.GetDocument(),session.Scene(),id))
-        hover.preview.push_back(geometry::TranslateCurve(curve.segment,*delta));
+        if(app::IsCurveSelected(selection,id,curve.segmentId))
+            hover.preview.push_back(geometry::TranslateCurve(curve.segment,*delta));
     for(const auto& shape:view.ShapeViews())if(selected.contains(shape.entityId))for(const auto& edge:shape.mesh.edges){
         if(edge.size()<2)continue;auto points=edge;for(auto& p:points)p=p+*delta;
         for(std::size_t i=1;i<points.size();++i){const auto curve=geometry::CurveSegment::MakeLine(points[i-1],points[i]);

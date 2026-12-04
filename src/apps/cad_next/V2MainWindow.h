@@ -530,9 +530,9 @@ public:
         const QString& labelJa, bool consumesFirstOnly, bool consumesInputs = true, bool perWire = false);
     void RunWireTransformEach(const kachakacha::v2::domain::TransformWireDefinition& definition,
         const QString& labelJa, bool consumesInputs);
-    [[nodiscard]] bool TransformOneWire(
-        const kachakacha::v2::domain::TransformWireDefinition& definition,
-        kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource);
+    [[nodiscard]] bool TransformOneWire(const kachakacha::v2::domain::TransformWireDefinition& definition,
+        kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource,
+        const kachakacha::v2::app::SelectionSet& selection);
     [[nodiscard]] bool TransformOnePart(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         const kachakacha::v2::base::EntityId& partId, const QString& labelJa, bool replacesSource);

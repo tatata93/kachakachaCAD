@@ -23,7 +23,7 @@ bool PointerGrabsSelection(const modeling::SnapScene& scene, const SelectionSet&
     }
     // 拾えたものが、いま選んでいるものでなければ掴みではない。
     // ここを「拾えたら掴み」にすると、隣の線を選び直せなくなる。
-    return IsSelected(selection, picked->entityId);
+    return IsCurveSelected(selection, picked->entityId, picked->segmentId);
 }
 
 bool DragIsFarEnough(double dxPx, double dyPx) noexcept

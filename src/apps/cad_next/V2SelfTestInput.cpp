@@ -18,6 +18,7 @@
 #include "kachakacha/modeling/ToolController.h"
 #include "kachakacha/view/ViewOrientation.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -355,6 +356,32 @@ namespace {
     return false;
 }
 
+bool SameWireIdentities(const document::DocumentSnapshot& before, const document::Document& after)
+{
+    if (before.entities.size() != after.Snapshot().entities.size()
+        || before.features.size() != after.Snapshot().features.size()) return false;
+    for (const auto& entity : before.entities) {
+        if (entity.kind != domain::EntityKind::Wire) continue;
+        const auto* current = after.FindEntity(entity.id);
+        if (!current || current->visibility != entity.visibility || current->createdBy != entity.createdBy
+            || current->groupId != entity.groupId) return false;
+    }
+    return true;
+}
+
+bool SameCurvePositions(const modeling::SnapScene& before, const modeling::SnapScene& after)
+{
+    if (before.curves.size() != after.curves.size()) return false;
+    for (const auto& curve : before.curves) {
+        const auto found = std::find_if(after.curves.begin(), after.curves.end(), [&](const auto& row) {
+            return row.entityId == curve.entityId && row.segmentId == curve.segmentId;
+        });
+        if (found == after.curves.end() || (found->segment.StartPoint() - curve.segment.StartPoint()).Length() > 1.e-9
+            || (found->segment.EndPoint() - curve.segment.EndPoint()).Length() > 1.e-9) return false;
+    }
+    return true;
+}
+
 [[nodiscard]] bool CaseTransformToolsActuallyMove(V2MainWindow& window)
 {
     // 移動・コピー・ミラー・回転は、道具箱にありながら何もしていなかった。
@@ -372,17 +399,12 @@ namespace {
             window.Session().GetDocument().Snapshot(),
             kachakacha::v2::domain::EntityKind::Wire));
     };
-    const auto wireCount = [&window] {
-        int count = 0;
-        for (const auto& entity : window.Session().GetDocument().Snapshot().entities) {
-            // 見えているものだけ数える。消せなかった線は隠して残るので、
-            // 全部数えると「消えていない」と読み違える。
-            if (entity.kind == kachakacha::v2::domain::EntityKind::Wire
-                && entity.visibility == kachakacha::v2::domain::Visibility::Visible) {
-                ++count;
-            }
-        }
-        return count;
+    const auto& document = window.Session().GetDocument();
+    const auto wireCount = [&document] {
+        const auto& entities = document.Snapshot().entities;
+        return std::count_if(entities.begin(), entities.end(), [](const auto& entity) {
+            return entity.kind == domain::EntityKind::Wire && entity.visibility == domain::Visibility::Visible;
+        });
     };
     // 2点置いて変換を確定させる。画面を通すので、通す道はUIと同じ。
     const auto placeTwo = [&viewport] {
@@ -391,38 +413,25 @@ namespace {
     };
 
     selectAll();
-    const int before = wireCount();
-    const std::uint64_t revision = window.Session().GetDocument().Revision();
-    const std::size_t featuresBefore = window.Session().GetDocument().Snapshot().features.size();
+    const auto before = document.Snapshot();
+    const auto sceneBefore = window.Session().Scene();
     window.SelectTool(DrawingTool::Move);
     placeTwo();
-    if (!Explain("移動で文書が変わる",
-            window.Session().GetDocument().Revision() != revision)) {
-        return false;
-    }
-    if (!Explain((std::string("移動は本数を増やさない(") + std::to_string(before)
-                     + " → " + std::to_string(wireCount()) + ")").c_str(),
-            wireCount() == before)) {
-        return false;
-    }
+    const auto moved = window.Session().Scene();
+    if (!Explain("移動は隠しワイヤーを作らず、選んだIDの座標を変える",
+            SameWireIdentities(before, document) && !SameCurvePositions(sceneBefore, moved))) return false;
     // 何本動かしても 1 回の元に戻すで動かす前へ戻る(1 本ずつ戻していた)。やり直しも 1 回。
     window.RunCommand("edit.undo");
-    if (!Explain((std::string("1 回の元に戻すで動かす前へ戻る(作り方 ") + std::to_string(featuresBefore)
-                     + " → " + std::to_string(window.Session().GetDocument().Snapshot().features.size())
-                     + ")").c_str(),
-            window.Session().GetDocument().Snapshot().features.size() == featuresBefore
-                && wireCount() == before)) {
-        return false;
-    }
+    if (!Explain("1 回の元に戻すで動かす前へ戻る",
+            SameWireIdentities(before, document) && SameCurvePositions(sceneBefore, window.Session().Scene()))) return false;
     window.RunCommand("edit.redo");
     if (!Explain("1 回のやり直しで動かした後へ戻る",
-            window.Session().GetDocument().Snapshot().features.size() > featuresBefore
-                && wireCount() == before)) {
+            SameWireIdentities(before, document) && SameCurvePositions(moved, window.Session().Scene()))) {
         return false;
     }
 
     selectAll();
-    const int beforeCopy = wireCount();
+    const auto beforeCopy = wireCount();
     window.SelectTool(DrawingTool::Copy);
     placeTwo();
     // 1本につき1本ずつ増える。まとめて1本にしない。
@@ -433,7 +442,7 @@ namespace {
     }
 
     selectAll();
-    const int beforeMirror = wireCount();
+    const auto beforeMirror = wireCount();
     window.SelectTool(DrawingTool::Mirror);
     placeTwo();
     if (!Explain((std::string("ミラーも本数が倍になる(") + std::to_string(beforeMirror)
@@ -444,7 +453,7 @@ namespace {
 
     // 回転は3点。中心・始まりの向き・終わりの向き。
     selectAll();
-    const int beforeRotate = wireCount();
+    const auto beforeRotate = wireCount();
     const std::uint64_t rotateFrom = window.Session().GetDocument().Revision();
     window.SelectTool(DrawingTool::Rotate);
     viewport.ClickAt(QPointF(viewport.width() * 0.5, viewport.height() * 0.5));
@@ -615,8 +624,10 @@ namespace {
     if (!Explain("線が残っている", !curves.empty())) {
         return false;
     }
-    return Explain("直線のままである",
-        curves.front().segment.Kind() == kachakacha::v2::geometry::CurveKind::Line);
+    return Explain("ワイヤーと区間のIDを保ったまま直線の制御点を動かす",
+        curves.front().segment.Kind() == geometry::CurveKind::Line
+            && curves.front().entityId == shown.front().entityId
+            && curves.front().segmentId == shown.front().segmentId);
 }
 
 [[nodiscard]] bool CaseControlPointsOnlyOnSelected(V2MainWindow& window)

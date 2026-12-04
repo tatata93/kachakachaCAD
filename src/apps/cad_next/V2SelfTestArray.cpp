@@ -128,6 +128,46 @@ bool CaseArrayToolFirstRole(V2MainWindow& window)
     return Explain("対象を後から選んで配列を確定できる",CountOfKind(window,EntityKind::Wire)==2);
 }
 
+bool CaseArrayCopiesOnlySelectedSegment(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    window.SetArrayChooser(nullptr);
+    const auto a = geometry::CurveSegment::MakeLine({0, 0, 0}, {30, 0, 0}).Value();
+    const auto b = geometry::CurveSegment::MakeLine({30, 0, 0}, {30, 15, 0}).Value();
+    const auto source = window.AddPlainWire({a, b}, "配列元", false);
+    if (source.IsNil() || !window.SaveAndReopen("array-selected-segment.kcd2")) return false;
+    auto& viewport = window.Viewport();
+    viewport.SetViewDirection(ViewDirection::Top);
+    viewport.FitToDocument();
+    window.RunCommand("selection.activate");
+    const auto point = viewport.Mapping().Project(a.Evaluate(0.5));
+    if (!point) return false;
+    viewport.SelectAt({point->x, point->y}, Qt::NoModifier);
+    if (!Explain("3Dで1区間だけを選ぶ", viewport.Selection().ordered.size() == 1
+            && viewport.Selection().ordered.front().segmentId.has_value())) return false;
+    for (const auto* command : {"wire.array_linear", "wire.array_circular"}) {
+        window.RunCommand(command);
+        window.ArrayDock().SetCountTyped(3);
+        if (!window.ArrayDock().ClickConfirm()) return false;
+        const auto& snapshot = window.Session().GetDocument().Snapshot();
+        int added = 0;
+        for (const auto& feature : snapshot.features) {
+            const auto* wire = std::get_if<domain::CreateWireDefinition>(&feature.definition);
+            if (!wire || feature.outputs.empty() || feature.outputs.front().entityId == source) continue;
+            if (!Explain("写したワイヤーに選んだ区間だけがあり、元ワイヤーへの参照がない",
+                    wire->segments.size() == 1 && feature.inputEntityIds.empty())) return false;
+            ++added;
+        }
+        if (!Explain("直線・円形とも2本を追加する", added == 2)) return false;
+        window.RunCommand("edit.undo");
+        if (!Explain("1回の取り消しで元の2区間だけに戻る", window.Session().Scene().curves.size() == 2)) return false;
+        window.RunCommand("selection.activate");
+        viewport.SetSelection({});
+        viewport.SelectAt({point->x, point->y}, Qt::NoModifier);
+    }
+    return true;
+}
+
 bool CaseCornerRolesRetainOther(V2MainWindow& window)
 {
     window.RunCommand("file.new");DrawOneLine(window);DrawOneLine(window);
@@ -156,6 +196,7 @@ std::vector<SelfTestCase> ArrayCases()
 {
     return {
         {"HP-AR-03 tool first explicit source role",CaseArrayToolFirstRole},
+        {"HP-AR-04 配列は選択区間を独立したワイヤーとして複写する", CaseArrayCopiesOnlySelectedSegment},
         {"HP-CA-ROLE reverse order and clear retain other",CaseCornerRolesRetainOther},
         {"HP-AR-01 配列の棚で個数を決めて確定すると並び、1回の取り消しで戻る",
             CaseLinearArrayShelfPlacesCopies},

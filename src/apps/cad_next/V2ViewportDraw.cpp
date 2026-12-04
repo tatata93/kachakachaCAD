@@ -466,9 +466,6 @@ void V2Viewport::DrawDocument(QPainter& painter) const
         bool started = false;
         AppendCurve(path, curve.segment, started);
         if (!started) return;
-        // 「選択だけ」と、掴んで動かす影は **物体単位** で見る。
-        // 線分1本を選んだだけで折れ線の残りが消えたり、片方だけ動いて見えたりすると、
-        // 実際に動くもの(物体まるごと)と画面が食い違う。
         const bool entitySelected = selection.Entity(curve.entityId);
         // 意味状態は core が決める(app/SemanticState)。
         // 選んだ線分だけが Selected になり、同じワイヤーの残りは通常表示のままになる。
@@ -502,7 +499,7 @@ void V2Viewport::DrawDocument(QPainter& painter) const
             DrawHighlightOutline(painter,path,width,role.has_value(),SemanticColor(state),style);
         painter.setPen(QPen(color, width, style, Qt::RoundCap, Qt::RoundJoin));
         painter.drawPath(path);
-        if (entitySelected && bodyDrag_.active && bodyDrag_.gesture.IsDrag()) {
+        if (state == SemanticState::Selected && bodyDrag_.active && bodyDrag_.gesture.IsDrag()) {
             // 掴んでいる間の行き先を出す。元の線はそのまま残して、両方見せる。
             // 出さないと、離すまでどこへ行くのか分からない。
             QPainterPath ghost;

@@ -573,8 +573,9 @@ bool V2MainWindow::CommitNumericWireEdit(kachakacha::v2::base::EntityId entityId
 
     const std::string label = "線を数値で直す";
     auto transaction = std::make_unique<document::Document::Transaction>(document, label);
+    // 数値編集の結果は曲線そのものを保存する。編集前の投影元などを再評価する入力にはしない。
     const auto changed = document.Run(UpdateFeatureDefinitionCommand(
-        feature.id, edited, feature.inputEntityIds, label));
+        feature.id, edited, {}, label));
     if (!changed.committed) {
         ReportDiagnostics(changed.diagnostics);
         return false;

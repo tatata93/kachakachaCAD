@@ -115,7 +115,7 @@ bool V2MainWindow::TransformOneEntity(
     if (entity != nullptr && entity->kind == kachakacha::v2::domain::EntityKind::Part) {
         return TransformOnePart(definition, entityId, labelJa, false);
     }
-    return TransformOneWire(definition, entityId, labelJa, false);
+    return TransformOneWire(definition, entityId, labelJa, false, viewport_->Selection());
 }
 
 //! 並べられたら真(棚の道はこれで棚を片付ける。断ったときは棚を残して直させる)。

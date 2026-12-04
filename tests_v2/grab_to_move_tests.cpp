@@ -81,6 +81,26 @@ KACHA_V2_TEST(grab_to_move, 何も選んでいなければ掴めない)
         "掴むものが無い");
 }
 
+KACHA_V2_TEST(grab_to_move, 同じワイヤーの未選択区間からは掴めない)
+{
+    using namespace kachakacha::v2;
+    base::DeterministicIdGenerator ids;
+    const auto wire = ids.NextTyped<base::IdKind::Entity>();
+    const auto first = ids.NextTyped<base::IdKind::Segment>();
+    const auto second = ids.NextTyped<base::IdKind::Segment>();
+    auto scene = SceneWithOneLine(wire, first);
+    const auto line = geometry::CurveSegment::MakeLine({-20.0, 10.0, 0.0}, {20.0, 10.0, 0.0});
+    scene.curves.push_back({wire, second, line.Value(), false});
+    app::SelectionRef ref;
+    ref.entityId = wire;
+    ref.kind = app::SelectionElementKind::Edge;
+    ref.segmentId = first;
+    const SelectionSet selection{{wire}, {ref}};
+    const auto tolerance = GeometryTolerance::Default();
+    Require(PointerGrabsSelection(scene, selection, TopView(), {500.0, 500.0}, tolerance), "選んだ区間を掴む");
+    Require(!PointerGrabsSelection(scene, selection, TopView(), {500.0, 400.0}, tolerance), "同じワイヤーでも未選択区間は選び直せる");
+}
+
 KACHA_V2_TEST(grab_to_move, 線から離れたところは掴めない)
 {
     kachakacha::v2::base::DeterministicIdGenerator ids;

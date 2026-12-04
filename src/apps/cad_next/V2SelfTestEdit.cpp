@@ -37,6 +37,7 @@
 
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <string>
 
 namespace kachakacha::v2::selftest {
@@ -636,6 +637,67 @@ bool CaseDependentPartialWire(V2MainWindow& w) {
     w.RunCommand("edit.redo");return CountOfKind(w,EntityKind::Part)==0&&w.SaveAndReopen("delete-source-edge-and-solid.kcd2");
 }
 
+bool CaseMoveWireWithDependentPart(V2MainWindow& w)
+{
+    using namespace kachakacha::v2;
+    w.RunCommand("file.new");
+    if (!DrawRectangleByHand(w)) return false;
+    auto& viewport = w.Viewport();
+    const auto original = w.Session().Scene().curves;
+    if (original.size() != 4) return false;
+    const auto wire = original.front().entityId;
+    const auto selectWhole = [&] { app::SelectionSet selection; selection.entityIds = {wire}; viewport.SetSelection(selection); };
+    selectWhole();
+    w.RunCommand("part.extrude");
+    w.ConfirmExtrude();
+    if (!Explain("移動の検査用に閉じた押し出しを作る", CountOfKind(w, EntityKind::Part) == 1)) return false;
+    const auto leftExtent = [&] {
+        double x = std::numeric_limits<double>::infinity();
+        for (const auto& shape : viewport.ShapeViews()) for (const auto& triangle : shape.mesh.triangles)
+            for (const auto& point : triangle.points) x = std::min(x, point.x);
+        return x;
+    };
+    const double before = leftExtent();
+    if (!std::isfinite(before)) return false;
+    const auto move = [&] {
+        const auto p = viewport.Mapping().Project({0., 0., 0.});
+        const auto q = viewport.Mapping().Project({11., 0., 0.});
+        if (!p || !q) return false;
+        viewport.SetSnapSuppressed(true);
+        w.SelectTool(modeling::DrawingTool::Move);
+        viewport.ClickAt({p->x, p->y});
+        viewport.ClickAt({q->x, q->y});
+        viewport.SetSnapSuppressed(false);
+        return true;
+    };
+    selectWhole();
+    if (!move() || !Explain("閉じた輪郭と参照先の立体がともに11 mm動く", std::abs(leftExtent() - before - 11.) < 1.e-8
+            && w.Session().Scene().curves.front().entityId == wire)) return false;
+    w.RunCommand("edit.undo");
+    if (!Explain("1回戻すと立体も元位置に戻る", std::abs(leftExtent() - before) < 1.e-8)) return false;
+    const auto& entities = w.Session().GetDocument().Snapshot().entities;
+    const auto part = std::find_if(entities.begin(), entities.end(), [](const auto& entity) {
+        return entity.kind == EntityKind::Part;
+    });
+    if (part == entities.end()) return false;
+    app::SelectionSet mixed;
+    mixed.entityIds = {wire, part->id};
+    viewport.SetSelection(mixed);
+    const auto bothRevision = w.Session().GetDocument().Revision();
+    if (!move() || !Explain("輪郭と参照先の立体を同時に変換する場合は二重適用を防ぐ",
+            w.Session().GetDocument().Revision() == bothRevision && std::abs(leftExtent() - before) < 1.e-8)) return false;
+    w.RunCommand("selection.activate");
+    const auto pick = viewport.Mapping().Project(original.front().segment.Evaluate(.5));
+    if (!pick) return false;
+    viewport.SelectAt({pick->x, pick->y}, Qt::NoModifier);
+    if (!Explain("押し出しの元輪郭を1区間だけ選ぶ", viewport.Selection().ordered.size() == 1
+            && viewport.Selection().ordered.front().segmentId == original.front().segmentId)) return false;
+    const auto revision = w.Session().GetDocument().Revision();
+    return move() && Explain("閉じた輪郭を壊す移動は中止し、ワイヤーと立体を保つ",
+        w.Session().GetDocument().Revision() == revision && std::abs(leftExtent() - before) < 1.e-8
+            && w.Session().Scene().curves.front().segment.StartPoint() == original.front().segment.StartPoint());
+}
+
 bool CaseOwnerSectionDisplay(V2MainWindow& w) {
     if(!w.OpenDocumentFile(qEnvironmentVariable("KACHACAD_SECTION_OWNER_FILE")))return false;
     w.resize(1440,900);QApplication::processEvents();
@@ -662,6 +724,7 @@ bool CaseOwnerSectionDisplay(V2MainWindow& w) {
 std::vector<SelfTestCase> EditCases()
 {
     std::vector<SelfTestCase> cases={
+        {"HP-MOVE-01 ワイヤー移動で立体の参照を保ち、輪郭を壊す変更を戻す", CaseMoveWireWithDependentPart},
         {"HP-DEL-10 source edge deletion removes dependent solid after confirmation",CaseDependentPartialWire},
         {"HP-DEL-08 dependent deletion shows preview and supports cancel Undo Redo",CaseDependentDeletePreview},
         {"HP-DEL-09 actual Delete key bypasses untyped cursor panel",CaseDeleteKeyRouting},

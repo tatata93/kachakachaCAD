@@ -7,7 +7,9 @@
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
 
 #ifdef KACHACAD_V2_WITH_OCCT
+#include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -15,20 +17,26 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepFilletAPI_MakeFillet.hxx>
+#include <BRepGProp.hxx>
 #include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
 #include <Geom_BezierSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <GCE2d_MakeSegment.hxx>
+#include <GProp_GProps.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Edge.hxx>
 #include <TopExp.hxx>
+#include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Cylinder.hxx>
@@ -38,9 +46,11 @@
 #include <gp_Trsf.hxx>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <span>
 
 namespace {
 using namespace kachakacha::v2;
@@ -50,6 +60,15 @@ using test::RequireNear;
 
 enum class ShapeKind { Plane, Curved };
 enum class Operation { Extrusion, Thickness };
+
+constexpr std::array kDefaultUs{.13,.27,.51,.74,.91};
+constexpr std::array kDefaultVs{.12,.37,.61,.87};
+
+struct RaySamples {
+    double distanceMm = .30;
+    std::span<const double> us = kDefaultUs;
+    std::span<const double> vs = kDefaultVs;
+};
 
 TopoDS_Face TestFace(ShapeKind shape, double low, double high, double z)
 {
@@ -93,26 +112,26 @@ std::string FailureOf(const auto& result)
 }
 
 base::Result<KernelShapeHandle> Run(Operation op, KernelShapeHandle source,
-    const std::vector<kernel::ContactStopTarget>& targets)
+    const std::vector<kernel::ContactStopTarget>& targets, double distanceMm = .30)
 {
     using Result = base::Result<KernelShapeHandle>;
     using namespace kernel;
     const geometry::GeometryTolerance tolerance;
     if (op == Operation::Thickness) {
-        const auto thick = ThickenUntilContact(source,.30,fabrication::ThicknessPlacement::Outside,
+        const auto thick = ThickenUntilContact(source,distanceMm,fabrication::ThicknessPlacement::Outside,
             targets,tolerance,false);
         return thick.HasValue() ? Result::Success(thick.Value().handle) : Result::Failure(thick.Diagnostics());
     }
-    const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,.30,tolerance);
+    const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,distanceMm,tolerance);
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
-    const auto clipped = StopExtrusionAtContacts(nominal.Value(),{0,0,1},.30,targets,tolerance);
+    const auto clipped = StopExtrusionAtContacts(nominal.Value(),{0,0,1},distanceMm,targets,tolerance);
     for (const auto& part : nominal.Value().parts) ReleaseShape(part.handle);
     return clipped.HasValue()
         ? Result::Success(clipped.Value().parts.front().handle) : Result::Failure(clipped.Diagnostics());
 }
 
 void VerifyRays(const TopoDS_Face& source, const std::vector<TopoDS_Shape>& targets, KernelShapeHandle generated,
-    Operation op, bool partial)
+    Operation op, bool partial, RaySamples samples = {})
 {
     TopoDS_Shape result;
     Require(kernel::LookupShape(generated,result),"native output geometry");
@@ -132,7 +151,7 @@ void VerifyRays(const TopoDS_Face& source, const std::vector<TopoDS_Shape>& targ
     std::vector<int> closest(stops.size());
     int hit=0, untouched=0;
     double sumSquared=0, worst=0;
-    for (double u : {.13,.27,.51,.74,.91}) for (double v : {.12,.37,.61,.87}) {
+    for (double u : samples.us) for (double v : samples.vs) {
         gp_Pnt p;
         gp_Vec du,dv;
         surface.D1(std::lerp(u0,u1,u),std::lerp(v0,v1,v),p,du,dv);
@@ -140,11 +159,11 @@ void VerifyRays(const TopoDS_Face& source, const std::vector<TopoDS_Shape>& targ
         if (source.Orientation()==TopAbs_REVERSED) normal.Reverse();
         const auto travel = op == Operation::Thickness ? gp_Dir(normal) : gp_Dir(0,0,1);
         const gp_Lin ray(p,travel);
-        double expected=.30;
+        double expected=samples.distanceMm;
         std::size_t nearest=stops.size();
         for (std::size_t i=0;i<stops.size();++i) {
             auto& stop=*stops[i];
-            stop.Perform(ray,1e-7,.30);
+            stop.Perform(ray,1e-7,samples.distanceMm);
             if (stop.NbPnt()>0 && stop.WParameter(1)<expected) {
                 expected=stop.WParameter(1);
                 nearest=i;
@@ -152,7 +171,7 @@ void VerifyRays(const TopoDS_Face& source, const std::vector<TopoDS_Shape>& targ
         }
         if (nearest<stops.size()) { ++hit; ++closest[nearest]; }
         else ++untouched;
-        produced.Perform(ray,-1e-5,.30001);
+        produced.Perform(ray,-1e-5,samples.distanceMm+1e-5);
         Require(produced.NbPnt()==2,"each retained ray has a start and just one end");
         const double error=std::max(std::abs(produced.WParameter(1)),std::abs(produced.WParameter(2)-expected));
         RequireNear(error,0,1e-6,"ray stays on its original surface and terminates at first actual contact");
@@ -512,6 +531,49 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, ClosedSphereWithoutPhysicalBoundaryAnd
             const auto result=Run(op,input,{{stop,{}}});
             Require(result.HasValue(),FailureOf(result));
             VerifyRays(face,{target},result.Value(),op,true);
+        }
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, PeriodicSolidShadowAcrossEquatorInBothOrders)
+{
+    const auto face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(), gp_Dir(0,0,1)), -5,5,-4,4).Face();
+    const auto ring = BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(.1,.15,.31),gp_Dir(0,0,1)),1.5,.22).Shape();
+    const auto cylinder = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(1.1,0,.16),gp_Dir(0,0,1)),1.4,.4).Shape();
+    BRepFilletAPI_MakeFillet fillet(cylinder);
+    for (TopExp_Explorer edges(cylinder,TopAbs_EDGE); edges.More(); edges.Next()) {
+        const auto edge=TopoDS::Edge(edges.Current());
+        if (BRepAdaptor_Curve(edge).GetType()==GeomAbs_Circle) fillet.Add(.04,edge);
+    }
+    fillet.Build();
+    Require(fillet.IsDone(),"rounded solid available for the periodic shadow comparison");
+    const std::vector<TopoDS_Shape> stops{ring,fillet.Shape()};
+    const auto source = kernel::StoreShape(face);
+    std::vector<kernel::ContactStopTarget> targets;
+    for (const auto& stop : stops) targets.push_back({kernel::StoreShape(stop),{}});
+
+    std::array<double,29> us{};
+    std::array<double,23> vs{};
+    for (std::size_t i=0; i<us.size(); ++i) us[i]=(i+.37)/us.size();
+    for (std::size_t i=0; i<vs.size(); ++i) vs[i]=(i+.61)/vs.size();
+    const RaySamples samples{.5,us,vs};
+    for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+        for (int order=0; order<2; ++order) {
+            const auto result = Run(op,source,targets,samples.distanceMm);
+            Require(result.HasValue(),FailureOf(result));
+            VerifyRays(face,stops,result.Value(),op,true,samples);
+            TopoDS_Shape output;
+            Require(kernel::LookupShape(result.Value(),output),"trimmed stock remains present");
+            for (const auto& stop : stops) {
+                BRepAlgoAPI_Common common(output,stop);
+                Require(common.IsDone() && !common.HasErrors(),"intersection with each stop remains measurable");
+                GProp_GProps amount;
+                BRepGProp::VolumeProperties(common.Shape(),amount);
+                RequireNear(amount.Mass(),0,1e-8,"no shared volume with either rounded solid");
+            }
+            kernel::ReleaseShape(result.Value());
+            std::reverse(targets.begin(),targets.end());
         }
     }
     kernel::ClearShapeCache();

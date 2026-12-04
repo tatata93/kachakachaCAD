@@ -73,6 +73,7 @@
 #include <gp_Lin.hxx>
 #include <gp_Mat.hxx>
 #include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Trsf.hxx>
 #include <math_DirectPolynomialRoots.hxx>
 #endif
@@ -369,6 +370,16 @@ std::optional<std::vector<TopoDS_Face>> ShadowProfiles(const TopoDS_Face& face,
         const auto sphere=surface.Sphere();
         const double reach=sphere.Radius()+clearance;
         return SpatialShadowProfiles(face,gp_Pln(sphere.Location(),gp_Dir(*travel)),-reach,reach,reach);
+    }
+    if (surface.GetType() == GeomAbs_Torus) {
+        const auto torus = surface.Torus();
+        const gp_Dir direction(*travel);
+        if (direction.IsParallel(torus.Axis().Direction(), Precision::Angular())) {
+            // The two annular halves project monotonically onto the same ring.
+            // Sweeping across their shared silhouette would omit material on some rays.
+            const double reach = torus.MajorRadius() + torus.MinorRadius() + clearance;
+            return SpatialShadowProfiles(face, gp_Pln(torus.Location(), direction), -reach, reach, reach);
+        }
     }
     double u0,u1,v0,v1;
     BRepTools::UVBounds(face,u0,u1,v0,v1);

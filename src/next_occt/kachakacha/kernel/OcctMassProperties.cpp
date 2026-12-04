@@ -689,11 +689,14 @@ std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, 
             AddClosedTrimFace(face, origin, byTrim, radial);
         const double volume = byTrim.value[0];
         const double disagreement = std::abs(volume-radial.value[0]) + byTrim.error[0] + radial.error[0];
-        if (!std::isfinite(volume) || !std::isfinite(disagreement)
-            || disagreement > std::max(1e-10, std::abs(volume)*1e-8)) return std::nullopt;
+        if (!std::isfinite(volume) || !std::isfinite(disagreement)) return std::nullopt;
+        // Finite face terms can be reused when this reference point needs a
+        // fallback. The next query folds them at its own origin and checks
+        // the new disagreement before accepting a volume.
         if (!gapBudgetMm && !hit && !measured.brep.empty() && measured.brep.size() <= 512 * 1024
             && measured.faces.size() <= 256)
             recent = std::move(measured);
+        if (disagreement > std::max(1e-10, std::abs(volume)*1e-8)) return std::nullopt;
         return IntegratedProperties(Integral{volume}, origin, false);
     } catch (const Standard_Failure&) {
         return std::nullopt;

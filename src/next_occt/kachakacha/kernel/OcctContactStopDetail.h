@@ -47,6 +47,7 @@ struct StoppedShape {
 };
 
 double Area(const TopoDS_Shape& shape);
+TopoDS_Shape FacesOf(const TopoDS_Shape& shape);
 std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);
@@ -56,6 +57,11 @@ std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoD
 
 bool AppendGuideShadowCutters(const TopoDS_Shape& stock, const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance, NCollection_List<TopoDS_Shape>& cutters);
+
+bool CutLinearShadow(TopoDS_Shape& stock, const TopoDS_Face& face, const gp_Vec& travel, double tolerance);
+
+std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance);
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,

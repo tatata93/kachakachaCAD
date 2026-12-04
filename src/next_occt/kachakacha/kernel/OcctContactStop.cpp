@@ -89,21 +89,11 @@ base::Diagnostic Failure(const char* detail)
 using detail::AddContactOwner;
 using detail::Area;
 using detail::ContactBoundsInFrame;
+using detail::FacesOf;
 using detail::OnlySolid;
 using detail::Perform;
 using detail::ShapeGuard;
 using detail::StoppedShape;
-
-TopoDS_Shape FacesOf(const TopoDS_Shape& shape)
-{
-    BRep_Builder builder;
-    TopoDS_Compound faces;
-    builder.MakeCompound(faces);
-    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> mapped;
-    TopExp::MapShapes(shape, TopAbs_FACE, mapped);
-    for (int i = 1; i <= mapped.Extent(); ++i) builder.Add(faces, mapped(i));
-    return faces;
-}
 
 enum class Contact { None, Hit, Failed };
 
@@ -1306,7 +1296,20 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const double fallbackThickness = nominal.Value().corrected ? 0 :
         (placement == fabrication::ThicknessPlacement::Inside ? -thickness : thickness);
     auto stopped = TrimAtContacts(shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness);
+    auto contactStock = shape;
     const auto* travel = std::get_if<gp_Vec>(&sweep);
+    if (!stopped.HasValue() && travel) {
+        if (const auto start = detail::TrimOccupiedPlanarStart(shape, source, *travel, targets, tolerance.modelLinearMm)) {
+            const auto retry = TrimAtContacts(start->shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness);
+            if (retry.HasValue()) {
+                auto trimmed = retry.Value();
+                trimmed.changed = true;
+                for (auto owner : start->contactOwners) AddContactOwner(trimmed.contactOwners, owner);
+                stopped = Result::Success(std::move(trimmed), retry.Diagnostics());
+                contactStock = start->shape;
+            }
+        }
+    }
     if (source.ShapeType() == TopAbs_FACE && travel && stopped.HasValue() && stopped.Value().changed) {
         const double linear = tolerance.modelLinearMm;
         const auto relief = FindContactRelief(stopped.Value().shape, source, *travel, linear);
@@ -1316,7 +1319,7 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         // same gaps in the valid stock and repeat the original contact trim.
         const bool cutStock = relief->uprightCount > 1;
         const auto axes = std::span{relief->axes};
-        const auto cut = CutContactRelief(cutStock ? shape : stopped.Value().shape,
+        const auto cut = CutContactRelief(cutStock ? contactStock : stopped.Value().shape,
             cutStock ? axes.first(relief->uprightCount) : axes,
             linear, cutStock ? std::numbers::pi / 2 : 0);
         if (!cut) return stopped;
@@ -1345,6 +1348,11 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
 } // namespace
 
 #ifdef KACHACAD_V2_WITH_OCCT
+bool detail::CutLinearShadow(TopoDS_Shape& stock, const TopoDS_Face& face, const gp_Vec& travel, double tolerance)
+{
+    return CutShadow(stock, face, SweepDirection{travel}, tolerance);
+}
+
 bool detail::AppendGuideShadowCutters(const TopoDS_Shape& stock, const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance, NCollection_List<TopoDS_Shape>& cutters)
 {

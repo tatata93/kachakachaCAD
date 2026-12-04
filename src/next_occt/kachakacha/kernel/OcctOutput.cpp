@@ -37,8 +37,10 @@
 #include <Geom_Surface.hxx>
 #include <STEPControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <ShapeAnalysis_ShapeTolerance.hxx>
 #include <Standard_Failure.hxx>
 #include <BRepGProp.hxx>
+#include <BRepLib.hxx>
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include <GProp_GProps.hxx>
 #include <BRepBndLib.hxx>
@@ -331,6 +333,25 @@ std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shap
     if (!StepRetainsSolids(content, source, writer, edges, reason)) return std::string{};
     return content;
 }
+
+std::vector<TopoDS_Shape> ReparameterizeStepBoundaries(const std::vector<TopoDS_Shape>& shapes)
+{
+    auto candidates = shapes;
+    ShapeAnalysis_ShapeTolerance tolerances;
+    bool changed = false;
+    for (auto& candidate : candidates) {
+        if (!TopExp_Explorer(candidate, TopAbs_SOLID).More()) continue;
+        const double allowed = std::max(1.e-7, tolerances.Tolerance(candidate, 1));
+        BRepBuilderAPI_Copy copy(candidate, true, false);
+        auto repaired = copy.Shape();
+        BRepLib::SameParameter(repaired, 1.e-7, true);
+        if (tolerances.Tolerance(repaired, 1) > allowed || !BRepCheck_Analyzer(repaired).IsValid()) continue;
+        candidate = std::move(repaired);
+        changed = true;
+    }
+    return changed ? candidates : std::vector<TopoDS_Shape>{};
+}
+
 gp_Trsf Placement(const OutputPlacement& placement) {
     gp_Trsf trsf;
     if(!placement.keepPosition) {
@@ -481,6 +502,12 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
         if (!content) return Failed<std::string>();
         if (content->empty()) {
             content = CheckedStepText(shapes, true, source, reason);
+            if (!content || content->empty()) {
+                // A Boolean can leave curve parameters that work in the document but fail after
+                // STEP translation. Reconcile them on an export copy and keep the original checks.
+                const auto repaired = ReparameterizeStepBoundaries(shapes);
+                if (!repaired.empty()) content = CheckedStepText(repaired, false, source, reason);
+            }
             if (!content || content->empty()) return Result<std::string>::Failure(base::MakeError(
             "EXP-P003","STEPを再読込すると立体の形または閉鎖性が変わります。",
             "このSTEPは保存しません。元のKCDを保ち、形状を整理するかSTLを選んでください。 "+reason));
@@ -530,6 +557,18 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
                 auto candidate=StlTriangles(retry);
                 if(ClosedStlProblem(candidate).empty()) {
                     triangles=std::move(candidate);
+                    problem.clear();
+                }
+            }
+        }
+        if (!problem.empty() && deflection > 0.) {
+            // A different tessellation can use matching nodes along a trimmed edge.
+            // Keep the smaller deflection only after the same serialized closure check.
+            const auto refined = BuildShapeMesh(handle, deflection * .8);
+            if (refined.HasValue()) {
+                auto candidate = StlTriangles(refined.Value());
+                if (ClosedStlProblem(candidate).empty()) {
+                    triangles = std::move(candidate);
                     problem.clear();
                 }
             }

@@ -1,5 +1,6 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/kernel/OcctContactStop.h"
+#include "kachakacha/kernel/OcctContactStopDetail.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
@@ -17,6 +18,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
@@ -636,6 +638,51 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CylindricalThicknessAtFinitePlanesInBo
         VerifyRays(face,shapes,result.Value().handle,Operation::Thickness,true,samples);
         RequireNear(result.Value().volumeMm3,expectedVolume[i],1.e-4,"volume of the retained cylindrical ring sector");
         kernel::ReleaseShape(result.Value().handle);
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CuttingColumnsOnlyWhereThePlanarStartIsInsideAWholeSolid)
+{
+    const auto face = TestFace(ShapeKind::Plane,0,10,0);
+    const auto source = kernel::StoreShape(face);
+    const auto nominal = Run(Operation::Thickness,source,{},.50);
+    Require(nominal.HasValue(),FailureOf(nominal));
+    TopoDS_Shape stock;
+    Require(kernel::LookupShape(nominal.Value(),stock),"nominal planar stock available");
+    const auto box = [](const gp_Pnt& low,const gp_Pnt& high) {
+        return kernel::StoreShape(BRepPrimAPI_MakeBox(low,high).Solid());
+    };
+    base::DeterministicIdGenerator ids;
+    const auto first=ids.NextTyped<base::IdKind::Entity>();
+    const auto second=ids.NextTyped<base::IdKind::Entity>();
+    const std::vector<kernel::ContactStopTarget> controls{
+        {box({6.,1.,-.20},{7.,9.,0.}),{}},
+        {box({5.1,2.,0.},{5.8,4.,.10}),{}},
+        {box({8.,1.,-.20},{9.,9.,.10}),0},
+        {box({8.,0.,.20},{9.,.9,.40}),{}}};
+    const geometry::GeometryTolerance tolerance;
+    const gp_Vec travel(0,0,.50);
+    Require(!kernel::detail::TrimOccupiedPlanarStart(stock,face,travel,controls,tolerance.modelLinearMm),
+        "coincident caps, a selected individual face and a later contact do not remove starting columns");
+    auto targets=controls;
+    targets.push_back({box({1.,1.,-.20},{3.,7.,.10}),{},first});
+    targets.push_back({box({4.,2.,-.10},{5.,6.,.20}),{},second});
+    const auto result=kernel::detail::TrimOccupiedPlanarStart(stock,face,travel,targets,tolerance.modelLinearMm);
+    Require(result && result->changed && result->contactOwners==std::vector{first,second},
+        "only the parts already surrounding the start are recorded");
+    const auto handle=kernel::StoreShape(result->shape);
+    const auto quality=kernel::CheckSolidForExport(handle,tolerance.modelLinearMm);
+    Require(quality.HasValue() && quality.Value().Ok(),"stock with the occupied columns removed is closed");
+    RequireNear(quality.Value().volumeMm3,42.,1.e-7,"two bounded columns removed through the full nominal thickness");
+    BRepClass3d_SolidClassifier classifier(result->shape);
+    for (const auto& point : {gp_Pnt(2.,4.,.25),gp_Pnt(4.5,3.,.25)}) {
+        classifier.Perform(point,tolerance.modelLinearMm);
+        Require(classifier.State()==TopAbs_OUT,"no material behind an already occupied starting point");
+    }
+    for (const auto& point : {gp_Pnt(6.5,4.,.25),gp_Pnt(5.5,3.,.25),gp_Pnt(8.5,5.,.25),gp_Pnt(8.5,.5,.25)}) {
+        classifier.Perform(point,tolerance.modelLinearMm);
+        Require(classifier.State()==TopAbs_IN,"no published stop semantics change on the remaining stock");
     }
     kernel::ClearShapeCache();
 }

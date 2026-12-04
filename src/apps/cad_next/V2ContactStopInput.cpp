@@ -89,7 +89,8 @@ void V2ContactStopInput::Changed()
 modeling::KernelShapeHandle V2ContactStopInput::Shape(base::EntityId id) const
 {
     const auto key = id.ToString();
-    for (const auto* shapes : {&window_.guideShapes_, &window_.partShapes_}) {
+    // A curved extrusion source may also have a temporary copy of one face in guideShapes_.
+    for (const auto* shapes : {&window_.partShapes_, &window_.guideShapes_}) {
         const auto found = shapes->find(key);
         if (found != shapes->end()) return found->second;
     }
@@ -137,8 +138,8 @@ void V2ContactStopInput::AcceptPick(const std::optional<app::PickCandidate>& pic
 {
     armed_ = false;
     if (!pick) { Refresh(); return; }
-    const auto sameOwner = [&](const Pick& old) { return old.owner == pick->entityId; };
-    const auto found = std::find_if(picks_.begin(), picks_.end(), [&](const Pick& old) {
+    const auto sameOwner = [&](const Reference& old) { return old.owner == pick->entityId; };
+    const auto found = std::find_if(picks_.begin(), picks_.end(), [&](const Reference& old) {
         return sameOwner(old) && (!old.face || old.face == pick->pickedFaceIndex);
     });
     if (found == picks_.end()) {
@@ -169,16 +170,21 @@ base::Diagnostic V2ContactStopInput::NameDiagnosticStops(base::Diagnostic diagno
     return diagnostic;
 }
 
-base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(
-    const std::vector<base::EntityId>& sources) const
+base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(const Sources& sources) const
 {
     using Result = base::Result<Targets>;
     Targets result;
-    const auto isSource = [&](base::EntityId id) { return std::find(sources.begin(), sources.end(), id) != sources.end(); };
+    const auto isSource = [&](base::EntityId id) {
+        return std::any_of(sources.begin(), sources.end(), [&](const auto& source) { return source.owner == id; });
+    };
     if (mode_->currentIndex() == 1) {
         for (const auto& pick : picks_) {
             const auto shape = Shape(pick.owner);
-            if (isSource(pick.owner) || !shape.Valid() || (pick.face && shape.value != pick.handleAtPick.value))
+            const bool overlapsSource = std::any_of(sources.begin(), sources.end(), [&](const auto& source) {
+                return source.owner == pick.owner && (!pick.face || !source.face || source.face == pick.face
+                    || source.handleAtPick.value != shape.value);
+            });
+            if (overlapsSource || !shape.Valid() || (pick.face && shape.value != pick.handleAtPick.value))
                 return Result::Failure(base::MakeError("UI-R030", "停止先を選び直してください。", "元の面とは別の既存面または部品を指定してください。"));
             result.push_back({shape, pick.face, pick.owner});
         }
@@ -201,7 +207,7 @@ void V2ContactStopInput::RememberPreviewTargets(const Targets& targets)
     previewTargets_ = targets;
 }
 
-bool V2ContactStopInput::PreviewTargetsMatch(const std::vector<base::EntityId>& sources) const
+bool V2ContactStopInput::PreviewTargetsMatch(const Sources& sources) const
 {
     const auto current = Resolve(sources);
     return current.HasValue() && std::equal(previewTargets_.begin(),previewTargets_.end(),

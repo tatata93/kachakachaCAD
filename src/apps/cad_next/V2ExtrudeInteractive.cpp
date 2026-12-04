@@ -726,7 +726,7 @@ void V2MainWindow::RefreshExtrudeFromDock()
         extrudeDock_->ShowStatusLines({QStringLiteral("方向の直線を選択するか、0ではない方向を指定してください。")}, false);
         return;
     }
-    RefreshExtrudeStatus(PlanExtrudeFromSelection());
+    RefreshExtrudeStatus(extrudeSnapshot_ ? extrudeSnapshot_->plan : PlanExtrudeFromSelection());
     if (HandleSurfaceExtrude(false) || HandleTargetExtrude(false)) return;
     // 向きが変わったら矢印も向き直す。数字はそのまま。
     kachakacha::v2::app::ExtrudeHandle handle;

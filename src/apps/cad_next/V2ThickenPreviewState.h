@@ -15,6 +15,7 @@
 struct V2ThickenFacePick {
     kachakacha::v2::app::SelectionRef ref;
     std::string brep;
+    kachakacha::v2::modeling::KernelShapeHandle parentAtPick{};
 };
 
 using V2ThickenSourceFaces = std::vector<std::shared_ptr<const V2ThickenFacePick>>;

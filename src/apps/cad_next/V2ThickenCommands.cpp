@@ -123,13 +123,25 @@ void AddThickenMeasurements(kachakacha::v2::app::ThickenPreviewOutcome& outcome,
     outcome.rmsOffsetDeviationMm=std::max(outcome.rmsOffsetDeviationMm,built.rmsOffsetDeviationMm);
 }
 
+V2ContactStopInput::Sources ThicknessContactSources(const std::vector<EntityId>& ids, const V2ThickenSourceFaces& faces)
+{
+    V2ContactStopInput::Sources sources;
+    sources.reserve(ids.size());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto& picked = faces[i];
+        sources.push_back({ids[i], picked ? picked->ref.pickedFaceIndex : std::nullopt,
+            picked ? picked->parentAtPick : KernelShapeHandle{}});
+    }
+    return sources;
+}
+
 auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
-    const kachakacha::v2::app::ThickenInputState& input, KernelShapeHandle source,
+    const kachakacha::v2::app::ThickenInputState& input, const V2ThickenSourceFaces& faces, KernelShapeHandle source,
     ThicknessPlacement placement, const kachakacha::v2::geometry::GeometryTolerance& tolerance,
     V2ContactThicknessCache& cache, std::uint64_t revision, const std::string* pickedFace)
 {
     using namespace kachakacha::v2;
-    const auto targets = contact.Resolve(input.surfaces);
+    const auto targets = contact.Resolve(ThicknessContactSources(input.surfaces, faces));
     if (!targets.HasValue()) return base::Result<kernel::ThickenedSolid>::Failure(targets.Diagnostics());
     contact.RememberPreviewTargets(targets.Value());
     V2ContactThicknessCache::Request request{revision, pickedFace ? 0 : source.value,
@@ -345,7 +357,7 @@ void V2MainWindow::RefreshThickenPreview()
         auto* contact = thickenDock_->ContactStop();
         const bool stopped = !input.toPlane && contact && contact->Active();
         const auto placement = EffectivePlacement(input.placement, reversed);
-        const auto built = stopped ? BuildStoppedThickness(*this, *contact, input, source.handle, placement, tolerance,
+        const auto built = stopped ? BuildStoppedThickness(*this, *contact, input, faces, source.handle, placement, tolerance,
             thicken_->contactThicknessCache, revision, face ? &face->brep : nullptr)
             : input.toPlane ? V2Calculation::Call(this,"終端の面まで計算しています…",
             [](const auto&... args){return kachakacha::v2::kernel::ThickenSurfaceToFace(args...);},
@@ -601,7 +613,7 @@ void V2MainWindow::ConfirmThicken()
     auto* contact = thickenDock_->ContactStop();
     const bool stopped = !toPlane && contact && contact->Active();
     if (stopped && (thicken_->previewRevision != session_->GetDocument().Revision()
-                   || !contact->PreviewTargetsMatch(thicken_->input.surfaces))) {
+                   || !contact->PreviewTargetsMatch(ThicknessContactSources(thicken_->input.surfaces, thicken_->faces)))) {
         RefreshThickenAll();
         return;
     }

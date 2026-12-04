@@ -53,7 +53,7 @@ bool V2MainWindow::AddThickenFace(const kachakacha::v2::app::SelectionRef& ref)
     const auto captured = kernel::CaptureOutputShape(face.Value());
     kernel::ReleaseShape(face.Value());
     if (!captured.HasValue()) { ReportDiagnostics(captured.Diagnostics()); return false; }
-    thicken_->AppendSource(ref.entityId, V2ThickenFacePick{ref,captured.Value()});
+    thicken_->AppendSource(ref.entityId, V2ThickenFacePick{ref,captured.Value(),part->second});
     return true;
 }
 

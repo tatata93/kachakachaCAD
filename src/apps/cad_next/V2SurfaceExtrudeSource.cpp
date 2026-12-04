@@ -16,6 +16,16 @@
 #include <sstream>
 #include <memory>
 
+namespace {
+void UseStandaloneSurface(kachakacha::v2::app::ExtrudePlan& plan)
+{
+    using namespace kachakacha::v2;
+    plan.kind = app::ExtrudeInputKind::FaceOnly;
+    plan.targetSolid = {};
+    plan.defaultOperation = modeling::ExtrudeBooleanMode::NewPart;
+}
+}
+
 bool V2MainWindow::PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan& plan) {
     using namespace kachakacha::v2;
     if (plan.profiles.empty()) return false;
@@ -59,11 +69,12 @@ bool V2MainWindow::PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan&
         if(!region.HasValue()){ReportDiagnostics(region.Diagnostics());return false;}
         if(!region.Diagnostics().empty())ReportDiagnostics(region.Diagnostics());
         guideShapes_[id.ToString()]=region.Value();faceProfileSolid_=id;
-        plan.profiles={id};plan.kind=app::ExtrudeInputKind::FaceOnly;return true;
+        faceProfilePartFace_.reset();
+        plan.profiles={id};UseStandaloneSurface(plan);return true;
     }
     if (plan.profiles.size() != 1) return false;
     if (guideShapes_.contains(id.ToString())) {
-        plan.kind = app::ExtrudeInputKind::FaceOnly;
+        UseStandaloneSurface(plan);
         return true;
     }
     if (plan.kind != app::ExtrudeInputKind::SolidAndFace) return false;
@@ -79,9 +90,9 @@ bool V2MainWindow::PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan&
         // A private preview shape, not a document entity. ForgetFaceProfile releases it.
         guideShapes_[id.ToString()] = face.Value();
         faceProfileSolid_ = id;
+        faceProfilePartFace_ = FaceProfilePartFace{*ref.pickedFaceIndex, solid->second};
         faceNormal_ = pose.Value().normal;
-        plan.kind = app::ExtrudeInputKind::FaceOnly;
-        plan.targetSolid = {};
+        UseStandaloneSurface(plan);
         return true;
     }
     return false;

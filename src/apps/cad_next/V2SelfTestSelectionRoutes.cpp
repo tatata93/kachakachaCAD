@@ -10,6 +10,7 @@
 #include "V2ExtrudeDock.h"
 #include "V2BooleanDock.h"
 #include "V2ThickenDock.h"
+#include "V2DocumentOpen.h"
 #include "V2SolidTool.h"
 #include "V2ProjectionTool.h"
 #include "V2SurfaceDock.h"
@@ -25,6 +26,9 @@
 #include "V2OutputTool.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
+#include "kachakacha/kernel/OcctBoolean.h"
+#include "kachakacha/kernel/OcctExtrude.h"
+#include "kachakacha/kernel/OcctSolidExport.h"
 #include "V2OperationPanelHost.h"
 #include "kachakacha/app/Ribbon.h"
 #include "kachakacha/app/UiMode.h"
@@ -51,10 +55,12 @@
 #include <QComboBox>
 #include <QFile>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QStyleOptionViewItem>
@@ -65,6 +71,7 @@
 #include <QTreeWidgetItem>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
@@ -515,6 +522,166 @@ bool ListedFace(V2MainWindow& w, base::EntityId entity, std::size_t faceIndex)
     return false;
 }
 
+modeling::KernelShapeHandle ContactFixtureBox(Vector3 corner, Vector3 size)
+{
+    const std::array corners{corner, corner + Vector3{size.x,0,0},
+        corner + Vector3{size.x,size.y,0}, corner + Vector3{0,size.y,0}};
+    modeling::ExtrudeProfile profile;
+    profile.closed = true;
+    for (std::size_t i = 0; i < corners.size(); ++i)
+        profile.segments.push_back(geometry::CurveSegment::MakeLine(corners[i], corners[(i+1)%corners.size()]).Value());
+    modeling::ExtrudeRequest request;
+    request.profiles = {std::move(profile)};
+    request.directionMode = modeling::ExtrudeDirectionMode::WorldZ;
+    request.distanceMm = size.z;
+    request.outputs.part = true;
+    const geometry::GeometryTolerance tolerance;
+    const auto plan = modeling::AnalyzeExtrudeRequest(request, tolerance);
+    if (!plan.HasValue()) return {};
+    const auto stock = kernel::BuildExtrude(request, plan.Value(), tolerance);
+    if (!stock.HasValue() || stock.Value().parts.empty()) return {};
+    return stock.Value().parts.front().handle;
+}
+
+std::optional<base::EntityId> ContactFixtureTube(V2MainWindow& w, QTemporaryDir& directory)
+{
+    if (!directory.isValid()) return {};
+    const auto outer = ContactFixtureBox({0,0,0}, {12,10,8});
+    const auto tunnel = ContactFixtureBox({-1,2,2}, {14,6,4});
+    const auto release = qScopeGuard([&] { kernel::ReleaseShape(outer); kernel::ReleaseShape(tunnel); });
+    const auto cut = kernel::BuildBoolean(kernel::BooleanOperation::Difference, outer, tunnel,
+        geometry::GeometryTolerance{}.modelLinearMm);
+    if (!cut.HasValue()) return {};
+    const auto brep = kernel::CaptureOutputShape(cut.Value().handle);
+    kernel::ReleaseShape(cut.Value().handle);
+    if (!brep.HasValue()) return {};
+    w.RunCommand("file.new");
+    auto doc = V2DocumentOpen::FileForSave(w);
+    base::DeterministicIdGenerator ids(970000);
+    domain::Feature feature;
+    feature.id = ids.NextTyped<base::IdKind::Feature>();
+    feature.displayName = "貫通角穴の試験部品";
+    feature.type = domain::FeatureType::FreezeDerived;
+    domain::FreezeDerivedDefinition definition;
+    definition.frozenBrep = brep.Value();
+    feature.definition = std::move(definition);
+    domain::Entity entity;
+    entity.id = ids.NextTyped<base::IdKind::Entity>();
+    entity.kind = domain::EntityKind::Part;
+    entity.editPolicy = domain::EditPolicy::Frozen;
+    entity.displayName = feature.displayName;
+    entity.createdBy = feature.id;
+    feature.outputs.push_back({"part", entity.id, entity.kind});
+    doc.snapshot.features.push_back(std::move(feature));
+    doc.snapshot.entities.push_back(entity);
+    const auto bytes = io::SaveDocument(doc);
+    const auto path = directory.filePath("contact-through-tube.kcd2");
+    QFile file(path);
+    if (!bytes.HasValue() || !file.open(QIODevice::WriteOnly)
+        || file.write(QByteArray::fromStdString(bytes.Value())) != qsizetype(bytes.Value().size())) return {};
+    file.close();
+    if (!w.OpenDocumentFile(path)) return {};
+    return entity.id;
+}
+
+std::optional<std::size_t> TubeFace(V2MainWindow& w, base::EntityId owner, double height)
+{
+    for (const auto& view : w.Viewport().ShapeViews()) {
+        if (view.entityId != owner) continue;
+        for (const auto& triangle : view.mesh.triangles) {
+            if (triangle.faceIndex != modeling::kNoFaceIndex
+                && std::abs(triangle.normal.z) > .999
+                && std::abs(triangle.Center().z-height) < 1e-7) return triangle.faceIndex;
+        }
+    }
+    return {};
+}
+
+bool VerifyTubeContactResult(V2MainWindow& w, base::EntityId owner)
+{
+    if (!Explain("A separate part and the original tube are present", CountOfKind(w, domain::EntityKind::Part) == 2
+        && w.Session().GetDocument().FindEntity(owner))) return false;
+    const auto result = std::find_if(w.Viewport().ShapeViews().begin(), w.Viewport().ShapeViews().end(),
+        [&](const auto& shape) { return shape.entityId != owner && !shape.surface; });
+    if (result == w.Viewport().ShapeViews().end()) return false;
+    const auto& document = w.Session().GetDocument();
+    const auto* entity = document.FindEntity(result->entityId);
+    const auto* feature = entity ? document.FindFeature(entity->createdBy) : nullptr;
+    const auto* definition = feature ? std::get_if<domain::FreezeDerivedDefinition>(&feature->definition) : nullptr;
+    if (!definition) return false;
+    const auto shape = kernel::RestoreOutputShape(definition->frozenBrep);
+    if (!shape.HasValue()) return false;
+    const auto release = qScopeGuard([&] { kernel::ReleaseShape(shape.Value()); });
+    const auto proof = kernel::CheckSolidForExport(shape.Value(), geometry::GeometryTolerance{}.modelLinearMm);
+    return Explain("The closed 288 mm3 part fills the four-millimeter gap without going beyond the ceiling",
+        proof.HasValue() && proof.Value().Ok() && std::abs(proof.Value().volumeMm3-288.) < 1e-5
+        && std::abs(result->mesh.minimum.z-2.) < 1e-5 && std::abs(result->mesh.maximum.z-6.) < 1e-5);
+}
+
+template<bool extrude>
+bool ContactSiblingFace(V2MainWindow& w)
+{
+    QTemporaryDir directory;
+    const auto owner = ContactFixtureTube(w, directory);
+    if (!Explain("Tube fixture opens", owner.has_value())) return false;
+    const auto floor = TubeFace(w, *owner, 2.);
+    const auto ceiling = TubeFace(w, *owner, 6.);
+    if (!Explain("The distinct inner faces belong to the same part", floor && ceiling && floor != ceiling)) return false;
+    auto& view = w.Viewport();
+    view.SetViewDirection(ViewDirection::Right);
+    view.OrbitByPixels(0., 25.);
+    view.SetViewCenter({6,5,4});
+    view.SetVisibleWidthMm(22);
+    if (!Ribbon(w, extrude ? "part.extrude" : "part.thicken")) return false;
+    if constexpr (extrude) {
+        if (!ListedFace(w, *owner, *floor)) return false;
+        if (!Explain("Left pane floor starts the face extrusion", view.ExtrudeHandleShown())) return false;
+        for (auto* combo : w.findChildren<QComboBox*>())
+            if (combo->isVisible() && combo->findText(QStringLiteral("新しい部品")) >= 0
+                && !Choose(combo, QStringLiteral("新しい部品"))) return false;
+        w.ExtrudeDock().TypeDistanceMm(5.);
+    } else {
+        if (!World(w, {8,4.3,2})) return false;
+        for (auto* button : w.findChildren<QPushButton*>())
+            if (button->isVisible() && button->text() == QStringLiteral("外側") && !Press(button)) return false;
+        auto* amount = w.findChild<QDoubleSpinBox*>("thickenAmount");
+        if (!amount) return false;
+        amount->setValue(5.);
+    }
+    const auto selected = view.Selection().ordered;
+    if (!Explain("The floor is the exact source face", selected.size() == 1 && selected.front().entityId == *owner
+        && selected.front().pickedFaceIndex == floor)) return false;
+    const QString prefix = extrude ? QStringLiteral("extrudeContactStop") : QStringLiteral("thickenContactStop");
+    auto* status = w.findChild<QLabel*>(extrude ? "extrudeResult" : "thickenStatus");
+    auto* arm = w.findChild<QPushButton*>(prefix + QStringLiteral("Pick"));
+    auto* clear = w.findChild<QPushButton*>(prefix + QStringLiteral("Clear"));
+    if (!status || !Choose(w.findChild<QComboBox*>(prefix), QStringLiteral("この面に触れたら止める")) || !Press(arm)) return false;
+    const auto revision = w.Session().GetDocument().Revision();
+    const auto refuses = [&] {
+        return status->text().contains(QStringLiteral("停止先を選び直してください"))
+            && w.Session().GetDocument().Revision() == revision;
+    };
+    if (!Explain("The exact starting face is refused", ListedFace(w, *owner, *floor) && refuses())) return false;
+    if (!Key(view, Qt::Key_Escape) || !Press(clear) || !Press(arm)) return false;
+    if (!Explain("The whole source part is refused", Tree(w, *owner) && refuses())) return false;
+    if (!Key(view, Qt::Key_Escape) || !Press(clear) || !Press(arm)) return false;
+    view.OrbitByPixels(0., -50.);
+    if (!(extrude ? World(w, {8,4.3,6}) : ListedFace(w, *owner, *ceiling))) return false;
+    if (!Explain("Only the selected ceiling is highlighted", view.FaceRoleColorOf(*owner, *ceiling).has_value()
+        && !view.FaceRoleColorOf(*owner, *floor))) return false;
+    if (!Key(view, Qt::Key_Escape)) return false;
+    if (!Explain("The uncommitted preview has the correct volume", status->text().contains(QStringLiteral("288."))
+        && w.Session().GetDocument().Revision() == revision)) return false;
+    w.activateWindow();
+    view.setFocus(Qt::ShortcutFocusReason);
+    QApplication::processEvents();
+    if (!Key(view, Qt::Key_Return) || !VerifyTubeContactResult(w, *owner)) return false;
+    if (!Key(view, Qt::Key_Z, Qt::ControlModifier) || CountOfKind(w, domain::EntityKind::Part) != 1) return false;
+    if (!Key(view, Qt::Key_Y, Qt::ControlModifier) || !VerifyTubeContactResult(w, *owner)) return false;
+    return w.SaveAndReopen(extrude ? "contact-sibling-extruded.kcd2" : "contact-sibling-thickened.kcd2")
+        && VerifyTubeContactResult(w, *owner);
+}
+
 template<bool withContact>
 bool ThickenTwoFacesOfOnePart(V2MainWindow& w)
 {
@@ -916,6 +1083,8 @@ std::vector<SelfTestCase> SelectionRouteCases() {
         {"HP-SELECT shell opening face matches tree and viewport after reopen", ShellListedFace},
         {"HP-SELECT thickness keeps two faces from one part",ThickenTwoFacesOfOnePart<false>},
         {"HP-SELECT thickness keeps two faces through automatic contact stop",ThickenTwoFacesOfOnePart<true>},
+        {"HP-SELECT thickness stops at a different face of its source part",ContactSiblingFace<false>},
+        {"HP-SELECT extrusion stops at a different face of its source part",ContactSiblingFace<true>},
         {"HP-SELECT output surface reference picks release temporary faces",OutputFaceOwnership}});
     return cases;
 }

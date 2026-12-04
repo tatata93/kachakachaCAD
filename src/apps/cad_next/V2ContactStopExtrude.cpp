@@ -51,6 +51,18 @@ std::string PreviewKey(modeling::KernelShapeHandle source, std::uint64_t revisio
     for (const auto& t : targets) key << ':' << t.shape.value << '/' << (t.face ? *t.face + 1 : 0);
     return key.str();
 }
+
+V2ContactStopInput::Sources ExtrusionContactSources(const app::ExtrudePlan& plan, V2ContactStopInput::Reference profile)
+{
+    V2ContactStopInput::Sources sources;
+    const auto add = [&](base::EntityId owner) {
+        if (!owner.IsNil() && owner != profile.owner) sources.push_back({owner, {}, {}});
+    };
+    for (const auto owner : plan.profiles) add(owner);
+    add(plan.targetSolid);
+    if (!profile.owner.IsNil()) sources.push_back(profile);
+    return sources;
+}
 }
 
 bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeHandle source)
@@ -76,9 +88,9 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
         refuse(QStringLiteral("方向と生成対象を指定してください。"));
         return true;
     }
-    auto sources = extrudeSnapshot_->plan.profiles;
-    if (!faceProfileSolid_.IsNil()) sources.push_back(faceProfileSolid_);
-    if (!extrudeSnapshot_->plan.targetSolid.IsNil()) sources.push_back(extrudeSnapshot_->plan.targetSolid);
+    const auto sources = ExtrusionContactSources(extrudeSnapshot_->plan, {faceProfileSolid_,
+        faceProfilePartFace_ ? std::optional(faceProfilePartFace_->index) : std::nullopt,
+        faceProfilePartFace_ ? faceProfilePartFace_->parentAtPick : modeling::KernelShapeHandle{}});
     const auto targets = contact->Resolve(sources);
     if (!targets.HasValue()) {
         refuse(QString::fromStdString(targets.FirstSummaryJa()));

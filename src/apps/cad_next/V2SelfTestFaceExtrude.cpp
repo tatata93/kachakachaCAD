@@ -17,6 +17,7 @@
 #include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QLabel>
 #include <QObject>
 #include <QPointF>
 #include <QProgressBar>
@@ -108,6 +109,23 @@ bool CaseNativeFace(V2MainWindow& window) {
     if (!Explain("1回のUndoで入力面も戻る", window.Session().GetDocument().Snapshot().features.size() == before.features.size())) return false;
     window.RunCommand("edit.redo");
     return Explain("保存再読込でフェイス押し出しが残る", window.SaveAndReopen("native-face-extrude.kcd2")
+        && CountOfKind(window, domain::EntityKind::Part) == 2);
+}
+bool CaseNativeFaceContactStop(V2MainWindow& window)
+{
+    if (!ImportCurvedPart(window) || !PickCurvedFace(window, true)) return false;
+    auto& dock = window.ExtrudeDock();
+    auto* mode = window.findChild<QComboBox*>("extrudeContactStop");
+    auto* status = window.findChild<QLabel*>("extrudeResult");
+    if (!mode || !status || !Explain("曲面から作る操作の初期値は新しい部品",
+        mode->isVisible() && dock.BooleanMode() == modeling::ExtrudeBooleanMode::NewPart)) return false;
+    dock.TypeDistanceMm(1.);
+    const auto revision = window.Session().GetDocument().Revision();
+    mode->setCurrentIndex(2);
+    if (!Explain("曲面の押し出しは接触停止を指定しても下見できる",
+        status->text().contains(QStringLiteral("接触停止の下見"))
+        && window.Session().GetDocument().Revision() == revision)) return false;
+    return Explain("接触停止の曲面押し出しで独立した部品を作れる", window.HandleToolKey(Qt::Key_Return, nullptr)
         && CountOfKind(window, domain::EntityKind::Part) == 2);
 }
 bool CaseNativeFaceToLine(V2MainWindow& window,bool point=false) {
@@ -445,6 +463,7 @@ std::vector<SelfTestCase> FaceExtrudeCases() {
         {"HP-EX-UI face and direction independent", CaseExtrudeFaceDirectionPick},
         {"HP-EX-UI hovered face fill", CaseExtrudeFaceHover},
         {"HP-EX-NATIVE 曲面フェイスの道具先行・取消・Undo・保存", CaseNativeFace},
+        {"HP-EX-NATIVE 曲面フェイスの新規押し出しで接触停止を選べる", CaseNativeFaceContactStop},
         {"HP-EX-LINE 曲面フェイスから線まで・非表示・冷再計算・保存", [](auto& w){return CaseNativeFaceToLine(w);}},
         {"HP-EX-POINT 曲面フェイスから点まで・非表示・冷再計算・保存", [](auto& w){return CaseNativeFaceToLine(w,true);}},
         {"HP-CALC-01 計算バー・GUI応答・取消・形状の解放", CaseProgressCancellation},

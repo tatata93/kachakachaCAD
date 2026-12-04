@@ -32,6 +32,7 @@
 
 #include <QCoreApplication>
 #include <QFile>
+#include <QIODevice>
 #include <QPointF>
 #include <QTemporaryDir>
 #include <QString>

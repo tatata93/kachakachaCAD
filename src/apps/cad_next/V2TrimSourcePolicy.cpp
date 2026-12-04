@@ -196,9 +196,13 @@ v2ui::TrimSourceRemoval v2ui::PrepareTrimSourceReplacement(V2MainWindow& window,
             original.segments.push_back(curve.segment); original.segmentIds.push_back(curve.segmentId);
         }
         original.construction = entity->construction;
-        feature->type = domain::FeatureType::TransformWire; feature->inputEntityIds.clear();
-        entity->editPolicy = domain::EditPolicy::Source;
     }
+    // A trimmed wire has its full geometry. The prior projection or offset
+    // inputs must not make deletion of an upstream wire remove this result.
+    feature->type = domain::FeatureType::CreateWire;
+    feature->inputEntityIds.clear();
+    entity->editPolicy = domain::EditPolicy::Source;
+    entity->generatedFrom.reset();
     std::vector<geometry::CurveSegment> flat;for (const auto& chain : chains) flat.insert(flat.end(), chain.begin(), chain.end());
     const auto all = ReplacementWire(original, flat, ids);
     const auto prototype = *entity; const auto owner = feature->id;

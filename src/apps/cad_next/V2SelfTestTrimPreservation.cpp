@@ -151,6 +151,39 @@ bool CaseUntouchedSegments(V2MainWindow& w) {
     return Explain("同じワイヤー内の未編集Rは種類・形・線分UUIDを維持",unchanged==1&&OthersIntact(before,w.Session().Scene(),id)
         &&std::abs(Length(before,id)-Length(w.Session().Scene(),id)-1)<1e-6);
 }
+bool CaseTrimDerivedWireSurvivesSourceDeletion(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    base::DeterministicIdGenerator ids(891000);
+    const auto original = w.Session().AddWire({geometry::CurveSegment::MakeLine({0,-5,0},{10,-5,0}).Value()},
+        false, "オフセット前");
+    const auto cutter = w.Session().AddWire({geometry::CurveSegment::MakeLine({9,-2,0},{9,2,0}).Value()},
+        false, "境界");
+    if (!original.committed || !cutter.committed) return false;
+    const auto source = original.createdEntityIds.front();
+    const auto offset = Baked(w, {geometry::CurveSegment::MakeLine({0,0,0},{10,0,0}).Value()}, {source}, "旧オフセット", ids);
+    if (offset.IsNil() || !w.SaveAndReopen("trim-derived-source.kcd2")) return false;
+    w.RunCommand("wire.trim");
+    w.Viewport().SetViewDirection(ViewDirection::Top);
+    w.Viewport().SetViewCenter({5,0,0});
+    w.Viewport().SetVisibleWidthMm(24);
+    if (!PointAt(w, {9.5,0,0}, offset, true)) return false;
+    const auto& document = w.Session().GetDocument();
+    const auto* entity = document.FindEntity(offset);
+    const auto* owner = entity ? document.FindFeature(entity->createdBy) : nullptr;
+    if (!Explain("トリムした派生ワイヤーを同じIDで保持し、古い参照を外す",
+            owner && owner->inputEntityIds.empty() && std::abs(Length(w.Session().Scene(), offset) - 9.) < 1.e-8)) return false;
+    w.RunCommand("selection.activate");
+    app::SelectionSet selection;
+    selection.entityIds = {source};
+    w.Viewport().SetSelection(selection);
+    w.RunCommand("edit.delete");
+    if (!Explain("古い元線だけが消える", !document.FindEntity(source) && document.FindEntity(offset))) return false;
+    return w.SaveAndReopen("trim-derived-independent.kcd2")
+        && Explain("読み直しても9 mmの独立した線が残る", w.Session().GetDocument().FindEntity(offset)
+            && std::abs(Length(w.Session().Scene(), offset) - 9.) < 1.e-8);
+}
+
 bool CaseSplitDimension(V2MainWindow& w) {
     w.RunCommand("file.new");base::DeterministicIdGenerator ids(890000);
     const auto a=w.Session().AddWire({geometry::CurveSegment::MakeLine({0,0,0},{10,0,0}).Value(),
@@ -226,7 +259,8 @@ std::vector<SelfTestCase> TrimPreservationCases() {
         {"HP-TR-08 whole wire removal preserves baked downstream curves",CaseWholeWithBakedR},
         {"HP-TR-09 untouched curve geometry and segment identities survive partial trim",CaseUntouchedSegments},
         {"HP-TR-10 split preserves unedited dimension references",CaseSplitDimension},
-        {"HP-TR-11 native consumer failure rolls back geometry and history",CaseNativeRollback}};
+        {"HP-TR-11 native consumer failure rolls back geometry and history",CaseNativeRollback},
+        {"HP-TR-12 derived trim remains after deleting the old source",CaseTrimDerivedWireSurvivesSourceDeletion}};
     if(qEnvironmentVariableIsSet("KACHACAD_TRIM_OWNER_FILE"))cases.push_back({"HP-TR-OWNER actual 115 one millimeter trim preserves all rounded geometry",CaseOwner});
     return cases;
 }

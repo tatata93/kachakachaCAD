@@ -849,7 +849,8 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
 }
 
 std::optional<StoppedShape> TryFinitePlanarStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const std::vector<TopoDS_Face>& stops, double signedThickness, double tolerance)
+    const std::vector<TopoDS_Face>& stops, double signedThickness, double tolerance,
+    const ContactShapeSet* solidFaces = nullptr)
 {
     if (signedThickness == 0) return {};
     TopExp_Explorer faces(source, TopAbs_FACE);
@@ -882,6 +883,13 @@ std::optional<StoppedShape> TryFinitePlanarStops(const TopoDS_Shape& stock, cons
         if (stopSurface.GetType() != GeomAbs_Plane) return {};
         const auto plane = stopSurface.Plane();
         auto forward = gp_Vec(plane.Axis().Direction());
+        if (solidFaces && solidFaces->Contains(stop)) {
+            // Only entrance caps cast a shadow. All faces still undergo the
+            // final contact check, including almost parallel solid sides.
+            const auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+            const auto outward = stop.Orientation() == TopAbs_REVERSED ? normal.Reversed() : normal;
+            if (outward.Dot(direction) >= -*cone) continue;
+        }
         if (forward.Dot(direction) < 0) forward.Reverse();
         const double advance = forward.Dot(direction);
         if (!(advance > *cone)) return {};
@@ -1017,6 +1025,9 @@ try {
     return {};
 }
 
+std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const std::vector<ContactStopTarget>& targets, double tolerance, double thickness);
+
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
     double fallbackThickness = 0)
@@ -1122,6 +1133,16 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         }
     }
     if (!separators.empty()) {
+        if (frame && fallbackThickness != 0 && solidContacts.touchesSheet && !solidContacts.obstacles.IsEmpty()) {
+            if (auto clipped = TryPlanesBeforeUnreachedStops(nominal, source, targets, tolerance, fallbackThickness))
+                return Result::Success(std::move(*clipped));
+            if (!solidContacts.usesFaceFilter) {
+                if (auto clipped = TryFinitePlanarStops(nominal, source, separators, fallbackThickness, tolerance, &solidContacts.allowedFaces)) {
+                    clipped->contactOwners = std::move(contactOwners);
+                    return FinalizeContactStop(std::move(*clipped), solidTargets, tolerance, false);
+                }
+            }
+        }
         if (KeepSourceSide(result.shape, source, separators, tolerance)) {
             result.changed = true;
         } else if (const auto finite = TryFinitePlanarStops(result.shape, source, separators, fallbackThickness, tolerance)) {
@@ -1135,6 +1156,37 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     }
     result.contactOwners = std::move(contactOwners);
     return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance);
+}
+
+std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const std::vector<ContactStopTarget>& targets, double tolerance, double thickness) try
+{
+    std::vector<ContactStopTarget> planes, remaining;
+    for (const auto& target : targets) {
+        TopoDS_Shape obstacle;
+        if (!LookupShape(target.shape, obstacle)) return {};
+        auto* group = &remaining;
+        if (!target.face && !TopExp_Explorer(obstacle, TopAbs_SOLID).More()) {
+            TopExp_Explorer faces(obstacle, TopAbs_FACE);
+            if (faces.More()) {
+                for (; faces.More(); faces.Next())
+                    if (BRepAdaptor_Surface(TopoDS::Face(faces.Current())).GetType() != GeomAbs_Plane) break;
+                if (!faces.More()) group = &planes;
+            }
+        }
+        group->push_back(target);
+    }
+    if (planes.empty() || remaining.empty()) return {};
+    const auto stopped = TrimAtContacts(stock, source, {}, planes, tolerance, thickness);
+    if (!stopped.HasValue() || !stopped.Value().changed) return {};
+    // The planes can make other stops unreachable. The residual pass checks
+    // each trimmed face for interior contact and each solid for material overlap.
+    // Use the candidate only when that pass returns the very same stock.
+    const auto residual = TrimAtContacts(stopped.Value().shape, source, {}, remaining, tolerance);
+    if (!residual.HasValue() || residual.Value().changed || !residual.Value().shape.IsSame(stopped.Value().shape)) return {};
+    return stopped.Value();
+} catch (const Standard_Failure&) {
+    return {};
 }
 
 base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed)

@@ -66,6 +66,26 @@ TopoDS_Face TestFace(ShapeKind shape, double low, double high, double z)
     return BRepBuilderAPI_MakeFace(surface,0,1,0,1,1e-7).Face();
 }
 
+TopoDS_Face ShallowCurvedSource()
+{
+    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+    for (int u=1; u<=3; ++u) for (int v=1; v<=3; ++v)
+        poles.SetValue(u,v,gp_Pnt(5*(u-1),5*(v-1),.00003*(u==3)+.00002*(v==3)));
+    const Handle(Geom_BezierSurface) patch = new Geom_BezierSurface(poles);
+    return BRepBuilderAPI_MakeFace(patch,0,1,0,1,1e-7).Face();
+}
+
+std::pair<TopoDS_Face,TopoDS_Face> FiniteShallowStops(double side)
+{
+    const auto z = side*.10;
+    BRepBuilderAPI_MakeFace nearWithOpening(gp_Pln(gp_Pnt(0,0,z),gp_Dir(0,0,1)),2,6,2,8);
+    BRepBuilderAPI_MakePolygon opening(gp_Pnt(2.35,3.25,z),gp_Pnt(2.35,4.25,z),
+        gp_Pnt(3.05,4.25,z),gp_Pnt(3.05,3.25,z),true);
+    nearWithOpening.Add(opening.Wire());
+    const auto far = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,side*.20),gp_Dir(0,0,1)),4,8,2,8).Face();
+    return {nearWithOpening.Face(),far};
+}
+
 std::string FailureOf(const auto& result)
 {
     return result.Diagnostics().empty() ? result.FirstSummaryJa()
@@ -335,23 +355,11 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, PlaneToPlane)
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, FinitePlanesStopSlightlyCurvedThickness)
 {
-    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
-    for (int u=1; u<=3; ++u) for (int v=1; v<=3; ++v)
-        poles.SetValue(u,v,gp_Pnt(5*(u-1),5*(v-1),.00003*(u==3)+.00002*(v==3)));
-    const Handle(Geom_BezierSurface) patch = new Geom_BezierSurface(poles);
-    const auto source = BRepBuilderAPI_MakeFace(patch,0,1,0,1,1e-7).Face();
+    const auto source = ShallowCurvedSource();
     for (const double side : {1.,-1.}) {
         auto start = source;
         if (side < 0) start.Reverse();
-        BRepBuilderAPI_MakeFace nearWithOpening(gp_Pln(gp_Pnt(0,0,side*.10),gp_Dir(0,0,1)),
-            2,6,2,8);
-        const auto z = side*.10;
-        BRepBuilderAPI_MakePolygon opening(gp_Pnt(2.35,3.25,z),gp_Pnt(2.35,4.25,z),
-            gp_Pnt(3.05,4.25,z),gp_Pnt(3.05,3.25,z),true);
-        nearWithOpening.Add(opening.Wire());
-        const auto near = nearWithOpening.Face();
-        const auto far = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,side*.20),gp_Dir(0,0,1)),
-            4,8,2,8).Face();
+        const auto [near, far] = FiniteShallowStops(side);
         const auto input = kernel::StoreShape(start);
         std::vector<kernel::ContactStopTarget> stops{{kernel::StoreShape(far),{}},{kernel::StoreShape(near),{}}};
         for (int order = 0; order < 2; ++order) {
@@ -363,6 +371,42 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, FinitePlanesStopSlightlyCurvedThicknes
             VerifyRays(start,{near,far},result.Value().handle,Operation::Thickness,true);
             std::reverse(stops.begin(),stops.end());
         }
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, TrimmedPlaneMakesSolidUnreachable)
+{
+    const auto source = ShallowCurvedSource();
+    const auto [near, far] = FiniteShallowStops(1.0);
+    const auto behind = BRepPrimAPI_MakeSphere(gp_Pnt(5.1,6.1,.28),.12).Shape();
+    const auto earlier = BRepPrimAPI_MakeBox(gp_Pnt(5,6,.05),.20,.20,.30).Shape();
+    const auto distant = TestFace(ShapeKind::Curved,11,12,.12);
+    const auto input = kernel::StoreShape(source);
+    const kernel::ContactStopTarget nearSheet{kernel::StoreShape(near),{},{}}, farSheet{kernel::StoreShape(far),{},{}},
+        afterSheet{kernel::StoreShape(behind),{},{}}, beforeSheet{kernel::StoreShape(earlier),{},{}},
+        distantSheet{kernel::StoreShape(distant),{},{}};
+    const auto baseline = Run(Operation::Thickness,input,{nearSheet,farSheet});
+    Require(baseline.HasValue(),FailureOf(baseline));
+    const auto volume = kernel::ShapeVolume(baseline.Value());
+    Require(volume.HasValue(),FailureOf(volume));
+    for (const auto& stops : {std::vector{nearSheet,farSheet,afterSheet},
+             std::vector{distantSheet,afterSheet,farSheet,nearSheet}}) {
+        const auto result = Run(Operation::Thickness,input,stops);
+        Require(result.HasValue(),FailureOf(result));
+        RequireNear(kernel::ShapeVolume(result.Value()).Value(),volume.Value(),1e-8,
+            "the sphere does not remove any material once the finite plane has stopped the sweep");
+        VerifyRays(source,{near,far},result.Value(),Operation::Thickness,true);
+        kernel::ReleaseShape(result.Value());
+    }
+    for (const auto& stops : {std::vector{nearSheet,farSheet,beforeSheet},
+             std::vector{beforeSheet,farSheet,nearSheet}}) {
+        const auto crossed = Run(Operation::Thickness,input,stops);
+        Require(crossed.HasValue(),FailureOf(crossed));
+        Require(kernel::ShapeVolume(crossed.Value()).Value() < volume.Value() - 1e-8,
+            "the box ahead of the plane must remove material");
+        VerifyRays(source,{near,far,earlier},crossed.Value(),Operation::Thickness,true);
+        kernel::ReleaseShape(crossed.Value());
     }
     kernel::ClearShapeCache();
 }

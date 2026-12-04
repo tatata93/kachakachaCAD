@@ -214,6 +214,7 @@ void V2MainWindow::RunHistoryCommand(bool undo)
         const auto plan=hadErrors ? std::optional<v2ui::PartHistoryPlan>{}
             : v2ui::PlanPartHistory(before,document,partShapes_,guideShapes_);
         bool reused=plan.has_value();
+        bool fabricationChanged=false;
         if (plan && plan->replacement) {
             reused = false;
             const auto& step = *plan->replacement;
@@ -230,13 +231,20 @@ void V2MainWindow::RunHistoryCommand(bool undo)
             for (const auto& id:plan->removed) {
                 partEdges_.erase(id);partFlatBoundary_.erase(id);
                 guideEdges_.erase(id);guideSamples_.erase(id);
+                if (fabricationModels_.erase(id) != 0) fabricationChanged = true;
             }
             for (const auto& step:plan->added) {
+                if (step.kind == kachakacha::v2::app::ShapeRebuildKind::FabricationModel) fabricationChanged = true;
                 const auto* feature=session_->GetDocument().FindFeature(step.featureId);
                 if (!feature||!RebuildOneShape(step,*feature)) {reused=false;break;}
             }
         }
-        if (reused) {RefreshPartEdges();RefreshShapeViews();RefreshExportCounts();}
+        if (reused) {
+            RefreshPartEdges();
+            if (fabricationChanged) RefreshFabricationView();
+            else RefreshShapeViews();
+            RefreshExportCounts();
+        }
         else RebuildKernelShapes();
     }
     // 作り直せなかった形があれば、その知らせを「元に戻しました」で上書きしない。

@@ -30,7 +30,10 @@
 #include <filesystem>
 #include <system_error>
 
+#include <QCoreApplication>
+#include <QFile>
 #include <QPointF>
+#include <QTemporaryDir>
 #include <QString>
 #include <QLabel>
 #include <QWidget>
@@ -128,6 +131,28 @@ namespace kachakacha::v2::selftest {
     }
     if (!Explain("文書に近似モデルがある", models == 1)) {
         return false;
+    }
+    {
+        QTemporaryDir traceDirectory;
+        if (!traceDirectory.isValid()) return false;
+        const auto previousTrace = qgetenv("KACHACAD_OPEN_TRACE_DIR");
+        const auto restoreTrace = qScopeGuard([&] {
+            if (previousTrace.isNull()) qunsetenv("KACHACAD_OPEN_TRACE_DIR");
+            else qputenv("KACHACAD_OPEN_TRACE_DIR", previousTrace);
+        });
+        if (!qputenv("KACHACAD_OPEN_TRACE_DIR", traceDirectory.path().toUtf8())) return false;
+        const auto nativeShapeCount = window.KernelShapeCount();
+        const auto panelCount = window.FabricationPanelCount();
+        window.RunCommand("edit.undo");
+        if (!Explain("近似だけを取り消し、元の面を保持する", window.FabricationModelCount() == 0
+                && window.FabricationPanelCount() == 0 && window.KernelShapeCount() == nativeShapeCount)) return false;
+        window.RunCommand("edit.redo");
+        if (!Explain("近似をやり直し、元の面を保持する", window.FabricationModelCount() == 1
+                && panelCount > 0 && window.FabricationPanelCount() == panelCount
+                && window.KernelShapeCount() == nativeShapeCount)) return false;
+        QFile trace(traceDirectory.filePath(QStringLiteral("load-%1.jsonl").arg(QCoreApplication::applicationPid())));
+        if (!Explain("近似だけを戻すときは他の形を再構築しない", !trace.exists()
+                || (trace.open(QIODevice::ReadOnly) && !trace.readAll().contains("\"scope\":\"rebuild\"")))) return false;
     }
     const std::string path = kachakacha::v2::io::FromPath(
         std::filesystem::temp_directory_path() / "kacha_selftest_fabrication.kcd2");

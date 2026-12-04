@@ -132,21 +132,24 @@ std::optional<PartHistoryPlan> PlanPartHistory(const document::DocumentSnapshot&
     for (const auto& step:oldPlan) if (!oldSteps.emplace(step.outputEntityId,step).second) return {};
     for (const auto& step:newPlan) if (!newSteps.emplace(step.outputEntityId,step).second) return {};
     PartHistoryPlan result;
-    const auto independentOutput=[](const auto& snapshot,base::EntityId id) {
-        return std::any_of(snapshot.entities.begin(),snapshot.entities.end(),[&](const auto& e){
-            return e.id==id && (e.kind==domain::EntityKind::Part||e.kind==domain::EntityKind::GuideSurface);});
+    const auto supportedOutput = [](const auto& snapshot, const app::ShapeRebuildStep& step) {
+        return std::any_of(snapshot.entities.begin(), snapshot.entities.end(), [&](const auto& entity) {
+            return entity.id == step.outputEntityId && (entity.kind == domain::EntityKind::Part
+                || entity.kind == domain::EntityKind::GuideSurface
+                || (entity.kind == domain::EntityKind::FabricationModel && step.kind == app::ShapeRebuildKind::FabricationModel));
+        });
     };
     for (const auto& step:oldPlan) {
         const auto next=newSteps.find(step.outputEntityId);
         if (next!=newSteps.end()) {
             if (!SameStep(step,next->second)) return {};
         } else {
-            if (!independentOutput(before,step.outputEntityId)) return {};
+            if (!supportedOutput(before,step)) return {};
             result.removed.push_back(step.outputEntityId.ToString());
         }
     }
     for (const auto& step:newPlan) if (!oldSteps.contains(step.outputEntityId)) {
-        if (!independentOutput(after,step.outputEntityId)) return {};
+        if (!supportedOutput(after,step)) return {};
         result.added.push_back(step);
     }
     return result;

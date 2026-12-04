@@ -16,6 +16,7 @@ struct PartHistoryPlan {
 
 // Reuse requires equal source definitions and coherent native maps. A single
 // edited wire can also qualify when only one existing extrusion consumes it.
+// Fabrication model additions and removals preserve the unchanged native shapes.
 [[nodiscard]] std::optional<PartHistoryPlan> PlanPartHistory(
     const kachakacha::v2::document::DocumentSnapshot& before,
     const kachakacha::v2::document::Document& afterDocument,

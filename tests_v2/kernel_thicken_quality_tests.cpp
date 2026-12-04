@@ -669,6 +669,49 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
         kernel::ReleaseShape(source);
     }
 }
+KACHA_V2_TEST(thicken_quality, directional_correction_certifies_only_the_trimmed_support)
+{
+    // y = 10 (v² + u v - .3 v). The support turns back near (0,0),
+    // outside the five-sided trim where u+v is at least .55.
+    NCollection_Array2<gp_Pnt> poles(1,2,1,3);
+    for (int i = 0; i <= 1; ++i) for (int j = 0; j <= 2; ++j)
+        poles(i+1,j+1) = {10.*i,10.*((j==2 ? 1. : 0.)+(i-.3)*j/2.),0.};
+    const occ::handle<Geom_BezierSurface> bezier = new Geom_BezierSurface(poles);
+    const auto support = GeomConvert::SurfaceToBSplineSurface(bezier);
+    const auto loop = [&](const auto& points) {
+        BRepBuilderAPI_MakeWire wire;
+        for (std::size_t i = 0; i < points.size(); ++i)
+            wire.Add(BRepBuilderAPI_MakeEdge(GCE2d_MakeSegment(points[i],points[(i+1)%points.size()]).Value(),support).Edge());
+        Require(wire.IsDone() && BRepLib::BuildCurves3d(wire.Wire()),"native trim wires");
+        return wire.Wire();
+    };
+    const std::array outer{gp_Pnt2d(.55,0),gp_Pnt2d(1,0),gp_Pnt2d(1,1),gp_Pnt2d(0,1),gp_Pnt2d(0,.55)};
+    const std::array hole{gp_Pnt2d(.6,.4),gp_Pnt2d(.6,.5),gp_Pnt2d(.7,.5),gp_Pnt2d(.7,.4)};
+    BRepBuilderAPI_MakeFace face(support,loop(outer),true);
+    face.Add(loop(hole));
+    Require(face.IsDone() && BRepCheck_Analyzer(face.Face()).IsValid(),"valid trimmed source and opening");
+
+    const auto source = kernel::StoreShape(face.Face());
+    const auto before = kernel::CaptureOutputShape(source);
+    const auto wall = kernel::detail::DirectionalCorrectedThicken(source,.50,fabrication::ThicknessPlacement::Outside,{});
+    Require(wall.has_value() && wall->corrected,"an unsupported region outside the trim cannot block the directional wall");
+    const auto checked = kernel::CheckSolidForExport(wall->handle,1e-6);
+    Require(checked.HasValue() && checked.Value().Ok(),"closed valid directional wall");
+    TopoDS_Shape solid;
+    Require(kernel::LookupShape(wall->handle,solid),"native wall");
+    IntCurvesFace_ShapeIntersector ray;
+    ray.Load(solid,1e-8);
+    ray.Perform(gp_Lin(support->Value(.65,.45),gp_Dir(0,0,1)),-.01,.51);
+    Require(ray.NbPnt()==0,"the opening goes through both skins");
+    ray.Perform(gp_Lin(support->Value(.8,.25),gp_Dir(0,0,1)),-.01,.51);
+    Require(ray.NbPnt()==2,"the retained material has two skins");
+    test::RequireNear(ray.WParameter(1),0,1e-7,"exact original skin");
+    test::RequireNear(ray.WParameter(2),.50,1e-5,"corrected opposite skin");
+    Require(kernel::CaptureOutputShape(source).Value()==before.Value(),"source and its opening are unchanged");
+    kernel::ReleaseShape(wall->handle);
+    kernel::ReleaseShape(source);
+}
+
 KACHA_V2_TEST(thicken_quality, intersection_partition_preserves_dense_native_surface_domains_and_source)
 {
     for(int mode:{0,1,2}) {

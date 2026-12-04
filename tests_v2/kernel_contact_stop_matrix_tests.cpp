@@ -21,9 +21,11 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepTools.hxx>
 #include <Geom_BezierSurface.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <GCE2d_MakeSegment.hxx>
 #include <IntCurvesFace_ShapeIntersector.hxx>
+#include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
 #include <TopoDS.hxx>
 #include <TopExp.hxx>
@@ -186,6 +188,47 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, ReflectedPlanarThicknessUsesTheSameDir
         VerifyRays(source,{stop},result.Value(),Operation::Thickness,true);
         kernel::ClearShapeCache();
     }
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, SeparatedSplineGuidesStopPlanarThicknessInEitherOrder)
+{
+    const auto guide = [](bool right) {
+        NCollection_Array1<double> uKnots(1,3), vKnots(1,2);
+        uKnots.SetValue(1,0.);
+        uKnots.SetValue(2,.5);
+        uKnots.SetValue(3,1.);
+        vKnots.SetValue(1,0.);
+        vKnots.SetValue(2,1.);
+        NCollection_Array1<int> uMultiplicity(1,3), vMultiplicity(1,2);
+        uMultiplicity.Init(3);
+        uMultiplicity.SetValue(2,1);
+        vMultiplicity.Init(3);
+        constexpr double x[]{-3., -.7, 2.8, 4.6};
+        constexpr double z[]{-.15, .09, .17, .42};
+        NCollection_Array2<gp_Pnt> poles(1,4,1,3);
+        for (int i = 0; i < 4; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                poles.SetValue(i+1,j+1,gp_Pnt(right ? 10.-x[i] : x[i], 1.+4.*j,
+                    z[i] + (i == 1 && j == 1 ? .045 : 0.)));
+            }
+        }
+        const Handle(Geom_BSplineSurface) surface = new Geom_BSplineSurface(poles,
+            uKnots,vKnots,uMultiplicity,vMultiplicity,2,2);
+        return BRepBuilderAPI_MakeFace(surface,0,1,0,1,1e-7).Face();
+    };
+    const auto source = TestFace(ShapeKind::Plane,0,10,0);
+    const auto left = guide(false);
+    const auto right = guide(true);
+    const auto sourceHandle = kernel::StoreShape(source);
+    std::vector<kernel::ContactStopTarget> stops{{kernel::StoreShape(left),{}},{kernel::StoreShape(right),{}}};
+    for (int order = 0; order < 2; ++order) {
+        const auto result = Run(Operation::Thickness,sourceHandle,stops);
+        Require(result.HasValue(),FailureOf(result));
+        VerifyRays(source,{left,right},result.Value(),Operation::Thickness,true);
+        kernel::ReleaseShape(result.Value());
+        std::reverse(stops.begin(),stops.end());
+    }
+    kernel::ClearShapeCache();
 }
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, SelectedSolidEntranceStopsOnlyItsCoveredStartingRays)

@@ -680,7 +680,7 @@ void V2MainWindow::RunWireTransform(
     KeepUneditedSegments(segments, selection, session_->Scene(), consumed, consumesFirstOnly);
     if (definition.method == WireTransformMethod::Split && !consumed.empty()) {
         if (CommitWireSplit(consumed.front(), {std::move(segments)})) {
-            SetStatus(QStringLiteral("分割: 1本目を%1本にしました。相手の線はそのままです。")
+            SetStatus(QStringLiteral("分割: 1本目を%1本にしました。相手の線は残っています。")
                 .arg(static_cast<int>(computed.Value().size())));
         }
         return;

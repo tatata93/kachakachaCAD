@@ -113,16 +113,19 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
             reach.GetZMin() > z0 + tolerance || reach.GetZMax() < z1 - tolerance) return {};
     }
 
-    const auto cutSections = [&](int sectionCount) -> std::optional<StoppedShape> {
+    const auto cutSections = [&](int sectionCount, double offset = 0.) -> std::optional<StoppedShape> {
         const auto inverse = frame.Inverted();
         std::vector<TopoDS_Shape> sections;
         sections.reserve(static_cast<std::size_t>(sectionCount));
         const double margin = std::max(z1-z0, 4*tolerance);
+        const auto level = [&](int index) {
+            if (index == 0) return z0;
+            if (index == sectionCount) return z1;
+            return std::lerp(z0, z1, (index + offset) / sectionCount);
+        };
         for (int i = 0; i < sectionCount; ++i) {
-            const double low = std::lerp(z0, z1, static_cast<double>(i) / sectionCount);
-            const double high = std::lerp(z0, z1, static_cast<double>(i + 1) / sectionCount);
-            const auto slab = BRepPrimAPI_MakeBox(gp_Pnt(x0-margin, y0-margin, low),
-                gp_Pnt(x1+margin, y1+margin, high)).Shape();
+            const auto slab = BRepPrimAPI_MakeBox(gp_Pnt(x0-margin, y0-margin, level(i)),
+                gp_Pnt(x1+margin, y1+margin, level(i + 1))).Shape();
             sections.push_back(BRepBuilderAPI_Transform(slab, inverse, true, false).Shape());
         }
 
@@ -172,7 +175,10 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
     };
     if (auto result = cutSections(4)) return result;
     // A narrower interval can avoid imprints at a coincident guide boundary.
-    return cutSections(8);
+    if (auto result = cutSections(8)) return result;
+    // The quarter and eighth divisions share cut positions. Try an offset
+    // partition to keep the clipping faces away from the same junctions.
+    return cutSections(3, .25);
 } catch (const Standard_Failure&) {
     return {};
 }

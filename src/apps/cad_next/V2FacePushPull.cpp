@@ -94,7 +94,7 @@ bool V2MainWindow::PickFaceProfile()
         return false;
     }
     faceProfileSolid_ = face->entityId;
-    faceProfilePartFace_ = FaceProfilePartFace{*face->pickedFaceIndex, found->second};
+    faceProfilePartFace_ = V2ExtrudeSourceFace{*face->pickedFaceIndex, found->second};
     faceNormal_ = boundary.Value().outwardNormal;
     return true;
 }

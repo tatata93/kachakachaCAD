@@ -33,6 +33,12 @@ struct V2PreparedExtrudeChoice {
     kachakacha::v2::app::ExtrudeChoice resolved;
 };
 
+//! 元の立体が作り直されたら、選択時のフェイス番号を使い回さない。
+struct V2ExtrudeSourceFace {
+    std::size_t index;
+    kachakacha::v2::modeling::KernelShapeHandle parentAtPick;
+};
+
 //! 下見を出した瞬間の入力の写し(オーナー指示 §9)。**下見と確定は同じ写しから作る。**
 //! 確定のときに選択を読み直すと、下見のあとに選択が変わった分だけ別の形が出来る。
 //! 選択が変わったら写しを作り直し、下見も出し直す(黙って読み直さない)。

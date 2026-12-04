@@ -90,7 +90,7 @@ bool V2MainWindow::PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan&
         // A private preview shape, not a document entity. ForgetFaceProfile releases it.
         guideShapes_[id.ToString()] = face.Value();
         faceProfileSolid_ = id;
-        faceProfilePartFace_ = FaceProfilePartFace{*ref.pickedFaceIndex, solid->second};
+        faceProfilePartFace_ = V2ExtrudeSourceFace{*ref.pickedFaceIndex, solid->second};
         faceNormal_ = pose.Value().normal;
         UseStandaloneSurface(plan);
         return true;

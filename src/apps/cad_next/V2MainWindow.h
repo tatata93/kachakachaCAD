@@ -1075,13 +1075,8 @@ private:
     std::map<std::string, kachakacha::v2::modeling::KernelShapeHandle> partShapes_;
     //! 押す面の縁。**確定するまで文書へ入れない。** その場限りの値。
     std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>> faceProfileLoops_;
-    //! その縁を持っている立体。足す・引くの相手になる。
-    kachakacha::v2::base::EntityId faceProfileSolid_;
-    struct FaceProfilePartFace {
-        std::size_t index;
-        kachakacha::v2::modeling::KernelShapeHandle parentAtPick;
-    };
-    std::optional<FaceProfilePartFace> faceProfilePartFace_;
+    kachakacha::v2::base::EntityId faceProfileSolid_; //!< 押す面を持つ立体。足す・引くの相手になる。
+    std::optional<V2ExtrudeSourceFace> faceProfilePartFace_;
     //! 直前に押した面の外向き法線(EX-02)。矢印と押す向きに使う。その場限りの値。
     kachakacha::v2::geometry::Vector3 faceNormal_{0.0, 0.0, 1.0};
     //! いまの押し出しが「面の押し引き」か。矢印の向きと足す/引くの決め方が変わる。

@@ -26,6 +26,7 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_GTransform.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
@@ -36,10 +37,12 @@
 #include <BRepFill.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
+#include <BRepOffsetAPI_ThruSections.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <BRepTools.hxx>
+#include <BRepTools_WireExplorer.hxx>
 #include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
@@ -298,16 +301,84 @@ std::optional<std::vector<TopoDS_Face>> ShadowProfiles(const TopoDS_Face& face,
     return detail::ShadowProfilesAlongDirection(face, *travel, tolerance);
 }
 
-bool CutShadow(TopoDS_Shape& result, const TopoDS_Face& face, const SweepDirection& sweep, double tolerance)
+bool ApplyShadow(TopoDS_Shape& result, TopoDS_Solid shadow)
 {
-    auto shadow = StartShadow(face, sweep, tolerance);
-    if (!shadow || !BRepLib::OrientClosedSolid(*shadow) || !BRepCheck_Analyzer(*shadow).IsValid()) return false;
+    if (!BRepLib::OrientClosedSolid(shadow) || !BRepCheck_Analyzer(shadow).IsValid()) return false;
     BRepAlgoAPI_Cut cut;
-    if (!Perform(cut, result, *shadow)) return false;
+    if (!Perform(cut, result, shadow)) return false;
     const auto remaining = MaterialPieces(cut.Shape());
     if (remaining.IsNull()) return false;
     result = remaining;
     return true;
+}
+
+bool CutShadow(TopoDS_Shape& result, const TopoDS_Face& face, const SweepDirection& sweep, double tolerance)
+{
+    const auto shadow = StartShadow(face, sweep, tolerance);
+    return shadow && ApplyShadow(result, *shadow);
+}
+
+std::optional<TopoDS_Solid> PolygonalRadialShadow(const TopoDS_Face& face, const RadialSweep& sweep, double tolerance)
+{
+    TopExp_Explorer wires(face, TopAbs_WIRE);
+    if (!wires.More()) return {};
+    const auto outline = TopoDS::Wire(wires.Current());
+    wires.Next();
+    if (wires.More()) return {};
+    BRepBuilderAPI_MakePolygon start, end;
+    int visited = 0;
+    for (BRepTools_WireExplorer edge(outline, face); edge.More(); edge.Next()) {
+        const auto vertex = edge.CurrentVertex();
+        if (vertex.IsNull() || BRepAdaptor_Curve(edge.Current()).GetType() != GeomAbs_Line) return {};
+        const auto point = BRep_Tool::Pnt(vertex);
+        start.Add(point);
+        auto mapped = point.XYZ();
+        sweep.map.Transforms(mapped);
+        end.Add(gp_Pnt(mapped));
+        ++visited;
+    }
+    if (visited < 3) return {};
+    for (TopExp_Explorer edge(outline, TopAbs_EDGE); edge.More(); edge.Next()) --visited;
+    if (visited != 0) return {};
+    start.Close();
+    end.Close();
+    if (!start.IsDone() || !end.IsDone()) return {};
+    BRepOffsetAPI_ThruSections ruled(true, true, tolerance);
+    ruled.CheckCompatibility(false);
+    ruled.AddWire(start.Wire());
+    ruled.AddWire(end.Wire());
+    ruled.Build();
+    return ruled.IsDone() ? OnlySolid(ruled.Shape()) : std::nullopt;
+}
+
+bool TryPlanarRadialShadow(TopoDS_Shape& stock, const TopoDS_Shape& source, const TopoDS_Face& stop,
+    const RadialSweep& sweep, double tolerance) try
+{
+    if (sweep.map.VectorialPart().Determinant() <= 1.) return false;
+    TopExp_Explorer sourceFaces(source, TopAbs_FACE);
+    if (!sourceFaces.More()) return false;
+    const auto start = TopoDS::Face(sourceFaces.Current());
+    const BRepAdaptor_Surface startSurface(start), stopSurface(stop);
+    if (startSurface.GetType() != GeomAbs_Cylinder || stopSurface.GetType() != GeomAbs_Plane) return false;
+    const auto cylinder = startSurface.Cylinder();
+    const auto plane = stopSurface.Plane();
+    const auto axis = gp_Vec(cylinder.Axis().Direction());
+    const auto normal = gp_Vec(plane.Axis().Direction());
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(start, u0, u1, v0, v1);
+    const auto axisDistance = [&](double v) {
+        return gp_Vec(plane.Location(), cylinder.Location().Translated(axis * v)).Dot(normal);
+    };
+    const double first = axisDistance(v0), last = axisDistance(v1);
+    const double radius = cylinder.Radius() + tolerance;
+    if (std::min(first, last) <= radius && std::max(first, last) >= -radius) return false;
+
+    // The complete bounded stop is ahead of the starting cylinder. Its corresponding
+    // straight edges give a closed ruled sweep without using the stock intersection as a side.
+    const auto shadow = PolygonalRadialShadow(stop, sweep, tolerance);
+    return shadow && ApplyShadow(stock, *shadow);
+} catch (const Standard_Failure&) {
+    return false;
 }
 
 bool RemoveShadow(TopoDS_Shape& result, const TopoDS_Shape& patch, const SweepDirection& sweep, double tolerance)
@@ -1012,6 +1083,12 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             bool stopped = occupiedEntrance && RemoveShadow(cutResult, face, sweep, tolerance);
             if (!stopped) stopped = singleFaceStop && TryPlanarShadow(cutResult, face, *travel, tolerance);
             if (!stopped) stopped = RemoveShadow(cutResult, patch, sweep, tolerance);
+            if (!stopped && !wholeSolid) {
+                if (const auto* radial = std::get_if<RadialSweep>(&sweep)) {
+                    cutResult = result.shape;
+                    stopped = TryPlanarRadialShadow(cutResult, source, face, *radial, tolerance);
+                }
+            }
             if (!stopped && !travel) {
                 cutResult = result.shape;
                 stopped = KeepSourceSide(cutResult, source, {face}, tolerance);

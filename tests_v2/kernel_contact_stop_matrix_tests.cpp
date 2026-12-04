@@ -50,6 +50,7 @@
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <numbers>
 #include <span>
 
 namespace {
@@ -599,6 +600,43 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, ConvexAndConcaveCylindersAgainstPlane)
         {{kernel::StoreShape(crossing),{}}});
     Require(!disconnected.HasValue(),"zero-width joins cannot connect separate closed sections into one part");
     std::cout<<"  zero-width join refused: "<<FailureOf(disconnected)<<'\n';
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CylindricalThicknessAtFinitePlanesInBothOrders)
+{
+    constexpr double rad = std::numbers::pi / 180.;
+    const gp_Ax3 axes(gp_Pnt(), gp_Dir(0,0,1), gp_Dir(1,0,0));
+    const auto face = BRepBuilderAPI_MakeFace(gp_Cylinder(axes,12.),-25.*rad,25.*rad,0.,28.).Face();
+    const auto finitePlane = [](double distance, double angle, double bottom, double top) {
+        const gp_Dir normal(std::cos(angle),std::sin(angle),0.);
+        const gp_Dir tangent(-normal.Y(),normal.X(),0.);
+        const gp_Ax3 frame(gp_Pnt(distance*normal.X(),distance*normal.Y(),0.),normal,tangent);
+        return BRepBuilderAPI_MakeFace(gp_Pln(frame),-7.,7.,bottom,top).Face();
+    };
+    const std::array planes{finitePlane(12.35,0.,0.,16.),finitePlane(12.62,12.*rad,8.,28.)};
+    const auto source = kernel::StoreShape(face);
+    const std::array stops{kernel::StoreShape(planes[0]),kernel::StoreShape(planes[1])};
+    const std::array<std::vector<int>,4> orders{{{0},{1},{0,1},{1,0}}};
+    const std::array expectedVolume{248.856761209,273.818850119,225.826132688,225.826132688};
+    std::array<double,101> around{};
+    for (std::size_t i=0;i<around.size();++i) around[i]=(.17+i*.495)/50.;
+    const std::array heights{1.13/28.,4.27/28.,7.58/28.,8.23/28.,12.1/28.,15.4/28.,16.67/28.,20.2/28.,24.46/28.,27.3/28.};
+    const RaySamples samples{1.,around,heights};
+    for (std::size_t i=0;i<orders.size();++i) {
+        std::vector<kernel::ContactStopTarget> targets;
+        std::vector<TopoDS_Shape> shapes;
+        for (const int index : orders[i]) {
+            targets.push_back({stops[index],{}});
+            shapes.push_back(planes[index]);
+        }
+        const auto result = kernel::ThickenUntilContact(source,1.,fabrication::ThicknessPlacement::Outside,
+            targets,geometry::GeometryTolerance{},false);
+        Require(result.HasValue(),FailureOf(result));
+        VerifyRays(face,shapes,result.Value().handle,Operation::Thickness,true,samples);
+        RequireNear(result.Value().volumeMm3,expectedVolume[i],1.e-4,"volume of the retained cylindrical ring sector");
+        kernel::ReleaseShape(result.Value().handle);
+    }
     kernel::ClearShapeCache();
 }
 

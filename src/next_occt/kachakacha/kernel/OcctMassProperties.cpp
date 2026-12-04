@@ -633,10 +633,12 @@ void AddClosedTrimFace(const ClosedTrimFaceMeasurement& measured, const gp_Pnt& 
 struct ClosedTrimMeasurements {
     std::string brep;
     std::vector<ClosedTrimFaceMeasurement> faces;
+    std::string fallbackBrep;
+    std::optional<GProp_GProps> fallback;
 };
 
 std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, const gp_Pnt* reference,
-    std::optional<double> gapBudgetMm = std::nullopt)
+    std::optional<double> gapBudgetMm = std::nullopt, ClosedTrimMeasurements** fallbackCache = nullptr)
 {
     try {
         const auto shape = UnwrapSingleSolid(input);
@@ -693,10 +695,13 @@ std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, 
         // Finite face terms can be reused when this reference point needs a
         // fallback. The next query folds them at its own origin and checks
         // the new disagreement before accepting a volume.
-        if (!gapBudgetMm && !hit && !measured.brep.empty() && measured.brep.size() <= 512 * 1024
-            && measured.faces.size() <= 256)
-            recent = std::move(measured);
-        if (disagreement > std::max(1e-10, std::abs(volume)*1e-8)) return std::nullopt;
+        const bool remembered = !gapBudgetMm && !hit && !measured.brep.empty()
+            && measured.brep.size() <= 512 * 1024 && measured.faces.size() <= 256;
+        if (remembered) recent = std::move(measured);
+        if (disagreement > std::max(1e-10, std::abs(volume)*1e-8)) {
+            if (fallbackCache && (hit || remembered)) *fallbackCache = &recent;
+            return std::nullopt;
+        }
         return IntegratedProperties(Integral{volume}, origin, false);
     } catch (const Standard_Failure&) {
         return std::nullopt;
@@ -707,7 +712,8 @@ std::optional<GProp_GProps> ClosedPeriodicTrimVolume(const TopoDS_Shape& input, 
 // the exact native surface per continuity interval, without replacing geometry
 // by a mesh or an approximated surface. Planar trims retain their exact area
 // and centroid; other trims integrate their native oriented UV wires.
-std::optional<GProp_GProps> OffsetVolume(const TopoDS_Shape& shape,bool centroid,const gp_Pnt* reference) {
+std::optional<GProp_GProps> OffsetVolume(const TopoDS_Shape& shape, bool centroid, const gp_Pnt* reference,
+    ClosedTrimMeasurements*& fallbackCache) {
     bool offset=false;
     for(TopExp_Explorer e(shape,TopAbs_FACE);e.More();e.Next()) {
         BRepAdaptor_Surface s(TopoDS::Face(e.Current()));
@@ -726,7 +732,7 @@ std::optional<GProp_GProps> OffsetVolume(const TopoDS_Shape& shape,bool centroid
         // Periodic trims require agreement along the shared 3D edges before
         // comparing the two integrals. Centroids use the general route.
         if(!Rectangle(face,u0,u1,v0,v1)&&(surface.IsUClosed()||surface.IsVClosed()))
-            return centroid ? std::nullopt : ClosedPeriodicTrimVolume(shape,&origin);
+            return centroid ? std::nullopt : ClosedPeriodicTrimVolume(shape, &origin, std::nullopt, &fallbackCache);
     }
     auto measured=MeasureOffsetVolume(shape,origin,centroid,8);
     if(measured.hasCurvedTrim&&!MeetsOffsetAccuracy(measured.flux,centroid)) {
@@ -748,7 +754,37 @@ bool MeasureClosedStepTrimVolume(const TopoDS_Shape& shape, GProp_GProps& proper
     return true;
 }
 void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool centroid,const gp_Pnt* offsetReference) {
-    if(const auto offset=OffsetVolume(shape,centroid,offsetReference)){properties=*offset;return;}
+    ClosedTrimMeasurements* fallbackCache = nullptr;
+    if (const auto offset = OffsetVolume(shape, centroid, offsetReference, fallbackCache)) {
+        properties = *offset;
+        return;
+    }
+    std::string fallbackBrep;
+    if (fallbackCache) {
+        // The periodic terms use the unwrapped solid. The fallback integrates
+        // the original shape, so include its containers in the cache key.
+        try {
+            std::ostringstream stream;
+            BRepTools::Write(BRepBuilderAPI_Copy(shape, true, false).Shape(), stream, false, false,
+                TopTools_FormatVersion_CURRENT);
+            if (stream) fallbackBrep = std::move(stream).str();
+        } catch (const Standard_Failure&) {
+            // A cache key cannot be made. Measure the original shape normally.
+        }
+        if (fallbackCache->fallback && !fallbackBrep.empty() && fallbackBrep == fallbackCache->fallbackBrep) {
+            properties = *fallbackCache->fallback;
+            return;
+        }
+    }
+    // The integrations below depend only on the shape. Share a successful
+    // result after the current reference point fails the periodic check.
+    const auto acceptFallback = [&](const GProp_GProps& result) {
+        properties = result;
+        if (!fallbackBrep.empty() && fallbackBrep.size() <= 512 * 1024) {
+            fallbackCache->fallbackBrep = std::move(fallbackBrep);
+            fallbackCache->fallback = result;
+        }
+    };
     GProp_GProps measured;
     bool composite=false;
     for(TopExp_Explorer e(shape,TopAbs_FACE);e.More()&&!composite;e.Next()) {
@@ -760,7 +796,7 @@ void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool ce
         // Avoid first integrating blindly across known spline continuity breaks.
         dividedMeasurement=MeasureDividedCopy(shape,centroid);
         if(dividedMeasurement&&Accurate(dividedMeasurement->error,dividedMeasurement->properties)) {
-            properties=dividedMeasurement->properties;
+            acceptFallback(dividedMeasurement->properties);
             return;
         }
     }
@@ -770,7 +806,8 @@ void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool ce
         const double adaptiveError=BRepGProp::VolumeProperties(shape,adaptive,1e-10);
         if(Accurate(adaptiveError,adaptive)&&std::isfinite(measured.Mass())
             &&std::abs(adaptive.Mass()-measured.Mass())<=std::max(1e-10,std::abs(adaptive.Mass())*1e-8)) {
-            properties=adaptive;return;
+            acceptFallback(adaptive);
+            return;
         }
         // IsUseSpan only handles BSpline surfaces, not a revolution whose
         // meridian is a spline. Split an analysis copy at C3 breaks so those
@@ -789,7 +826,7 @@ void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool ce
     }
     if(!Accurate(error,measured))
         throw Standard_Failure("Volume integration did not reach relative accuracy 1e-8");
-    properties=measured;
+    acceptFallback(measured);
 }
 }
 #endif

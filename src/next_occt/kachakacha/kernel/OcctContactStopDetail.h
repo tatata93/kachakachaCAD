@@ -51,6 +51,9 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);
 
+std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoDS_Face& face,
+    const gp_Vec& travel, double tolerance);
+
 bool AppendGuideShadowCutters(const TopoDS_Shape& stock, const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance, NCollection_List<TopoDS_Shape>& cutters);
 

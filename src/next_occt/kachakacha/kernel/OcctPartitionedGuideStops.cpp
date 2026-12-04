@@ -8,12 +8,18 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
+#include <Geom_BezierCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
@@ -22,12 +28,19 @@
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
+#include <math_DirectPolynomialRoots.hxx>
+
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace kachakacha::v2::kernel::detail {
@@ -63,6 +76,119 @@ Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& f
     } catch (const Standard_Failure&) { bounds.SetWhole(); }
     if (bounds.IsVoid()) bounds.SetWhole();
     return bounds;
+}
+
+namespace {
+
+std::vector<double> ProjectionTurns(const BRepAdaptor_Surface& surface, const gp_Vec& travel,
+    double first, double last, double v)
+{
+    std::vector<double> turns;
+    if (surface.GetType() == GeomAbs_Cylinder) {
+        const auto cylinder = surface.Cylinder();
+        const double a = travel.Dot(gp_Vec(cylinder.XAxis().Direction()));
+        const double b = travel.Dot(gp_Vec(cylinder.YAxis().Direction()));
+        if (std::hypot(a,b) <= travel.Magnitude()*1e-10) return {};
+        constexpr double pi = std::numbers::pi_v<double>;
+        const double root = std::atan2(b,a)+pi/2;
+        double u = root + (std::floor((first-root)/pi)+1)*pi;
+        for (int i=0; i<3 && u<last; ++i, u+=pi) turns.push_back(u);
+    } else if (surface.GetType() == GeomAbs_SurfaceOfExtrusion) {
+        const auto basis = surface.BasisCurve();
+        if (basis.IsNull() || basis->GetType() != GeomAbs_BezierCurve) return {};
+        const auto curve = basis->Bezier();
+        if (curve.IsNull() || curve->IsRational() || curve->Degree() > 3) return {};
+        const auto normal = gp_Vec(surface.Direction()).Crossed(travel);
+        if (normal.Magnitude() <= travel.Magnitude()*1e-10) return {};
+        const auto slope = [&](double u) {
+            gp_Pnt point;
+            gp_Vec du, dv;
+            surface.D1(u,v,point,du,dv);
+            return du.Dot(normal);
+        };
+        const double c = slope(first);
+        const double end = slope(last);
+        const double a = 2*(c+end-2*slope((first+last)/2));
+        const math_DirectPolynomialRoots roots(a,end-c-a,c);
+        if (roots.IsDone() && !roots.InfiniteRoots())
+            for (int i=1; i<=roots.NbSolutions(); ++i) turns.push_back(first+(last-first)*roots.Value(i));
+    }
+    const double margin = Precision::PConfusion();
+    std::erase_if(turns, [&](double u) { return !(u > first+margin && u < last-margin); });
+    std::sort(turns.begin(),turns.end());
+    turns.erase(std::unique(turns.begin(),turns.end(),[&](double a,double b) { return std::abs(a-b)<=margin; }),turns.end());
+    return turns;
+}
+
+bool AppendShadowProfiles(std::vector<TopoDS_Face>& patches, const TopoDS_Face& face, const TopoDS_Shape& domain)
+{
+    BRepAlgoAPI_Common clipped;
+    if (!Perform(clipped,face,domain)) return false;
+    for (TopExp_Explorer f(clipped.Shape(),TopAbs_FACE);f.More();f.Next())
+        patches.push_back(TopoDS::Face(f.Current()));
+    return true;
+}
+
+std::optional<std::vector<TopoDS_Face>> SpatialShadowProfiles(const TopoDS_Face& face,
+    const gp_Pln& silhouette, double first, double last, double reach)
+{
+    BRepBuilderAPI_MakeFace rectangle(silhouette,first,last,-reach,reach);
+    if (!rectangle.IsDone()) return {};
+    std::vector<TopoDS_Face> patches;
+    const gp_Vec normal(silhouette.Axis().Direction());
+    // A spatial split keeps the actual trim, even when a period seam or a
+    // sphere's pole falls inside one of the two domains.
+    for (double side : {-1.,1.}) {
+        BRepPrimAPI_MakePrism domain(rectangle.Face(),normal*(side*reach),true);
+        if (!domain.IsDone() || !AppendShadowProfiles(patches,face,domain.Shape())) return {};
+    }
+    if (patches.empty()) return {};
+    return patches;
+}
+
+} // namespace
+
+std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoDS_Face& face,
+    const gp_Vec& travel, double tolerance)
+{
+    const BRepAdaptor_Surface surface(face);
+    const double clearance = std::max(tolerance,BRep_Tool::Tolerance(face));
+    if (surface.GetType()==GeomAbs_Sphere) {
+        const auto sphere=surface.Sphere();
+        const double reach=sphere.Radius()+clearance;
+        return SpatialShadowProfiles(face,gp_Pln(sphere.Location(),gp_Dir(travel)),-reach,reach,reach);
+    }
+    if (surface.GetType() == GeomAbs_Torus) {
+        const auto torus = surface.Torus();
+        const gp_Dir direction(travel);
+        if (direction.IsParallel(torus.Axis().Direction(), Precision::Angular())) {
+            // The two annular halves project monotonically onto the same ring.
+            // Sweeping across their shared silhouette would omit material on some rays.
+            const double reach = torus.MajorRadius() + torus.MinorRadius() + clearance;
+            return SpatialShadowProfiles(face, gp_Pln(torus.Location(), direction), -reach, reach, reach);
+        }
+    }
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    auto turns=ProjectionTurns(surface,travel,u0,u1,(v0+v1)/2);
+    if (turns.empty()) return std::vector{face};
+    if (surface.GetType()==GeomAbs_Cylinder) {
+        const auto cylinder=surface.Cylinder();
+        const auto axis=gp_Vec(cylinder.Axis().Direction());
+        const auto across=travel-axis*travel.Dot(axis);
+        const gp_Pln silhouette(gp_Ax3(cylinder.Location(),gp_Dir(across),cylinder.Axis().Direction()));
+        return SpatialShadowProfiles(face,silhouette,v0-clearance,v1+clearance,cylinder.Radius()+clearance);
+    }
+    turns.insert(turns.begin(),u0);
+    turns.push_back(u1);
+    std::vector<TopoDS_Face> patches;
+    const auto support = BRep_Tool::Surface(face);
+    for (std::size_t i=1; i<turns.size(); ++i) {
+        BRepBuilderAPI_MakeFace band(support,turns[i-1],turns[i],v0,v1,tolerance);
+        if (!band.IsDone() || !AppendShadowProfiles(patches,face,band.Face())) return {};
+    }
+    if (patches.empty()) return {};
+    return patches;
 }
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,

@@ -74,6 +74,7 @@ private:
     void ApplyStyle(int face,int style,bool all);
     [[nodiscard]] bool Replan(bool confirming = true);
     [[nodiscard]] bool TryNetworkPlan();
+    [[nodiscard]] bool TrySolidBoundaryPlan();
     [[nodiscard]] bool TryStoredNetworkPlan();
     [[nodiscard]] bool MatchStoredBoundaries();
     void SetNetworkPlan(bool notch, std::size_t unused);
@@ -92,6 +93,8 @@ private:
     void ScheduleSurfacePreview();
     void BuildSurfacePreview();
     void ResetSurfacePreview();
+    [[nodiscard]] std::map<std::string,std::uint64_t> CurrentSurfaceSources() const;
+    void BuildSolidBoundaryPreview();
     [[nodiscard]] QString SurfaceSummary() const;
     struct TranslatedSupportFace {
         kachakacha::v2::modeling::GuideSurfaceResult built;
@@ -111,6 +114,7 @@ private:
     [[nodiscard]] std::optional<bool> CloseGaps();
     //! 輪を面にする。作れた数を返す。1 つでも作れなければ 0 で、文書は変えない。
     [[nodiscard]] int BuildFaces();
+    [[nodiscard]] int CommitSolidBoundaryFaces();
     //! 1 本の線を新しい線(片)に置き換える。新しい線の id。
     [[nodiscard]] std::vector<kachakacha::v2::base::EntityId> ReplaceWire(std::size_t selection,
         const std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>>& parts,
@@ -137,6 +141,11 @@ private:
     std::optional<kachakacha::v2::app::LoopFacePlan> plan_;
     std::vector<kachakacha::v2::modeling::GuideTable> networkTables_;
     std::optional<kachakacha::v2::geometry::Vector3> networkTranslation_;
+    struct SolidBoundarySource {
+        kachakacha::v2::base::EntityId part;
+        kachakacha::v2::geometry::Vector3 translation;
+    };
+    std::optional<SolidBoundarySource> solidBoundarySource_;
     QString networkUnusedJa_;
     QTimer* previewTimer_ = nullptr;
     struct PreparedFace {
@@ -144,6 +153,9 @@ private:
         kachakacha::v2::modeling::ShapeMesh mesh;
         std::string translatedSupportBrep;
     };
+    void FinishSurfacePreview(std::vector<PreparedFace>& prepared, std::map<std::string,std::uint64_t>& sources,
+        std::uint64_t revision, const kachakacha::v2::modeling::ShapeMesh& combined, bool failed,
+        std::vector<kachakacha::v2::modeling::KernelShapeHandle>& temporary);
     std::vector<PreparedFace> preparedFaces_;
     std::map<std::string,std::uint64_t> previewSources_;
     std::uint64_t previewRevision_=0;

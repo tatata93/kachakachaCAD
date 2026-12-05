@@ -257,6 +257,7 @@ bool V2LoopFacesTool::Replan(bool confirming)
     ResetSurfacePreview();
     networkTables_.clear();
     networkTranslation_.reset();
+    solidBoundarySource_.reset();
     networkUnusedJa_.clear();
     const bool exceedsWireLimit = selections_.size() > app::detail::kLoopFaceMaximumWires;
     const auto intervalCount = std::accumulate(selections_.begin(), selections_.end(), std::size_t{0},
@@ -267,6 +268,10 @@ bool V2LoopFacesTool::Replan(bool confirming)
     const bool oversized = exceedsWireLimit && intervalCount > kMaximumContactIntervals;
     if (exceedsWireLimit && !oversized && TryStoredNetworkPlan()) {
         timing.Mark("stored-boundaries");
+        return true;
+    }
+    if (exceedsWireLimit && TrySolidBoundaryPlan()) {
+        timing.Mark("solid-boundaries");
         return true;
     }
     if (!oversized && TryNetworkPlan()) {
@@ -594,7 +599,9 @@ void V2LoopFacesTool::ShowDock()
         row.number = static_cast<int>(at + 1);
         const LoopFaceMethod current = MethodOf(at);
         const auto sourceMethods = SourceMethods(at);
-        if (!sourceMethods.empty()) {
+        if (solidBoundarySource_) {
+            row.methodChoicesJa = {QStringLiteral("立体から固定面を取り出す")};
+        } else if (!sourceMethods.empty()) {
             for (const auto& label : sourceMethods) row.methodChoicesJa.push_back(label);
             row.methodIndex = SourceMethodIndex(at);
         } else {
@@ -613,7 +620,7 @@ void V2LoopFacesTool::ShowDock()
             : QStringLiteral("平面から %1 mm").arg(face.planeDeviationMm, 0, 'f', 3);
         if (at < previewFaceStatus_.size()) row.statusJa = previewFaceStatus_[at];
         else row.statusJa = QStringLiteral("輪郭検出（面未計算）");
-        row.styleEnabled = !PreservesSource(at);
+        row.styleEnabled = !solidBoundarySource_ && !PreservesSource(at);
         if (OffersRefill(at) || (row.styleEnabled && (current == LoopFaceMethod::FourEdge
             || (current == LoopFaceMethod::BoundaryFill
                 && (face.selections.size() >= 4 || (!networkTables_.empty() && networkTables_[at].rows.size() >= 4))))))
@@ -664,13 +671,13 @@ void V2LoopFacesTool::ShowDock()
     view.summaryJa = SurfaceSummary();
     bool alternatives = plan_->faces.size() > 1;
     for (std::size_t i=0; i<plan_->faces.size(); ++i) alternatives = alternatives || MethodChoices(i).size()>1 || view.faces[i].styleIndex>=0;
-    if (alternatives) view.summaryJa.prepend(QStringLiteral("複数の面候補・作り方があります。「作る」「作り方」「張り方」で選び、3Dの面を確認してください。\n"));
+    if (alternatives && !solidBoundarySource_) view.summaryJa.prepend(QStringLiteral("複数の面候補・作り方があります。「作る」「作り方」「張り方」で選び、3Dの面を確認してください。\n"));
     if (!previewSummary_.isEmpty()) view.summaryJa += QStringLiteral("\n") + previewSummary_;
     bool any = false;
     for (const bool make : make_) {
         any = any || make;
     }
-    view.canConfirm = any;
+    view.canConfirm = any && (!solidBoundarySource_ || previewReady_);
     dock_->ShowView(view);
 }
 
@@ -850,6 +857,7 @@ void V2LoopFacesTool::Clear(bool keepTool)
     ResetSurfacePreview();
     networkTables_.clear();
     networkTranslation_.reset();
+    solidBoundarySource_.reset();
     networkUnusedJa_.clear();
     waitingAfterCancel_ = keepTool;
     window_.viewport_->SetToolPickActive(keepTool);
@@ -1124,16 +1132,14 @@ int V2LoopFacesTool::BuildFaces()
 {
     const auto tolerance = ToleranceNow();
     // Splits, gap repairs, methods and changed sources invalidate the preview.
-    std::map<std::string,std::uint64_t> sources;
-    for(const auto* map:{&window_.guideShapes_,&window_.partShapes_})
-        for(const auto& [id,handle]:*map)sources[id]=handle.value;
     const bool reuse=previewReady_&&plan_->splits.empty()
         &&previewRevision_==window_.Session().GetDocument().Revision()
-        &&previewSources_==sources&&preparedFaces_.size()==plan_->faces.size();
-    if (networkTranslation_ && !reuse) {
+        &&previewSources_==CurrentSurfaceSources()&&preparedFaces_.size()==plan_->faces.size();
+    if ((networkTranslation_ || solidBoundarySource_) && !reuse) {
         window_.SetStatus(QStringLiteral("入力が変わりました。輪郭を選び直し、下見を確認してください。"));
         return 0;
     }
+    if (solidBoundarySource_) return CommitSolidBoundaryFaces();
     int made = 0;
     std::vector<EntityId> builtIds(plan_->faces.size());
     for (const std::size_t at : BuildOrder()) {

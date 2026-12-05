@@ -1280,7 +1280,8 @@ public:
     bool HandleSurfaceExtrude(bool confirm);
     bool PrepareSurfaceExtrudeSource(kachakacha::v2::app::ExtrudePlan& plan);
     kachakacha::v2::base::EntityId CommitSurfaceExtrudeFace();
-    kachakacha::v2::base::EntityId AddFrozenToolFace(std::string brep, const char* name);
+    kachakacha::v2::base::EntityId AddFrozenToolFace(std::string brep, const char* name,
+        kachakacha::v2::domain::Visibility visibility = kachakacha::v2::domain::Visibility::Hidden);
     void BeginExtrudeStopPick();
     bool HandleContactStopExtrude(bool confirm, kachakacha::v2::modeling::KernelShapeHandle source = {});
     bool CommitContactStopExtrude(bool makeSolid, bool makeWires);

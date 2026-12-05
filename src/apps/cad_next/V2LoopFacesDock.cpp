@@ -36,6 +36,14 @@ namespace {
 }
 
 
+[[nodiscard]] QString BoundaryCountText(const V2LoopFaceRow& face)
+{
+    if (face.edgeCount == 0 && face.lineCount == 0) return {};
+    if (face.lineCount > 0 && face.lineCount != face.edgeCount)
+        return QStringLiteral("辺 %1(線 %2)").arg(face.edgeCount).arg(face.lineCount);
+    return QStringLiteral("辺 %1").arg(face.edgeCount);
+}
+
 //! 行を片づける。欄の合図の中(押した欄自身のスロット)から作り直すことがあるので、
 //! その場で delete せず、隠して外して deleteLater(合図を出している最中の欄を消さない)。
 void Retire(QLayout* layout, QWidget* widget)
@@ -213,9 +221,7 @@ V2LoopFacesDock::FaceRowWidgets V2LoopFacesDock::MakeFaceRow(const V2LoopFaceRow
     widgets.method->setVisible(detailsToggle_->isChecked());
     QObject::connect(detailsToggle_,&QToolButton::toggled,widgets.method,&QWidget::setVisible);
     line->addWidget(widgets.method, 1);
-    widgets.edges = new QLabel(face.lineCount > 0 && face.lineCount != face.edgeCount
-            ? QStringLiteral("辺 %1(線 %2)").arg(face.edgeCount).arg(face.lineCount)
-            : QStringLiteral("辺 %1").arg(face.edgeCount),
+    widgets.edges = new QLabel(BoundaryCountText(face),
         widgets.row);
     line->addWidget(widgets.edges);
     widgets.status = new QLabel(face.statusJa, widgets.row);
@@ -379,9 +385,7 @@ void V2LoopFacesDock::RefreshFaceRows(const std::vector<V2LoopFaceRow>& faces)
         row.method->setCurrentIndex(face.methodIndex);
         row.make->setChecked(face.make);
         row.status->setText(face.statusJa);
-        row.edges->setText(face.lineCount > 0 && face.lineCount != face.edgeCount
-            ? QStringLiteral("辺 %1(線 %2)").arg(face.edgeCount).arg(face.lineCount)
-            : QStringLiteral("辺 %1").arg(face.edgeCount));
+        row.edges->setText(BoundaryCountText(face));
         if (row.style) {
             row.style->setCurrentIndex(face.styleIndex);
             row.style->setEnabled(face.styleEnabled);

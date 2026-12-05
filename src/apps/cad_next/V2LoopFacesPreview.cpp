@@ -29,6 +29,7 @@ V2LoopFacesTool::~V2LoopFacesTool()
 std::vector<app::LoopFaceMethod> V2LoopFacesTool::MethodChoices(std::size_t face) const
 {
     const auto& item=plan_->faces[face];
+    if (solidBoundarySource_) return {item.method};
     if (!networkTables_.empty()) {
         if (item.method==app::LoopFaceMethod::FourEdge)
             return {app::LoopFaceMethod::FourEdge,app::LoopFaceMethod::BoundaryFill};
@@ -128,17 +129,27 @@ base::Result<std::string> ResolvePreviewSupports(modeling::GuideSurfaceRequest& 
 }
 }
 
+std::map<std::string,std::uint64_t> V2LoopFacesTool::CurrentSurfaceSources() const
+{
+    std::map<std::string,std::uint64_t> sources;
+    for (const auto* map : {&window_.guideShapes_,&window_.partShapes_})
+        for (const auto& [id,handle] : *map) sources[id]=handle.value;
+    return sources;
+}
+
 void V2LoopFacesTool::BuildSurfacePreview()
 {
     if (previewTimer_) previewTimer_->stop();
     if (!Active()||!plan_||!previewPending_) return;
     previewPending_=false;
+    if (solidBoundarySource_) {
+        BuildSolidBoundaryPreview();
+        return;
+    }
     const auto epoch=previewEpoch_;
     const auto revision=window_.Session().GetDocument().Revision();
     std::vector<PreparedFace> prepared(plan_->faces.size());
-    std::map<std::string,std::uint64_t> sources;
-    for(const auto* map:{&window_.guideShapes_,&window_.partShapes_})
-        for(const auto& [id,handle]:*map)sources[id]=handle.value;
+    auto sources=CurrentSurfaceSources();
     dock_->SetProgressText(QStringLiteral("面を計算中…"));
     auto handles=window_.guideShapes_;
     handles.insert(window_.partShapes_.begin(),window_.partShapes_.end());
@@ -211,10 +222,17 @@ void V2LoopFacesTool::BuildSurfacePreview()
     }
     for (std::size_t at=0;at<make_.size();++at) if (!make_[at]) previewFaceStatus_[at]=QStringLiteral("作らない");
     if(epoch!=previewEpoch_||revision!=window_.Session().GetDocument().Revision())return;
+    FinishSurfacePreview(prepared,sources,revision,combined,failed,temporary.handles);
+}
+
+void V2LoopFacesTool::FinishSurfacePreview(std::vector<PreparedFace>& prepared,
+    std::map<std::string,std::uint64_t>& sources, std::uint64_t revision, const modeling::ShapeMesh& combined,
+    bool failed, std::vector<modeling::KernelShapeHandle>& temporary)
+{
     previewReady_=!failed&&!combined.triangles.empty();
     if(previewReady_) {
         preparedFaces_=std::move(prepared);previewSources_=std::move(sources);previewRevision_=revision;
-        temporary.handles.clear(); // Preview owns these until adopted or cancelled.
+        temporary.clear(); // The preview owns these until they are committed or cancelled.
     }
     previewSummary_=previewReady_?QStringLiteral("面の下見を表示中。形を確認してEnterで確定します。")
         :QStringLiteral("面の下見を作れません。各候補の理由を確認し、入力・作り方を変更してください。");

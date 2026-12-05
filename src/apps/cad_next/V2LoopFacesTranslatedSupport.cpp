@@ -1,6 +1,7 @@
 #include "V2LoopFacesTool.h"
 
 #include "V2Calculation.h"
+#include "V2LoopFacesWireMatch.h"
 #include "V2MainWindow.h"
 #include "V2ShapeLifetime.h"
 #include "kachakacha/app/ExplorerModel.h"
@@ -38,16 +39,18 @@ bool SameTranslatedCurve(const CurveSegment& source, const CurveSegment& target,
         && std::abs(source.StartAngleRad() - target.StartAngleRad()) <= angleTolerance
         && std::abs(source.SweepAngleRad() - target.SweepAngleRad()) <= angleTolerance;
 }
+}
 
-bool SameTranslatedWire(const ModelWire& source, const ModelWire& target, Vector3 delta, double tolerance)
+bool v2ui::SameTranslatedWire(const ModelWire& source, const ModelWire& target, Vector3 delta, double tolerance)
 {
     return std::equal(source.segments.begin(), source.segments.end(), target.segments.begin(), target.segments.end(),
         [&](const auto& a, const auto& b) { return SameTranslatedCurve(a, b, delta, tolerance); });
 }
 
-bool AllWiresMatch(const std::vector<ModelWire>& source, const std::vector<ModelWire>& target,
+bool v2ui::AllWiresMatch(const std::vector<ModelWire>& source, const std::vector<ModelWire>& target,
     Vector3 delta, double tolerance)
 {
+    if (source.size()!=target.size()) return false;
     std::vector<const ModelWire*> available;
     for (const auto& wire : source) available.push_back(&wire);
     for (const auto& wire : target) {
@@ -61,6 +64,10 @@ bool AllWiresMatch(const std::vector<ModelWire>& source, const std::vector<Model
     }
     return true;
 }
+
+namespace {
+using v2ui::AllWiresMatch;
+using v2ui::SameTranslatedWire;
 
 std::vector<ModelWire> WiresOf(const document::Document& document, const modeling::SnapScene& scene,
     const std::vector<base::EntityId>& inputs)

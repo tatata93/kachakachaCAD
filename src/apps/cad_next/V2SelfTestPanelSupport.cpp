@@ -1,6 +1,7 @@
 // Concave body outlines must trim the native skin, not dent its interior.
 // Fixtures use document APIs; tool entry/confirm/history use the real Qt routes.
 #include "V2SelfTest.h"
+#include "V2SelfTestDeleteDialog.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "V2Ribbon.h"
@@ -34,7 +35,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <numbers>
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <BRep_Tool.hxx>
 #include <BRepTools.hxx>
@@ -399,6 +402,73 @@ bool StoredNetwork(V2MainWindow& w)
     return Explain("all committed segment references point to copies after reopen",
         openings==1 && CountOfKind(w,EntityKind::GuideSurface)==14 && CountOfKind(w,EntityKind::Wire)==58);
 }
+bool GeneratedSolidBoundaries(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    constexpr int sides=10, nativeFaces=sides+3;
+    std::vector<Vector3> points;
+    for (int i=0; i<sides; ++i) {
+        const double angle=2*std::numbers::pi*i/sides;
+        points.push_back({32+18*std::cos(angle),32+18*std::sin(angle),0});
+    }
+    std::vector<CurveSegment> outline;
+    for (int i=0; i<sides; ++i)
+        outline.push_back(CurveSegment::MakeLine(points[i],points[(i+1)%sides]).Value());
+    const auto outer=w.Session().AddWire(outline,true,"十角形の外周");
+    const auto hole=w.Session().AddWire({CurveSegment::MakeCircle({32,32,0},{0,0,1},{1,0,0},4).Value()},true,"貫通穴");
+    if (!outer.committed || !hole.committed || !w.SaveAndReopen("solid-boundary-profile.kcd2")) return false;
+    w.Viewport().SetSelection(app::SelectionSet{{outer.createdEntityIds.front(),hole.createdEntityIds.front()}});
+    w.RunCommand("surface.from_lines");
+    if (!w.HandleToolKey(Qt::Key_Return,nullptr) || CountOfKind(w,EntityKind::GuideSurface)!=1) return false;
+    w.SetMode(app::UiMode::Part);
+    w.Viewport().SetSelection(app::SelectAllOfKind(w.Session().GetDocument().Snapshot(),EntityKind::GuideSurface));
+    w.RunCommand("part.thicken");
+    auto* output=w.findChild<QComboBox*>("thickenOutput");
+    if (!output) return false;
+    output->setCurrentIndex(2);
+    if (!w.ThickenDock().ClickConfirm() || CountOfKind(w,EntityKind::Part)!=1) return false;
+    app::SelectionSet boundaries;
+    for (const auto& entity : w.Session().GetDocument().Snapshot().entities)
+        if (entity.kind==EntityKind::Wire && entity.generatedFrom) boundaries.entityIds.push_back(entity.id);
+    if (!Explain("the pierced solid produces more than 24 boundary runs",boundaries.entityIds.size()>24)) return false;
+    w.SetMode(app::UiMode::Drawing);
+    const auto show=[&](const app::SelectionSet& selected) {
+        w.RunCommand("selection.activate");
+        w.Viewport().SetSelection(selected);
+        w.RunCommand("surface.from_lines");
+        QApplication::processEvents();
+        return w.LoopFacesTool().Dock()->SummaryTextJa().contains(QStringLiteral("の全境界に一致"));
+    };
+    auto incomplete=boundaries;
+    incomplete.entityIds.pop_back();
+    if (!Explain("one missing boundary prevents recovery of the part faces",!show(incomplete))) return false;
+    auto& tool=w.LoopFacesTool();
+    if (!Explain("all native faces preview before modifying the document",show(boundaries) && tool.Plan()
+        && tool.Plan()->faces.size()==nativeFaces && tool.Dock()->ConfirmEnabled()
+        && CountOfKind(w,EntityKind::GuideSurface)==1)) return false;
+    if (!tool.Dock()->ClickConfirm() || CountOfKind(w,EntityKind::GuideSurface)!=1+nativeFaces) return false;
+    w.RunCommand("edit.undo");
+    if (CountOfKind(w,EntityKind::GuideSurface)!=1) return false;
+    w.RunCommand("edit.redo");
+    if (!w.SaveAndReopen("solid-boundary-fixed-faces.kcd2") || !w.RebuildProblems().isEmpty()) return false;
+    w.RunCommand("selection.activate");
+    w.Viewport().SetSelection(app::SelectAllOfKind(w.Session().GetDocument().Snapshot(),EntityKind::Part));
+    if (!Explain("deleting the source solid keeps the faces and source wires",
+        DeleteWithConfirmation(w,true) && CountOfKind(w,EntityKind::Part)==0
+        && CountOfKind(w,EntityKind::Wire)==static_cast<int>(boundaries.entityIds.size())+2
+        && w.SaveAndReopen("solid-boundary-faces-without-part.kcd2") && w.RebuildProblems().isEmpty())) return false;
+    int fixedFaces=0;
+    const auto& document=w.Session().GetDocument();
+    for (const auto& entity : document.Snapshot().entities) {
+        if (entity.kind!=EntityKind::GuideSurface || entity.editPolicy!=domain::EditPolicy::Frozen
+            || entity.visibility!=domain::Visibility::Visible) continue;
+        const auto* feature=document.FindFeature(entity.createdBy);
+        if (!feature || !feature->inputEntityIds.empty()
+            || !std::holds_alternative<domain::FreezeDerivedDefinition>(feature->definition)) return false;
+        ++fixedFaces;
+    }
+    return Explain("the reopened faces are visible and independent",fixedFaces==nativeFaces);
+}
 }
 
 std::vector<SelfTestCase> PanelSupportCases()
@@ -409,7 +479,8 @@ std::vector<SelfTestCase> PanelSupportCases()
         {"HP-SKIN-03 同一直線上の別ワイヤーを保持して切欠き面を確定",[](V2MainWindow& w){return SplitStraightNotch(w);}},
         {"HP-SKIN-04 円の継ぎ目が境界上でも切欠き面を確定",[](V2MainWindow& w){return SplitStraightNotch(w,true);}},
         {"HP-SKIN-05 多数の離れた穴と複数面を横切る切欠き",ManyHolesAndNotches},
-        {"HP-SKIN-06 29本の複製輪郭を面にして開口と複製への参照を保持",StoredNetwork}
+        {"HP-SKIN-06 29本の複製輪郭を面にして開口と複製への参照を保持",StoredNetwork},
+        {"HP-SKIN-07 立体の全境界から穴を保持した独立面を取り出す",GeneratedSolidBoundaries}
     };
     if(qEnvironmentVariableIsSet("KACHACAD_PANEL_OWNER_INPUT"))cases.push_back({"HP-SKIN-115 添付13辺の車体面・厚み・近似",Owner});
     return cases;

@@ -108,7 +108,8 @@ kachakacha::v2::base::EntityId V2MainWindow::CommitSurfaceExtrudeFace() {
     return AddFrozenToolFace(brep.Value(), "押し出し元フェイス");
 }
 
-kachakacha::v2::base::EntityId V2MainWindow::AddFrozenToolFace(std::string brep, const char* name) {
+kachakacha::v2::base::EntityId V2MainWindow::AddFrozenToolFace(std::string brep, const char* name,
+    kachakacha::v2::domain::Visibility visibility) {
     using namespace kachakacha::v2;
     domain::Feature feature;
     feature.id = ids_->NextTyped<base::IdKind::Feature>();
@@ -120,7 +121,7 @@ kachakacha::v2::base::EntityId V2MainWindow::AddFrozenToolFace(std::string brep,
     entity.id = ids_->NextTyped<base::IdKind::Entity>(); entity.createdBy = feature.id;
     entity.kind = domain::EntityKind::GuideSurface; entity.displayName = feature.displayName;
     entity.editPolicy = domain::EditPolicy::Frozen;
-    entity.visibility = domain::Visibility::Hidden;
+    entity.visibility = visibility;
     feature.outputs.push_back({"face", entity.id, entity.kind});
     const auto added = session_->GetDocument().Run(document::AddFeatureCommand(feature, {entity}, name));
     if (!added.committed) { ReportDiagnostics(added.diagnostics); return {}; }

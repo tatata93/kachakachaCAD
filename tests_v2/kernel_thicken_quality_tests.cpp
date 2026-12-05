@@ -24,6 +24,7 @@
 #include <fstream>
 #include <filesystem>
 #ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/kernel/OcctOppositeSkinFit.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include <BRep_Tool.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -1224,6 +1225,38 @@ KACHA_V2_TEST(thicken_quality, cubic_source_fold_is_localized_within_the_selecte
         Require(!kernel::detail::FindSourceSurfaceFold(regular),
             "folds outside the trimmed domain are not diagnosed");
     }
+}
+
+KACHA_V2_TEST(thicken_quality, planar_mating_seam_keeps_its_connector_clear_at_a_stationary_corner)
+{
+    NCollection_Array2<gp_Pnt> poles(1,3,1,4);
+    const std::array y{0.,0.,1.,4.};
+    const std::array z{0.,0.,.3,.5};
+    for (int u=1; u<=3; ++u) for (int v=1; v<=4; ++v)
+        poles.SetValue(u,v,gp_Pnt((u-1)*2.,y[v-1],z[v-1]));
+    const occ::handle<Geom_Surface> bezier = new Geom_BezierSurface(poles);
+    const auto source = GeomConvert::SurfaceToBSplineSurface(bezier);
+    auto fitted = occ::handle<Geom_BSplineSurface>::DownCast(source->Copy());
+    for (int u=1; u<=3; ++u) for (int v=1; v<=4; ++v)
+        fitted->SetPole(u,v,source->Pole(u,v).Translated(gp_Vec(0,0,1)));
+    const auto clean = occ::handle<Geom_BSplineSurface>::DownCast(fitted->Copy());
+    fitted->SetPole(1,2,gp_Pnt(0,-.04,1));
+    std::vector<kernel::detail::OppositeSkinSample> stations;
+    for (const double u : {0.,1.}) for (const double v : {0.,.25,.5,.75,1.})
+        stations.push_back({u,v,gp_Vec(0,0,1)});
+
+    const auto repaired = kernel::detail::RepairOppositeSkinSeamEnds(source,fitted,stations,1.,{});
+    Require(!repaired.IsNull(),"the fitted seam retreats across the end connector before repair");
+    Require(repaired->Pole(1,2).Y()>0. && fitted->Pole(1,2).Y()==-.04,
+            "the correction restores clearance without editing the fitted input");
+    for (int u=1; u<=3; ++u) for (int v=1; v<=4; ++v) {
+        Require(source->Pole(u,v).Distance(poles(u,v))==0.,"the original support is exact");
+        if (u!=1 || v!=2)
+            Require(repaired->Pole(u,v).Distance(fitted->Pole(u,v))==0.,
+                    "the other poles, including the sewn corners, stay fixed");
+    }
+    Require(kernel::detail::RepairOppositeSkinSeamEnds(source,clean,stations,1.,{}).IsNull(),
+            "a fitting with a clear connector needs no change");
 }
 
 #else

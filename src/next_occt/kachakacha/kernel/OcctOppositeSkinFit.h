@@ -22,5 +22,13 @@ struct OppositeSkinSample {
     std::span<const gp_Vec> initialNormals, double orientation, double signedThickness,
     const geometry::GeometryTolerance& tolerance);
 
+// Retry a fitted skin whose sewn wall self-intersects at a planar seam end.
+// Keep the skin's corner points and the source surface fixed.
+[[nodiscard]] occ::handle<Geom_BSplineSurface> RepairOppositeSkinSeamEnds(
+    const occ::handle<Geom_BSplineSurface>& source,
+    const occ::handle<Geom_BSplineSurface>& fitted,
+    std::span<const OppositeSkinSample> stations, double signedThickness,
+    const geometry::GeometryTolerance& tolerance);
+
 }
 #endif

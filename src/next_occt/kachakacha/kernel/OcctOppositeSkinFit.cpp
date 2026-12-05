@@ -132,6 +132,82 @@ gp_XYZ PreserveSeams(gp_XYZ shift, std::span<const OffsetSeam> seams, int u, int
     return shift;
 }
 
+bool RepairSeamEnd(const Geom_BSplineSurface& source, Geom_BSplineSurface& opposite,
+                   const OffsetSeam& seam, bool atEnd, double tolerance)
+{
+    const bool fixedU = seam.edge.fixedU;
+    const auto movingKnots = fixedU ? source.VKnots() : source.UKnots();
+    const auto movingMultiplicity = fixedU ? source.VMultiplicities() : source.UMultiplicities();
+    const auto degree = fixedU ? source.VDegree() : source.UDegree();
+    if ((atEnd ? movingMultiplicity.Last() : movingMultiplicity.First()) != degree+1) return false;
+    const double fixed = fixedU ? source.UKnot(seam.edge.upper ? source.NbUKnots() : 1)
+                                : source.VKnot(seam.edge.upper ? source.NbVKnots() : 1);
+    const int fixedCount = fixedU ? source.NbUPoles() : source.NbVPoles();
+    const int fixedPole = seam.edge.upper ? fixedCount : 1;
+    const int count = fixedU ? source.NbVPoles() : source.NbUPoles();
+    const auto pole = [&](const Geom_BSplineSurface& skin, int index) -> const gp_Pnt& {
+        return fixedU ? skin.Pole(fixedPole,index) : skin.Pole(index,fixedPole);
+    };
+    const int corner = atEnd ? count : 1;
+    const int otherCorner = atEnd ? 1 : count;
+    const double varying = atEnd ? movingKnots.Last() : movingKnots.First();
+    const double u = fixedU ? fixed : varying;
+    const double v = fixedU ? varying : fixed;
+    const gp_Pnt start = source.Value(u,v);
+    const gp_Pnt end = opposite.Value(u,v);
+    if (start.Distance(pole(source,corner))>tolerance || end.Distance(pole(opposite,corner))>tolerance)
+        return false;
+
+    auto towardSeam = seam.normal.Crossed(gp_Vec(start,end).XYZ());
+    const auto length = towardSeam.Modulus();
+    if (length <= tolerance) return false;
+    towardSeam /= length;
+    // At a clamped spline end the first distinct pole gives the limiting
+    // tangent even when coincident poles make the first derivative zero.
+    const int step = atEnd ? -1 : 1;
+    gp_Vec tangent;
+    for (int i=corner+step; i!=otherCorner+step; i+=step) {
+        tangent = gp_Vec(start,pole(source,i));
+        if (tangent.Magnitude()>tolerance) break;
+    }
+    const double projection = tangent.XYZ().Dot(towardSeam);
+    if (std::abs(projection)<=tolerance) return false;
+    if (projection<0.) towardSeam *= -1.;
+    const auto side = [&](const gp_Pnt& p) { return (p.XYZ()-start.XYZ()).Dot(towardSeam); };
+    // Use the end connector as a divider only when the source seam is
+    // confined to one side and the far end of the fitted seam is on it too.
+    if (side(pole(opposite,otherCorner))<=tolerance) return false;
+    for (int i=1; i<=count; ++i) {
+        if (source.Weight(fixedU ? fixedPole : i, fixedU ? i : fixedPole)<=0.
+            || side(pole(source,i))<-tolerance) return false;
+    }
+
+    bool adjusted = false;
+    for (int i=2; i<count; ++i) {
+        const auto& p = pole(opposite,i);
+        const auto distance = side(p);
+        if (distance>=-tolerance) continue;
+        // Leave clearance for the edge and sewing tolerances while keeping
+        // both end vertices and the planar mating line in place.
+        const gp_Pnt clipped(p.XYZ()+towardSeam*(8*tolerance-distance));
+        opposite.SetPole(fixedU ? fixedPole : i, fixedU ? i : fixedPole, clipped);
+        adjusted = true;
+    }
+    return adjusted;
+}
+
+bool SkinFitsSeamPlane(const Geom_BSplineSurface& skin, const OffsetSeam& seam, double tolerance)
+{
+    const int uCount = skin.NbUPoles();
+    const int vCount = skin.NbVPoles();
+    for (int u=1; u<=uCount; ++u) for (int v=1; v<=vCount; ++v) {
+        const double distance = (skin.Pole(u,v).XYZ()-seam.anchor).Dot(seam.normal);
+        if (seam.edge.ContainsPole(u,v,uCount,vCount) && std::abs(distance)>tolerance) return false;
+        if (seam.materialSide*distance<-tolerance) return false;
+    }
+    return true;
+}
+
 std::vector<BasisTerm> Basis(const NCollection_Array1<double>& knots,int degree,double t,int poles)
 {
     const int order=degree+1;
@@ -374,6 +450,33 @@ occ::handle<Geom_BSplineSurface> FitOppositeSkin(const occ::handle<Geom_BSplineS
         opposite->SetPole(u, v, gp_Pnt(point));
     }
     return opposite;
+}
+
+occ::handle<Geom_BSplineSurface> RepairOppositeSkinSeamEnds(
+    const occ::handle<Geom_BSplineSurface>& source,
+    const occ::handle<Geom_BSplineSurface>& fitted,
+    std::span<const OppositeSkinSample> stations, double signedThickness,
+    const geometry::GeometryTolerance& tolerance)
+{
+    const double linear = tolerance.modelLinearMm;
+    const double angular = std::sin(std::max(tolerance.modelAngularRad, linear/std::abs(signedThickness)));
+    std::vector<OffsetSeam> seams;
+    constexpr std::array<SplineEdge,4> edges{{{true,false},{true,true},{false,false},{false,true}}};
+    for (const auto edge : edges) {
+        const auto seam = TangentSeam(*source,edge,stations,linear,angular);
+        if (seam && SkinFitsSeamPlane(*fitted,*seam,linear)) seams.push_back(*seam);
+    }
+    if (seams.empty()) return {};
+    auto repaired = occ::handle<Geom_BSplineSurface>::DownCast(fitted->Copy());
+    bool adjusted = false;
+    for (const auto& seam : seams) {
+        adjusted |= RepairSeamEnd(*source,*repaired,seam,false,linear);
+        adjusted |= RepairSeamEnd(*source,*repaired,seam,true,linear);
+    }
+    if (!adjusted) return {};
+    for (const auto& seam : seams)
+        if (!SkinFitsSeamPlane(*repaired,seam,linear)) return {};
+    return repaired;
 }
 
 bool CanFitOppositeSkin(const Geom_BSplineSurface& surface)

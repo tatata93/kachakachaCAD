@@ -444,38 +444,58 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
             placement==fabrication::ThicknessPlacement::Centered?thickness*.5:thickness;
         const double precision=std::max(1e-9,thickness*.0002);
         const auto first=a==0?base:Opposite(base,normals,a,precision);
-        const auto last = fitTrimmed
-            ? FitOppositeSkin(base, SampleTrimmedFace(face, base, d, field), normals, sign, b, tolerance)
-            : Opposite(base, normals, b, precision);
+        const auto stations = fitTrimmed ? SampleTrimmedFace(face, base, d, field)
+                                         : std::vector<OppositeSkinSample>{};
+        const auto last = fitTrimmed ? FitOppositeSkin(base,stations,normals,sign,b,tolerance)
+                                     : Opposite(base,normals,b,precision);
         if (last.IsNull()) return Refused("元の面に沿う安全な反対面を近似できませんでした。");
-        ThickenedSolid result;result.thicknessMm=thickness;result.corrected=true;
-        if(!Measure(base,field,first,last,d,sign,a,b,thickness,tolerance.modelLinearMm,sineTolerance2,result,
-            fitTrimmed ? &face : nullptr))
-            return Refused("反対面の向き、厚み、位置ずれの検査に失敗しました。厚みを小さくするか面を分けてください。");
-        const double sewing=std::max(1e-7,tolerance.modelLinearMm);
-        BRepBuilderAPI_Sewing sew(sewing);
-        // In one-sided mode this is the exact original face, not a refit.
-        sew.Add(a==0?face:BRepBuilderAPI_MakeFace(first,sewing).Face());
-        if (fitTrimmed) {
-            std::vector<TopoDS_Face> sideFaces;
-            const auto opposite = TrimmedSkin(face, last, sewing, sideFaces);
-            if (!opposite) return Refused("反対面の外周と開口の縁を閉じられませんでした。");
-            sew.Add(*opposite);
-            for (const auto& side : sideFaces) sew.Add(side);
-        } else {
-            sew.Add(BRepBuilderAPI_MakeFace(last,sewing).Face());
-            for(int side=0;side<4;++side)sew.Add(Cap(first,last,d,side,sewing));
-        }
-        sew.Perform();if(sew.SewedShape().ShapeType()!=TopAbs_SHELL)return Refused("厚みの側面を閉じられませんでした。");
-        auto solid=BRepBuilderAPI_MakeSolid(TopoDS::Shell(sew.SewedShape())).Solid();
-        GProp_GProps mass;VolumeProperties(solid,mass);if(mass.Mass()<0)solid.Reverse();
-        result.handle=StoreShape(solid);const auto check=CheckSolidForExport(result.handle,tolerance.modelLinearMm);
-        if(!check.HasValue()||!check.Value().Ok()
-            || !ThickeningContainsSourceBounds(face,solid,tolerance.modelLinearMm)) {
-            ReleaseShape(result.handle);return Refused("補正した立体が閉鎖性・体積・自己交差の安全検査に通りませんでした。");
-        }
-        result.volumeMm3=check.Value().volumeMm3;const auto edges=OutputEdges(result.handle,tolerance.modelLinearMm);
-        if(edges.HasValue())result.edges=edges.Value();return Out::Success(std::move(result));
+        bool intersects = false;
+        const auto formWall = [&](const Surface& skin) -> Out {
+            intersects = false;
+            ThickenedSolid result;
+            result.thicknessMm = thickness;
+            result.corrected = true;
+            if (!Measure(base,field,first,skin,d,sign,a,b,thickness,tolerance.modelLinearMm,sineTolerance2,
+                         result,fitTrimmed ? &face : nullptr))
+                return Refused("反対面の向き、厚み、位置ずれの検査に失敗しました。厚みを小さくするか面を分けてください。");
+            const double sewing = std::max(1e-7,tolerance.modelLinearMm);
+            BRepBuilderAPI_Sewing sew(sewing);
+            // One-sided thickness keeps the exact input face in the shell.
+            sew.Add(a==0 ? face : BRepBuilderAPI_MakeFace(first,sewing).Face());
+            if (fitTrimmed) {
+                std::vector<TopoDS_Face> sideFaces;
+                const auto opposite = TrimmedSkin(face,skin,sewing,sideFaces);
+                if (!opposite) return Refused("反対面の外周と開口の縁を閉じられませんでした。");
+                sew.Add(*opposite);
+                for (const auto& side : sideFaces) sew.Add(side);
+            } else {
+                sew.Add(BRepBuilderAPI_MakeFace(skin,sewing).Face());
+                for (int side=0; side<4; ++side) sew.Add(Cap(first,skin,d,side,sewing));
+            }
+            sew.Perform();
+            if (sew.SewedShape().ShapeType()!=TopAbs_SHELL) return Refused("厚みの側面を閉じられませんでした。");
+            auto solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(sew.SewedShape())).Solid();
+            GProp_GProps mass;
+            VolumeProperties(solid,mass);
+            if (mass.Mass()<0) solid.Reverse();
+            result.handle = StoreShape(solid);
+            const auto check = CheckSolidForExport(result.handle,tolerance.modelLinearMm);
+            if (!check.HasValue() || !check.Value().Ok()
+                || !ThickeningContainsSourceBounds(face,solid,tolerance.modelLinearMm)) {
+                intersects = check.HasValue() && check.Value().closed && check.Value().positiveVolume
+                             && !check.Value().selfIntersectionFree;
+                ReleaseShape(result.handle);
+                return Refused("補正した立体が閉鎖性・体積・自己交差の安全検査に通りませんでした。");
+            }
+            result.volumeMm3 = check.Value().volumeMm3;
+            const auto edges = OutputEdges(result.handle,tolerance.modelLinearMm);
+            if (edges.HasValue()) result.edges = edges.Value();
+            return Out::Success(std::move(result));
+        };
+        auto result = formWall(last);
+        if (!fitTrimmed || !intersects) return result;
+        const auto repaired = RepairOppositeSkinSeamEnds(base,last,stations,b,tolerance);
+        return repaired.IsNull() ? std::move(result) : formWall(repaired);
     } catch(const Standard_Failure& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}
       catch(const std::exception& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}
 }

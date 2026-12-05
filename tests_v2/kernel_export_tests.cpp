@@ -823,6 +823,31 @@ KACHA_V2_TEST(kernel_export, binary_ipc_preserves_native_geometry_and_rejects_co
     kernel::ReleaseShape(complex);kernel::ReleaseShape(recovered.Value());
 }
 
+KACHA_V2_TEST(kernel_export, extracted_faces_keep_offset_edge_supports_during_transfer)
+{
+    using namespace kachakacha::v2;
+    std::ifstream input(std::filesystem::path(KACHACAD_TEST_FIXTURE_DIR)/"offset-panel-c0.brep");
+    TopoDS_Shape solid;
+    BRep_Builder builder;
+    BRepTools::Read(solid,input,builder);
+    Require(!solid.IsNull(),"C0 offset panel fixture");
+    unsigned checked=0;
+    for (TopExp_Explorer faces(solid,TopAbs_FACE);faces.More();faces.Next()) {
+        // An extracted face retains edge representations on adjacent faces.
+        const auto face=kernel::StoreShape(faces.Current());
+        const auto before=kernel::CaptureOutputShape(face);
+        const auto encoded=kernel::CaptureTransferShape(face);
+        Require(before.HasValue()&&encoded.HasValue(),"exact native face captured");
+        const auto restored=kernel::RestoreTransferShape(encoded.Value());
+        Require(restored.HasValue(),"the face and the adjacent offset supports on its edges can be read");
+        const auto after=kernel::CaptureOutputShape(restored.Value());
+        Require(after.HasValue()&&after.Value()==before.Value(),"trim geometry and placement are identical");
+        kernel::ReleaseShape(restored.Value());kernel::ReleaseShape(face);
+        ++checked;
+    }
+    Require(checked>1,"multiple faces of the original panel checked");
+}
+
 KACHA_V2_TEST(kernel_export, nested_single_volume_and_mixed_component_validation)
 {
     namespace kernel = kachakacha::v2::kernel;

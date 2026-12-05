@@ -12,8 +12,11 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAdaptor_Curve.hxx>
-#include <BRepAdaptor_Curve2d.hxx>
+#include <BRep_CurveRepresentation.hxx>
+#include <BRep_TEdge.hxx>
 #include <BRep_Tool.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <GeomAdaptor_Surface.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -41,6 +44,27 @@ std::uint64_t Integer(std::string_view bytes,std::size_t at,int size) {
     return value;
 }
 #ifdef KACHACAD_V2_WITH_OCCT
+bool SurfaceNeedsText(const occ::handle<Geom_Surface>& surface) {
+    return !surface.IsNull()&&GeomAdaptor_Surface(surface).GetType()>GeomAbs_BSplineSurface;
+}
+bool CurveOnSurfaceNeedsText(const occ::handle<Geom2d_Curve>& curve) {
+    return !curve.IsNull()&&Geom2dAdaptor_Curve(curve).GetType()>GeomAbs_BSplineCurve;
+}
+bool EdgeSupportsNeedText(const TopoDS_Edge& edge) {
+    const auto* topology=dynamic_cast<const BRep_TEdge*>(edge.TShape().get());
+    if(!topology)return true;
+    for(const auto& representation:topology->Curves()) {
+        // Extracted faces keep pcurves and continuity data on adjoining surfaces.
+        // Native serialization still writes those surfaces even if only this face is transferred.
+        if(representation->IsCurveOnSurface()) {
+            if(SurfaceNeedsText(representation->Surface())||CurveOnSurfaceNeedsText(representation->PCurve()))return true;
+            if(representation->IsCurveOnClosedSurface()&&CurveOnSurfaceNeedsText(representation->PCurve2()))return true;
+        }else if(representation->IsRegularity()
+            &&(SurfaceNeedsText(representation->Surface())||SurfaceNeedsText(representation->Surface2())))return true;
+    }
+    return false;
+}
+
 bool NeedsText(const TopoDS_Shape& shape) {
     // BinTools reconstructs offset bases with the default continuity check;
     // BRep text deliberately accepts legacy C0 offset bases. Keep the established
@@ -48,11 +72,10 @@ bool NeedsText(const TopoDS_Shape& shape) {
     for(TopExp_Explorer f(shape,TopAbs_FACE);f.More();f.Next()) {
         const auto face=TopoDS::Face(f.Current());
         if(BRepAdaptor_Surface(face).GetType()>GeomAbs_BSplineSurface)return true;
-        for(TopExp_Explorer e(face,TopAbs_EDGE);e.More();e.Next())
-            if(BRepAdaptor_Curve2d(TopoDS::Edge(e.Current()),face).GetType()>GeomAbs_BSplineCurve)return true;
     }
     for(TopExp_Explorer e(shape,TopAbs_EDGE);e.More();e.Next()) {
         const auto edge=TopoDS::Edge(e.Current());
+        if(EdgeSupportsNeedText(edge))return true;
         if(BRep_Tool::Degenerated(edge))continue;
         double first,last;
         if(BRep_Tool::Curve(edge,first,last).IsNull()||BRepAdaptor_Curve(edge).GetType()>GeomAbs_BSplineCurve)return true;

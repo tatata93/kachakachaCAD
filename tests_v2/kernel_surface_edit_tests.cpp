@@ -22,6 +22,7 @@
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctThicken.h"
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -37,6 +38,7 @@
 #include <Geom2d_Line.hxx>
 #include <Geom2d_Curve.hxx>
 #include <GeomConvert.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <ShapeFix_ShapeTolerance.hxx>
@@ -731,6 +733,98 @@ KACHA_V2_TEST(kernel_surface_edit, real_trim_extension_beyond_support_is_not_hid
         "a real extension outside the original support cannot be silently clamped");
     Require(kernel::CaptureOutputShape(source).Value()==before,"refusal leaves the actual trim unchanged");
     kernel::ReleaseShape(source);
+}
+
+namespace {
+constexpr double foldStart=.5,foldEnd=.50005;
+
+occ::handle<Geom_BSplineSurface> NarrowFoldSurface(bool folded)
+{
+    NCollection_Array2<gp_Pnt> grid(1,4,1,4);
+    for (int i=1;i<=4;++i) for (int j=1;j<=4;++j)
+        grid(i,j)=gp_Pnt(5.*(i-1)/3,10.*(j-1)/3,.09*(i-1)*(i-1));
+    auto surface=GeomConvert::SurfaceToBSplineSurface(new Geom_BezierSurface(grid));
+    for (const auto knot : {.3,foldStart,foldEnd,.7}) surface->InsertVKnot(knot,2,0.,false);
+    if (!folded) return surface;
+    const auto knots=surface->VKnotSequence();
+    for (int j=2;j<surface->NbVPoles();++j) {
+        const double location=(knots(j+1)+knots(j+2)+knots(j+3))/3;
+        if (location<=foldStart || location>=foldEnd) continue;
+        const double correction=location<(foldStart+foldEnd)*.5 ? .004 : -.004;
+        for (const int i : {2,3}) surface->SetPole(i,j,surface->Pole(i,j).Translated(gp_Vec(0,correction,0)));
+    }
+    return surface;
+}
+
+double MinimumProjectedArea(const BRepAdaptor_Surface& surface, bool exchanged, const gp_Vec& reference)
+{
+    double minimum=std::numeric_limits<double>::infinity();
+    for (int i=1;i<8;++i) for (int j=1;j<16;++j) {
+        const double across=i/8.,along=std::lerp(foldStart,foldEnd,j/16.);
+        gp_Pnt p;
+        gp_Vec du,dv;
+        surface.D1(exchanged?along:across,exchanged?across:along,p,du,dv);
+        minimum=std::min(minimum,du.Crossed(dv).Dot(reference));
+    }
+    return minimum;
+}
+}
+
+KACHA_V2_TEST(kernel_surface_edit, refit_removes_certified_small_interior_fold_and_keeps_the_outer_curves)
+{
+    namespace kernel=kachakacha::v2::kernel;
+    for (const bool exchange : {false,true}) {
+        auto support=NarrowFoldSurface(true);
+        if (exchange) support->ExchangeUV();
+        auto face=BRepBuilderAPI_MakeFace(support,1e-7).Face();
+        gp_Trsf pose;
+        pose.SetRotation(gp_Ax1(gp_Pnt(),gp_Dir(1,2,3)),.71);
+        pose.SetTranslationPart(gp_Vec(13,-20,7));
+        face=TopoDS::Face(BRepBuilderAPI_Transform(face,pose,true).Shape());
+        gp_Vec reference(0,0,exchange?-1:1);
+        reference.Transform(pose);
+        const BRepAdaptor_Surface before(face);
+        Require(MinimumProjectedArea(before,exchange,reference)<0,"the source really reverses inside the short span");
+        const auto source=kernel::StoreShape(face);
+        const auto bytes=kernel::CaptureOutputShape(source).Value();
+        const auto limited=kernel::RefitSurface(source,.0001,Tolerance());
+        if (limited.HasValue()) {
+            Require(limited.Value().noteJa.find("折返しを補正しました")==std::string::npos,
+                "tight tolerance does not authorize the interior repair");
+            kernel::ReleaseShape(limited.Value().surface.handle);
+        }
+        const auto refit=kernel::RefitSurface(source,.010,Tolerance());
+        Require(refit.HasValue(),"refit can remove the bounded fold: "+Why(refit));
+        const auto& corrected=refit.Value();
+        Require(corrected.noteJa.find("折返しを補正しました")!=std::string::npos,"the repair is reported");
+        Require(corrected.polesAfter<corrected.polesBefore && corrected.deviationMm>.001 && corrected.deviationMm<=.010,
+            "control points are reduced and the nonzero deviation is bounded");
+        TopoDS_Shape native;
+        Require(kernel::LookupShape(corrected.surface.handle,native),"refit returns a native face");
+        const auto made=TopoDS::Face(TopExp_Explorer(native,TopAbs_FACE).Current());
+        const BRepAdaptor_Surface after(made);
+        Require(BRepCheck_Analyzer(made).IsValid() && MinimumProjectedArea(after,exchange,reference)>0,
+            "the same parameter region points forward after refitting");
+        for (int i=0;i<=16;++i) {
+            const double q=i/16.;
+            for (const auto point : {gp_Pnt2d(0,q),gp_Pnt2d(1,q),gp_Pnt2d(q,0),gp_Pnt2d(q,1)})
+                Require(before.Value(point.X(),point.Y()).Distance(after.Value(point.X(),point.Y()))<1e-7,
+                    "the original outer curves still bound the refitted face");
+        }
+        const auto part=kernel::ThickenSurface(corrected.surface.handle,.50,
+            kachakacha::v2::fabrication::ThicknessPlacement::Inside,Tolerance(),true);
+        Require(part.HasValue(),"the refitted face can be thickened into a solid: "+Why(part));
+        kernel::ReleaseShape(part.Value().handle);
+        Require(kernel::CaptureOutputShape(source).Value()==bytes,"the source face stays byte-identical");
+        kernel::ReleaseShape(corrected.surface.handle);
+        kernel::ReleaseShape(source);
+    }
+    const auto clean=kernel::StoreShape(BRepBuilderAPI_MakeFace(NarrowFoldSurface(false),1e-7).Face());
+    const auto ordinary=kernel::RefitSurface(clean,.010,Tolerance());
+    Require(ordinary.HasValue() && ordinary.Value().noteJa.find("折返しを補正しました")==std::string::npos,
+        "a short knot span alone still takes the ordinary refit");
+    kernel::ReleaseShape(ordinary.Value().surface.handle);
+    kernel::ReleaseShape(clean);
 }
 
 #endif // KACHACAD_V2_WITH_OCCT

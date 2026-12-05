@@ -7,6 +7,7 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
@@ -41,6 +42,8 @@
 #include <cstdio>
 #include <exception>
 #include <limits>
+#include <numeric>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -378,6 +381,236 @@ struct Knot {
     return made;
 }
 
+struct FoldSpan {
+    double first;
+    double last;
+};
+
+struct FoldChart {
+    FoldSpan affected;
+    gp_Vec across;
+    gp_Vec along;
+};
+
+[[nodiscard]] bool OnNaturalRectangle(const TopoDS_Face& face, const Spline& support)
+{
+    if (WireCount(face) != 1) return false;
+    double u0,u1,v0,v1;
+    support->Bounds(u0,u1,v0,v1);
+    const auto snap = [&](const gp_Pnt2d& v) {
+        const int x = std::abs(v.X()-u0) <= Precision::PConfusion() ? 0
+            : std::abs(v.X()-u1) <= Precision::PConfusion() ? 1 : -1;
+        const int y = std::abs(v.Y()-v0) <= Precision::PConfusion() ? 0
+            : std::abs(v.Y()-v1) <= Precision::PConfusion() ? 1 : -1;
+        // One bit per parameter axis. A complete side changes exactly one bit.
+        return x >= 0 && y >= 0 ? 2*x+y : -1;
+    };
+    std::array<bool,4> sides{};
+    for (TopExp_Explorer e(face,TopAbs_EDGE); e.More(); e.Next()) {
+        const auto edge=TopoDS::Edge(e.Current());
+        if (BRep_Tool::Degenerated(edge)) return false;
+        const BRepAdaptor_Curve2d trim(edge,face);
+        if (trim.GetType()!=GeomAbs_Line) return false;
+        const int a=snap(trim.Value(trim.FirstParameter())),b=snap(trim.Value(trim.LastParameter()));
+        if (a<0 || b<0 || ((a^b)!=1 && (a^b)!=2)) return false;
+        const auto side=(a^b)==1 ? a/2 : 2+a%2;
+        if (sides[side]) return false;
+        sides[side]=true;
+    }
+    return std::all_of(sides.begin(),sides.end(),[](bool present){return present;});
+}
+
+[[nodiscard]] std::optional<FoldChart> MakeFoldChart(const Spline& surface, FoldSpan affected)
+{
+    double u0,u1,v0,v1;
+    surface->Bounds(u0,u1,v0,v1);
+    const double u=std::midpoint(u0,u1),v=std::midpoint(affected.first,affected.last);
+    gp_Vec along(surface->Value(u,affected.first),surface->Value(u,affected.last));
+    if (!(along.SquareMagnitude()>Precision::SquareConfusion())) return {};
+    along.Normalize();
+    gp_Vec across(surface->Value(u0,v),surface->Value(u1,v));
+    across-=along*across.Dot(along);
+    if (!(across.SquareMagnitude()>Precision::SquareConfusion())) return {};
+    across.Normalize();
+    return FoldChart{affected,across,along};
+}
+
+[[nodiscard]] bool HasLocalReversal(const Spline& surface, FoldSpan span, const FoldChart& chart)
+{
+    double u0,u1,v0,v1;
+    surface->Bounds(u0,u1,v0,v1);
+    const auto axis=chart.across.Crossed(chart.along);
+    for (double a : {.125,.25,.375,.5,.625,.75,.875}) for (double b : {.125,.25,.375,.5,.625,.75,.875}) {
+        gp_Pnt point;
+        gp_Vec du,dv;
+        surface->D1(std::lerp(u0,u1,a),std::lerp(span.first,span.last,b),point,du,dv);
+        const auto normal=du.Crossed(dv);
+        if (normal.Dot(axis)<-.5*normal.Magnitude()) return true;
+    }
+    return false;
+}
+
+struct DerivativeBounds {
+    double mainMinimum=std::numeric_limits<double>::infinity();
+    double crossMaximum=0;
+
+    bool Add(const gp_Pnt& from, const gp_Pnt& to, double multiplier,
+        const gp_Vec& main, const gp_Vec& cross)
+    {
+        const gp_Vec d=gp_Vec(from,to)*multiplier;
+        const double a=d.Dot(main),b=d.Dot(cross);
+        const double magnitude=std::max({1.,std::abs(from.X()),std::abs(from.Y()),std::abs(from.Z()),
+            std::abs(to.X()),std::abs(to.Y()),std::abs(to.Z())});
+        const double rounding=64*std::numeric_limits<double>::epsilon()*magnitude*multiplier;
+        if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(rounding)) return false;
+        mainMinimum=std::min(mainMinimum,a-rounding);
+        crossMaximum=std::max(crossMaximum,std::abs(b)+rounding);
+        return true;
+    }
+};
+
+[[nodiscard]] bool ProjectedJacobianPositive(const Spline& surface, const FoldChart& chart)
+{
+    const auto u=surface->UKnotSequence(),v=surface->VKnotSequence();
+    const int p=surface->UDegree(),q=surface->VDegree();
+    DerivativeBounds du,dv;
+    for (int j=1;j<=surface->NbVPoles();++j) {
+        if (v(j+q+1)<=chart.affected.first || v(j)>=chart.affected.last) continue;
+        for (int i=1;i<=surface->NbUPoles();++i) {
+            const auto point=surface->Pole(i,j);
+            // Polynomial B-spline derivatives are convex combinations of
+            // scaled control-point differences on each open knot span.
+            if (i<surface->NbUPoles()) {
+                const double span=u(i+p+1)-u(i+1);
+                if (!(span>0) || !du.Add(point,surface->Pole(i+1,j),p/span,chart.across,chart.along)) return false;
+            }
+            if (j<surface->NbVPoles() && v(j+1)<chart.affected.last) {
+                const double span=v(j+q+1)-v(j+1);
+                if (!(span>0) || !dv.Add(point,surface->Pole(i,j+1),q/span,chart.along,chart.across)) return false;
+            }
+        }
+    }
+    if (!(du.mainMinimum>0) || !(dv.mainMinimum>0)) return false;
+    const double diagonal=du.mainMinimum*dv.mainMinimum,cross=du.crossMaximum*dv.crossMaximum;
+    // Bound the determinant of the projection to the local tangent plane.
+    return std::isfinite(diagonal) && std::isfinite(cross) && diagonal>cross*(1+1e-8);
+}
+
+[[nodiscard]] std::vector<double> FoldGrevilleSites(const Spline& source)
+{
+    const auto knots=source->VKnotSequence();
+    const int q=source->VDegree();
+    std::vector<double> sites;
+    for (int j=1;j<=source->NbVPoles();++j) {
+        double sum=0;
+        for (int k=1;k<=q;++k) sum+=knots(j+k);
+        sites.push_back(sum/q);
+    }
+    return sites;
+}
+
+struct FoldRepair {
+    Spline support;
+    FoldChart chart;
+    bool exchanged;
+};
+
+[[nodiscard]] std::optional<FoldRepair> TryFoldSpan(const Spline& source, FoldSpan span,
+    const std::vector<double>& sites, double allowed, bool exchanged)
+{
+    const int left=static_cast<int>(std::upper_bound(sites.begin(),sites.end(),span.first)-sites.begin());
+    const int right=static_cast<int>(std::lower_bound(sites.begin(),sites.end(),span.last)-sites.begin())+1;
+    if (left<2 || right>=source->NbVPoles() || left+1>=right || !(sites[left-1]<sites[right-1])) return {};
+    const auto knots=source->VKnotSequence();
+    const FoldSpan affected{knots(left+1),knots(right+source->VDegree())};
+    const auto chart=MakeFoldChart(source,affected);
+    if (!chart || !HasLocalReversal(source,span,*chart)) return {};
+    auto repaired=Copy(source);
+    // Clamped outer rows define the exact rectangle. Move only interior
+    // poles between fixed sites on either side of the fold.
+    for (int i=2;i<source->NbUPoles();++i) {
+        const auto a=source->Pole(i,left),b=source->Pole(i,right);
+        for (int j=left+1;j<right;++j) {
+            const auto t=(sites[j-1]-sites[left-1])/(sites[right-1]-sites[left-1]);
+            const auto point=a.Translated(gp_Vec(a,b)*t);
+            const double shift=point.Distance(source->Pole(i,j));
+            if (!std::isfinite(shift) || shift>allowed) return {};
+            repaired->SetPole(i,j,point);
+        }
+    }
+    if (!ProjectedJacobianPositive(repaired,*chart)) return {};
+    return FoldRepair{std::move(repaired),*chart,exchanged};
+}
+
+[[nodiscard]] std::vector<FoldSpan> ShortFoldSpans(const Spline& surface, bool exchange)
+{
+    if ((exchange?surface->NbVPoles():surface->NbUPoles())<3
+        || (exchange?surface->UDegree():surface->VDegree())<3) return {};
+    const int count=exchange?surface->NbUKnots():surface->NbVKnots();
+    const auto knot=[&](int k){return exchange?surface->UKnot(k):surface->VKnot(k);};
+    std::vector<FoldSpan> spans;
+    for (int k=2;k<count-1;++k) {
+        const FoldSpan span{knot(k),knot(k+1)};
+        const double previous=span.first-knot(k-1),next=knot(k+2)-span.last;
+        // Longer model features retain the usual shape-preserving fit.
+        if ((span.last-span.first)*32<std::min(previous,next)) spans.push_back(span);
+    }
+    return spans;
+}
+
+[[nodiscard]] std::optional<FoldRepair> RepairLocalFold(const TopoDS_Face& face, const Spline& original,
+    double allowed)
+{
+    if (original->IsURational() || original->IsVRational() || original->IsUPeriodic() || original->IsVPeriodic()
+        || original->UMultiplicity(1)!=original->UDegree()+1
+        || original->UMultiplicity(original->NbUKnots())!=original->UDegree()+1
+        || original->VMultiplicity(1)!=original->VDegree()+1
+        || original->VMultiplicity(original->NbVKnots())!=original->VDegree()+1
+        || !OnNaturalRectangle(face,original)) return {};
+    for (const bool exchange : {false,true}) {
+        const auto spans=ShortFoldSpans(original,exchange);
+        if (spans.empty()) continue;
+        auto axis=exchange?Copy(original):original;
+        if (exchange) axis->ExchangeUV();
+        const auto sites=FoldGrevilleSites(axis);
+        for (const auto span:spans)
+            if (auto repaired=TryFoldSpan(axis,span,sites,allowed,exchange)) return repaired;
+    }
+    return {};
+}
+
+
+struct LocalFoldRefit {
+    TopoDS_Face face;
+    int poles;
+    double deviation;
+};
+
+[[nodiscard]] std::optional<LocalFoldRefit> TryRefitLocalFold(const TopoDS_Face& face,
+    const Spline& original, const UvBounds& active, double allowed, double modelTolerance)
+{
+    try {
+        auto repair=RepairLocalFold(face,original,allowed);
+        if (!repair) return {};
+        // Retain the actual 3D curves and their pcurves to numerical precision,
+        // even when the caller allows a looser interior refit.
+        const double edgeBudget=std::min(allowed,modelTolerance*2);
+        double reductionTolerance=allowed*.25;
+        for (int attempt=0;attempt<4;++attempt,reductionTolerance*=.25) {
+            auto reduced=ReduceKnots(repair->support,reductionTolerance);
+            if (Poles(reduced)>=Poles(original) || !ProjectedJacobianPositive(reduced,repair->chart)) continue;
+            if (repair->exchanged) reduced->ExchangeUV();
+            const double deviation=DeviationBound(original,reduced,&active);
+            if (!std::isfinite(deviation) || deviation>allowed) continue;
+            auto made=TrimLike(face,reduced,edgeBudget,edgeBudget,modelTolerance,true);
+            if (!made.IsNull()) return LocalFoldRefit{std::move(made),Poles(reduced),deviation};
+        }
+        return {};
+    } catch (const Standard_Failure&) {
+        return {};
+    }
+}
+
 [[nodiscard]] Out Refit(const modeling::KernelShapeHandle& source, double toleranceMm,
     const geometry::GeometryTolerance& tolerance)
 {
@@ -461,13 +694,16 @@ struct Knot {
     } catch (const Standard_Failure&) {
         // A certified native knot reduction can still be used if global refitting fails.
     }
-    const int after = Poles(best);
+    const auto unfold = !restricted && !periodic
+        ? TryRefitLocalFold(face, original, active, toleranceMm, tolerance.modelLinearMm) : std::nullopt;
+    const int after = unfold ? unfold->poles : Poles(best);
+    if (unfold) bound=unfold->deviation;
     if (after >= before) return Failed("指定した許容内では制御点を減らせませんでした。",
         "元の形は変更していません。この面はそのまま使うか、許容を見直してください。");
     if (!std::isfinite(bound) || bound > toleranceMm) {
         return Failed("元の面からの偏差が許容内であることを確認できませんでした。");
     }
-    const TopoDS_Face made = TrimLike(face, best, std::max(Precision::Confusion(),
+    const TopoDS_Face made = unfold ? unfold->face : TrimLike(face, best, std::max(Precision::Confusion(),
         bound + tolerance.modelLinearMm), toleranceMm, tolerance.modelLinearMm, restricted);
     if (made.IsNull()) return Failed("整えた面の境界や穴を保てませんでした。", "元の形は変更していません。");
     auto finished = detail::FinishSurfaceResult(made, tolerance);
@@ -479,6 +715,7 @@ struct Knot {
     result.polesAfter = after;
     result.noteJa = "制御点 " + std::to_string(before) + " → " + std::to_string(after)
         + "、元の面からの偏差の上限 " + Mm(bound) + " mm(許容 " + Mm(toleranceMm) + " mm)。";
+    if (unfold) result.noteJa += " 局所的な面内の折返しを補正しました。";
     if (restricted) result.noteJa += " 使っている範囲だけに整理しました。";
     return Out::Success(std::move(result), finished.Diagnostics());
 }

@@ -1,4 +1,5 @@
 #include "V2MainWindow.h"
+#include "V2WireSource.h"
 
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/document/Commands.h"
@@ -7,6 +8,7 @@
 #include <QString>
 
 #include <algorithm>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -14,12 +16,6 @@
 
 namespace {
 using namespace kachakacha::v2;
-
-struct JoinedSpan {
-    geometry::CurveSegment segment;
-    base::EntityId source;
-    base::SegmentId id;
-};
 
 std::vector<base::EntityId> JoinOwners(const app::SelectionSet& selection,
     const std::vector<const modeling::SnapCurve*>& picked)
@@ -33,26 +29,70 @@ std::vector<base::EntityId> JoinOwners(const app::SelectionSet& selection,
     return consumed;
 }
 
-std::vector<JoinedSpan> JoinResultSpans(const std::vector<geometry::JoinedCurve>& joined,
-    const std::vector<const modeling::SnapCurve*>& picked, const std::vector<base::EntityId>& consumed,
-    const modeling::SnapScene& scene)
+auto UnselectedSpans(const std::vector<const modeling::SnapCurve*>& picked, const modeling::SnapScene& scene)
 {
-    std::vector<JoinedSpan> spans;
-    spans.reserve(joined.size());
-    for (const auto& result : joined) {
-        const auto& source = *picked[result.inputIndex];
-        spans.push_back({result.segment, source.entityId, source.segmentId});
-    }
     std::unordered_map<base::EntityId, std::unordered_set<base::SegmentId>> selected;
     for (const auto* input : picked) selected[input->entityId].insert(input->segmentId);
-    for (const auto wire : consumed) {
-        for (const auto& curve : scene.curves) {
-            if (curve.entityId == wire && !selected.at(wire).contains(curve.segmentId)) {
-                spans.push_back({curve.segment, wire, curve.segmentId});
-            }
-        }
+    std::unordered_map<base::EntityId, domain::CreateWireDefinition> remaining;
+    for (const auto& curve : scene.curves) {
+        const auto choice = selected.find(curve.entityId);
+        if (choice == selected.end() || choice->second.contains(curve.segmentId)) continue;
+        auto& wire = remaining[curve.entityId];
+        wire.segments.push_back(curve.segment);
+        wire.segmentIds.push_back(curve.segmentId);
     }
-    return spans;
+    return remaining;
+}
+
+bool CanReplaceJoinSource(const document::Document& doc, const domain::Entity& entity)
+{
+    const auto* feature = doc.FindFeature(entity.createdBy);
+    if (!feature || !feature->enabled || feature->outputs.size() != 1) return false;
+    if (!doc.DownstreamFeatures(entity.id).empty()) return false;
+    const auto& dimensions = doc.Snapshot().referenceDimensions;
+    return std::none_of(dimensions.begin(), dimensions.end(), [&](const auto& dimension) {
+        return std::find(dimension.targets.begin(), dimension.targets.end(), entity.id) != dimension.targets.end()
+            || std::any_of(dimension.segments.begin(), dimension.segments.end(),
+                [&](const auto& ref) { return ref.entityId == entity.id; });
+    });
+}
+
+document::CommandResult AddJoinWire(document::Document& doc, base::IdGenerator& ids,
+    domain::CreateWireDefinition wire, const std::string& name, const domain::Entity* prototype)
+{
+    domain::Feature feature;
+    feature.id = ids.NextTyped<base::IdKind::Feature>();
+    feature.type = domain::FeatureType::TransformWire;
+    feature.displayName = name;
+    domain::Entity entity;
+    entity.id = ids.NextTyped<base::IdKind::Entity>();
+    entity.kind = domain::EntityKind::Wire;
+    entity.displayName = name;
+    entity.createdBy = feature.id;
+    if (prototype) {
+        entity.groupId = prototype->groupId;
+        entity.datum = prototype->datum;
+        entity.construction = prototype->construction;
+    }
+    feature.outputs.push_back({"wire", entity.id, entity.kind});
+    feature.definition = std::move(wire);
+    return doc.Run(document::AddFeatureCommand(feature, {entity}, name, document::OutputGroup::PreserveExplicit));
+}
+
+document::CommandResult KeepJoinRemainder(document::Document& doc, base::IdGenerator& ids,
+    domain::CreateWireDefinition wire, const domain::Entity& source, const std::string& label, bool inPlace)
+{
+    for (auto& segmentId : wire.segmentIds) {
+        if (!inPlace || segmentId.IsNil()) segmentId = ids.NextTyped<base::IdKind::Segment>();
+    }
+    wire.construction = source.construction;
+    if (inPlace) return doc.Run(v2ui::ReplaceTransformedWire(source.id, std::move(wire), label));
+
+    // Dependent features still use the source. Only the unselected geometry stays visible.
+    const auto sourceId = source.id;
+    const auto added = AddJoinWire(doc, ids, std::move(wire), source.displayName, &source);
+    if (!added.committed) return added;
+    return doc.Run(document::SetVisibilityCommand({sourceId}, domain::Visibility::Hidden));
 }
 } // namespace
 
@@ -67,47 +107,57 @@ void V2MainWindow::RunWireJoin(const kachakacha::v2::app::SelectionSet& selectio
         return;
     }
     std::vector<geometry::CurveSegment> curves;
+    std::vector<std::pair<base::EntityId, base::SegmentId>> inputReferences;
     curves.reserve(picked.size());
-    for (const auto* curve : picked) curves.push_back(curve->segment);
+    inputReferences.reserve(picked.size());
+    for (const auto* curve : picked) {
+        curves.push_back(curve->segment);
+        inputReferences.emplace_back(curve->entityId, curve->segmentId);
+    }
     const auto joined = geometry::JoinCurvesWithSources(curves, geometry::GeometryTolerance{}.interactiveJoinMm);
     if (!joined.HasValue()) {
         ReportDiagnostics(joined.Diagnostics());
         return;
     }
-    const auto consumed = JoinOwners(selection, picked);
-    auto spans = JoinResultSpans(joined.Value(), picked, consumed, scene);
-
+    const auto owners = JoinOwners(selection, picked);
+    auto remaining = UnselectedSpans(picked, scene);
     const auto label = labelJa.toStdString();
-    domain::Feature feature;
-    feature.id = ids_->NextTyped<base::IdKind::Feature>();
-    feature.type = domain::FeatureType::TransformWire;
-    feature.displayName = label;
-    domain::Entity entity;
-    entity.id = ids_->NextTyped<base::IdKind::Entity>();
-    entity.kind = domain::EntityKind::Wire;
-    entity.displayName = label;
-    entity.createdBy = feature.id;
-    if (const auto* source = consumed.empty() ? nullptr : doc.FindEntity(consumed.front())) {
-        entity.groupId = source->groupId;
-        entity.datum = source->datum;
-        entity.construction = source->construction;
-    }
-    feature.outputs.push_back({"wire", entity.id, entity.kind});
-
+    const auto* first = owners.empty() ? nullptr : doc.FindEntity(owners.front());
+    const auto prototype = first ? std::optional<domain::Entity>(*first) : std::nullopt;
     document::Document::Transaction transaction(doc, label);
+    std::unordered_set<base::EntityId> replaced;
+    std::vector<base::EntityId> consumed;
+    for (const auto id : owners) {
+        const auto rest = remaining.find(id);
+        if (rest == remaining.end()) {
+            consumed.push_back(id);
+            continue;
+        }
+        const auto* source = doc.FindEntity(id);
+        if (!source) {
+            SetStatus(labelJa + QStringLiteral(": 元のワイヤーが見つかりません。"));
+            return;
+        }
+        const bool inPlace = CanReplaceJoinSource(doc, *source);
+        const auto kept = KeepJoinRemainder(doc, *ids_, std::move(rest->second), *source, label, inPlace);
+        if (!kept.committed) {
+            ReportDiagnostics(kept.diagnostics);
+            return;
+        }
+        if (inPlace) replaced.insert(id);
+    }
     RemoveConsumedWires(consumed);
     domain::CreateWireDefinition wire;
-    wire.segments.reserve(spans.size());
-    wire.segmentIds.reserve(spans.size());
-    for (auto& span : spans) {
-        wire.segments.push_back(std::move(span.segment));
-        // A retained source may still supply a surface or dimension. Its segment keeps its ID.
-        if (!span.id.IsNil() && !doc.FindEntity(span.source)) wire.segmentIds.push_back(span.id);
-        else wire.segmentIds.push_back(ids_->NextTyped<base::IdKind::Segment>());
+    wire.segments.reserve(joined.Value().size());
+    wire.segmentIds.reserve(joined.Value().size());
+    for (const auto& span : joined.Value()) {
+        const auto [sourceId, segmentId] = inputReferences[span.inputIndex];
+        wire.segments.push_back(span.segment);
+        const bool transferable = replaced.contains(sourceId) || !doc.FindEntity(sourceId);
+        wire.segmentIds.push_back(transferable && !segmentId.IsNil() ? segmentId
+            : ids_->NextTyped<base::IdKind::Segment>());
     }
-    feature.definition = std::move(wire);
-    const auto added = doc.Run(document::AddFeatureCommand(feature, {entity}, label,
-        document::OutputGroup::PreserveExplicit));
+    const auto added = AddJoinWire(doc, *ids_, std::move(wire), label, prototype ? &*prototype : nullptr);
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
         return;

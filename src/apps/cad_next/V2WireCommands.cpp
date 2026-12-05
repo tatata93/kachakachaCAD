@@ -1033,42 +1033,7 @@ namespace {
     return definition;
 }
 
-class ReplaceTransformedWire final : public kachakacha::v2::document::DocumentCommand {
-public:
-    ReplaceTransformedWire(kachakacha::v2::base::EntityId entity,
-        kachakacha::v2::domain::CreateWireDefinition wire, std::string label)
-        : entity_(entity), wire_(std::move(wire)), label_(std::move(label)) {}
-
-    std::string Label() const override { return label_; }
-
-    std::vector<kachakacha::v2::base::Diagnostic> Apply(
-        kachakacha::v2::document::DocumentSnapshot& snapshot) const override
-    {
-        using namespace kachakacha::v2;
-        const auto entity = std::find_if(snapshot.entities.begin(), snapshot.entities.end(),
-            [&](const auto& row) { return row.id == entity_; });
-        if (entity == snapshot.entities.end() || entity->kind != domain::EntityKind::Wire)
-            return {base::MakeError("DOC-C001", "変換するワイヤーが見つかりません。")};
-        const auto feature = std::find_if(snapshot.features.begin(), snapshot.features.end(),
-            [&](const auto& row) { return row.id == entity->createdBy; });
-        if (feature == snapshot.features.end() || !feature->enabled || feature->outputs.size() != 1
-            || feature->outputs.front().entityId != entity_)
-            return {base::MakeError("DOC-C001", "共有出力の他の形を保つため、選んだワイヤーを置き換えられません。")};
-        feature->type = domain::FeatureType::CreateWire;
-        feature->definition = wire_;
-        feature->inputEntityIds.clear();
-        ++feature->revision;
-        entity->editPolicy = domain::EditPolicy::Source;
-        entity->generatedFrom.reset();
-        ++entity->revision;
-        return {};
-    }
-
-private:
-    kachakacha::v2::base::EntityId entity_;
-    kachakacha::v2::domain::CreateWireDefinition wire_;
-    std::string label_;
-};
+using v2ui::ReplaceTransformedWire;
 
 class ReplaceSelectedWires final : public kachakacha::v2::document::DocumentCommand {
 public:

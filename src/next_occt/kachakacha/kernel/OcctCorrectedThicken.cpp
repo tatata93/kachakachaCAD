@@ -17,6 +17,7 @@
 #include <BRepAdaptor_Curve2d.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <BRepClass_FaceExplorer.hxx>
 #include <BRepFill.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
@@ -342,8 +343,12 @@ std::vector<OppositeSkinSample> SampleTrimmedFace(const TopoDS_Face& face, const
     const auto u = sampleRange(base->UKnots(), domain.u0, domain.u1);
     const auto v = sampleRange(base->VKnots(), domain.v0, domain.v1);
     std::set<std::pair<double, double>> uv;
+    // Reuse the UV edge bounds while classifying against the original p-curves.
+    BRepClass_FaceExplorer boundary(face);
+    boundary.SetMaxTolerance(0.1);
+    boundary.SetUseBndBox(true);
     for (double s : u) for (double t : v) {
-        const auto state = BRepClass_FaceClassifier(face, gp_Pnt2d(s, t), 1e-9).State();
+        const auto state = BRepClass_FaceClassifier(boundary, gp_Pnt2d(s, t), 1e-9).State();
         if (state == TopAbs_IN || state == TopAbs_ON) uv.emplace(s, t);
     }
     for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
@@ -376,10 +381,16 @@ bool Measure(const Surface& base,NormalField& field,const Surface& first,const S
         for(int i=1;i<32;++i)values.push_back(lo+(hi-lo)*i/32);return values;
     };
     us=locations(base->UKnots(),d.u0,d.u1);vs=locations(base->VKnots(),d.v0,d.v1);
+    std::optional<BRepClass_FaceExplorer> boundary;
+    if (trim) {
+        boundary.emplace(*trim);
+        boundary->SetMaxTolerance(0.1);
+        boundary->SetUseBndBox(true);
+    }
     double sum=0;std::size_t count=0;result.normalThicknessMinMm=std::numeric_limits<double>::infinity();
     for(double u:us)for(double v:vs) {
-        if (trim) {
-            const auto state = BRepClass_FaceClassifier(*trim, gp_Pnt2d(u, v), 1e-9).State();
+        if (boundary) {
+            const auto state = BRepClass_FaceClassifier(*boundary, gp_Pnt2d(u, v), 1e-9).State();
             if (state != TopAbs_IN && state != TopAbs_ON) continue;
         }
         gp_Pnt p;const auto directions=field.Directions(u,v,p);

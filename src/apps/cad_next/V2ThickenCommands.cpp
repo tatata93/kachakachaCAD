@@ -147,13 +147,12 @@ auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
     V2ContactThicknessCache::Request request{revision, pickedFace ? 0 : source.value,
         pickedFace ? *pickedFace : std::string{}, targets.Value(), input.thicknessMm,
         placement, input.correctOpposite, tolerance};
-    if (auto cached = cache.Find(request)) return std::move(*cached);
-    auto result = V2Calculation::Call(&window, "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
+    auto cached = cache.Find(request);
+    auto result = cached ? std::move(*cached) : V2Calculation::Call(&window,
+        "厚みの接触停止を計算しています…", kernel::ThickenUntilContact,
         source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
-    if (result.HasValue()) {
-        cache.Remember(std::move(request), result);
-        return result;
-    }
+    if (!cached) cache.Remember(std::move(request), result);
+    if (result.HasValue()) return result;
     auto diagnostics = result.Diagnostics();
     for (auto& diagnostic : diagnostics) diagnostic = contact.NameDiagnosticStops(std::move(diagnostic));
     return base::Result<kernel::ThickenedSolid>::Failure(std::move(diagnostics));

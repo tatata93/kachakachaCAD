@@ -12,12 +12,14 @@
 #include "V2EntityTree.h"
 
 #include "V2MainWindow.h"
+#include "V2ContactThicknessCache.h"
 #include "V2GeometryJob.h"
 #include "V2HeavyJobFixture.h"
 #include "V2ThickenDock.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/Selection.h"
+#include "kachakacha/app/GeometryJobDiagnostic.h"
 #include "kachakacha/app/ShelfLayout.h"
 #include "kachakacha/app/ThickenInputState.h"
 #include "kachakacha/app/UiMode.h"
@@ -830,6 +832,49 @@ bool CaseIndependentThicken(V2MainWindow& w) {
     return true;
 }
 
+bool CaseSeparatedThicknessPreviewCache(V2MainWindow&)
+{
+    V2ContactThicknessCache cache;
+    base::DeterministicIdGenerator ids;
+    const auto owner = ids.NextTyped<base::IdKind::Entity>();
+    const V2ContactThicknessCache::Request request{1, 2, {}, {{{3}, std::nullopt, owner}},
+        .30, ThicknessPlacement::Outside, false, {}};
+    using Result = V2ContactThicknessCache::Result;
+    for (const auto* retryable : {app::kGeometryJobCancelled, app::kGeometryJobFailed,
+            static_cast<const char*>(kernel::kContactStopFailure)}) {
+        cache.Remember(request, Result::Failure(base::MakeError(retryable, "Retry")));
+        if (!Explain("undetermined computations are never reused", !cache.Find(request))) return false;
+    }
+    auto proof = base::MakeError(kernel::kContactStopSeparatedStart, "Separated material", "Two regions survive");
+    proof.entityIds.push_back(owner);
+    cache.Remember(request, Result::Failure(proof));
+    const auto saved = cache.Find(request);
+    if (!Explain("the exact request returns the same reason and stop owners",
+            saved && !saved->HasValue() && saved->FirstDiagnostic().code == proof.code
+            && saved->FirstDiagnostic().detailsJa == proof.detailsJa
+            && saved->FirstDiagnostic().entityIds == proof.entityIds)) return false;
+
+    const auto misses = [&](const auto& change) {
+        auto changed = request;
+        change(changed);
+        return !cache.Find(changed);
+    };
+    if (!Explain("input changes invalidate the cached rejection",
+            misses([](auto& item) { ++item.revision; })
+            && misses([](auto& item) { ++item.sourceHandle; })
+            && misses([](auto& item) { item.pickedFace = "different face"; })
+            && misses([](auto& item) { item.targets.clear(); })
+            && misses([](auto& item) { item.targets.front().face = 1; })
+            && misses([](auto& item) { item.targets.front().shape = {4}; })
+            && misses([](auto& item) { item.targets.front().owner = {}; })
+            && misses([](auto& item) { item.thickness = .31; })
+            && misses([](auto& item) { item.placement = ThicknessPlacement::Inside; })
+            && misses([](auto& item) { item.correctOpposite = true; })
+            && misses([](auto& item) { item.tolerance.modelLinearMm *= 2; }))) return false;
+    cache.Clear();
+    return Explain("closing the tool clears the rejection", !cache.Find(request));
+}
+
 } // namespace
 
 std::vector<SelfTestCase> ThickenCases()
@@ -841,6 +886,7 @@ std::vector<SelfTestCase> ThickenCases()
         {"HP-TH-JIG-OUTPUT all jig outputs themes undo and saved results",CaseJigOutputMatrix},
         {"HP-TH-OUTPUT all outputs placements to-plane themes and atomic saved results",CaseThickenOutputMatrix},
         {"HP-TH-CORRECT explicit correction buttons and saved native rebuild",CaseCorrectionThemes},
+        {"HP-TH-CONTACT-CACHE exact inputs reuse a proven separation",CaseSeparatedThicknessPreviewCache},
         {"HP-TH-08 editable viewport and coalesced latest thickness preview",CaseInteractiveThicknessChanges},
         {"HP-TH-05 running job cancellation, UI response and saved retry",CaseCancelRunningThickness},
         {"HP-TH-06 crashed calculation process preserves document and supports retry",CaseFailedThicknessProcess},

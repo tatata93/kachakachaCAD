@@ -41,6 +41,11 @@ private:
         std::vector<kachakacha::v2::base::Diagnostic> notes;
         std::size_t bytes;
     };
+    struct Rejection {
+        Request request;
+        kachakacha::v2::base::Diagnostic reason;
+    };
 
     std::deque<Entry> entries_;
+    std::optional<Rejection> separatedStart_;
 };

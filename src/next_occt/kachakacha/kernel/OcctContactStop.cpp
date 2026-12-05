@@ -1258,9 +1258,12 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const double linear = tolerance.modelLinearMm;
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (travel && oneSided && !correct) {
-        if (auto owners = DisconnectedThicknessStart(source,*travel,targets,linear))
-            return Result::Failure(ContactFailure("既存部品が厚みの開始面を分けています。残る材料が離れるため、一つの部品として確定できません。",
-                std::move(*owners)));
+        if (auto owners = DisconnectedThicknessStart(source,*travel,targets,linear)) {
+            auto diagnostic = ContactFailure("既存部品が厚みの開始面を分けています。残る材料が離れるため、一つの部品として確定できません。",
+                *owners);
+            diagnostic.code = kContactStopSeparatedStart;
+            return Result::Failure(std::move(diagnostic));
+        }
         if (auto early = TryVerifiedPlanarStart(shape, source, *travel, targets, linear, fallbackThickness))
             return std::move(*early);
     }

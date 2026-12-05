@@ -157,7 +157,8 @@ void V2ContactStopInput::AcceptPick(const std::optional<app::PickCandidate>& pic
 
 base::Diagnostic V2ContactStopInput::NameDiagnosticStops(base::Diagnostic diagnostic) const
 {
-    if (diagnostic.code != kernel::kContactStopFailure) return diagnostic;
+    if (diagnostic.code != kernel::kContactStopFailure && diagnostic.code != kernel::kContactStopSeparatedStart)
+        return diagnostic;
     const auto& document = window_.Session().GetDocument();
     std::string names;
     for (const auto owner : diagnostic.entityIds) {

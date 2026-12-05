@@ -699,7 +699,8 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarStartSeparationNeedsSurvivingMat
         strips.push_back({kernel::StoreShape(section),{},ids.NextTyped<base::IdKind::Entity>()});
     }
     const auto disconnected=Run(Operation::Thickness,source,strips,.50);
-    Require(!disconnected.HasValue() && FailureOf(disconnected).find("残る材料が離れる")!=std::string::npos,
+    Require(!disconnected.HasValue() && disconnected.FirstDiagnostic().code == kernel::kContactStopSeparatedStart
+            && FailureOf(disconnected).find("残る材料が離れる")!=std::string::npos,
         "the occupied strip separates two regions with retained material");
 
     // The lid starts at the plane, so it leaves that side in the planar partition

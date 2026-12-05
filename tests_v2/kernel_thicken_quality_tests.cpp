@@ -1259,6 +1259,54 @@ KACHA_V2_TEST(thicken_quality, planar_mating_seam_keeps_its_connector_clear_at_a
             "a fitting with a clear connector needs no change");
 }
 
+KACHA_V2_TEST(thicken_quality, a_single_planar_end_can_close_skins_on_different_bases)
+{
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int u = 1; u <= 3; ++u) for (int v = 1; v <= 3; ++v)
+        poles(u, v) = gp_Pnt((u - 1) * 2., v - 1., u == 2 ? 1. : 0.);
+    const occ::handle<Geom_Surface> patch = new Geom_BezierSurface(poles);
+    auto source = GeomConvert::SurfaceToBSplineSurface(patch);
+    auto fitted = occ::handle<Geom_BSplineSurface>::DownCast(source->Copy());
+    fitted->Translate(gp_Vec(0, 0, .3));
+    source->InsertUKnot(.4, 1, 1e-12, false);
+    source->IncreaseDegree(4, 3);
+    Require(source->NbUPoles() != fitted->NbUPoles(), "original and fitted bases have different pole counts");
+
+    constexpr double tolerance = 1e-6;
+    using kernel::detail::CloseOppositeSkinAtSupportingEnd;
+    Require(CloseOppositeSkinAtSupportingEnd(*source, *fitted, tolerance).IsNull(),
+        "a fit within both support planes does not need end correction");
+    fitted->SetPole(2, 1, gp_Pnt(2, -.015, 1.3));
+    fitted->SetPole(2, 2, gp_Pnt(2, -.002, 1.3));
+    const auto repaired = CloseOppositeSkinAtSupportingEnd(*source, *fitted, tolerance);
+    Require(!repaired.IsNull(), "only the lower support plane is crossed");
+    for (int u = 1; u <= repaired->NbUPoles(); ++u)
+        test::RequireNear(repaired->Pole(u, 1).Y(), 0, tolerance, "end on the exact source plane");
+    Require(repaired->Pole(2, 2).Y() > tolerance && fitted->Pole(2, 2).Y() < 0.,
+        "the fitted interior is moved to the material side on a copy");
+    Require(repaired->Pole(2, 3).Distance(fitted->Pole(2, 3)) == 0., "the far end remains fixed");
+    Require(source->Value(.5, .5).Distance(patch->Value(.5, .5)) < tolerance, "the source remains exact");
+
+    auto twoEnds = occ::handle<Geom_BSplineSurface>::DownCast(fitted->Copy());
+    twoEnds->SetPole(2, 3, gp_Pnt(2, 2.015, 1.3));
+    Require(CloseOppositeSkinAtSupportingEnd(*source, *twoEnds, tolerance).IsNull(),
+        "crossing both supporting planes does not pick an arbitrary end");
+
+    gp_Trsf placement;
+    placement.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 1, 1)), .57);
+    placement.SetTranslationPart(gp_Vec(10, -3, 2));
+    for (const auto& surface : {source, fitted}) {
+        surface->ExchangeUV();
+        surface->UReverse();
+        surface->Transform(placement);
+    }
+    const auto turned = CloseOppositeSkinAtSupportingEnd(*source, *fitted, tolerance);
+    Require(!turned.IsNull(), "changing axes, side and placement keeps the same planar end");
+    for (const double u : {0., .25, .5, 1.}) for (const double v : {0., .5, 1.})
+        Require(turned->Value(1. - v, u).Distance(repaired->Value(u, v).Transformed(placement)) < tolerance,
+            "the correction follows the geometry rather than a coordinate axis");
+}
+
 KACHA_V2_TEST(thicken_quality, dense_support_only_compacts_the_opposite_skin_fit)
 {
     const auto reference = TightParabola();

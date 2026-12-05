@@ -43,6 +43,8 @@ struct SplineEdge {
     }
 };
 
+constexpr std::array<SplineEdge, 4> splineEdges{{{true, false}, {true, true}, {false, false}, {false, true}}};
+
 struct OffsetSeam {
     SplineEdge edge;
     gp_XYZ anchor, normal;
@@ -63,8 +65,8 @@ bool BoundsFit(const OffsetSeam& seam, const Geom_BSplineSurface& source,
     return true;
 }
 
-std::optional<OffsetSeam> TangentSeam(const Geom_BSplineSurface& source, SplineEdge edge,
-    std::span<const OppositeSkinSample> stations, double linearTolerance, double angularTolerance)
+std::optional<OffsetSeam> SupportingPlane(const Geom_BSplineSurface& source, SplineEdge edge,
+    double linearTolerance)
 {
     const int uCount = source.NbUPoles();
     const int vCount = source.NbVPoles();
@@ -90,18 +92,6 @@ std::optional<OffsetSeam> TangentSeam(const Geom_BSplineSurface& source, SplineE
     for (const auto& point : boundary)
         if (std::abs((point - anchor).Dot(normal)) > linearTolerance) return {};
 
-    const double parameter = edge.fixedU ? source.UKnot(edge.upper ? source.NbUKnots() : 1)
-        : source.VKnot(edge.upper ? source.NbVKnots() : 1);
-    const double parameterTolerance = 1e-12 * std::max(1., std::abs(parameter));
-    std::size_t tangentSamples = 0;
-    for (const auto& station : stations) {
-        const double value = edge.fixedU ? station.u : station.v;
-        if (std::abs(value - parameter) > parameterTolerance) continue;
-        if (std::abs(station.normal.XYZ().Dot(normal)) > angularTolerance) return {};
-        ++tangentSamples;
-    }
-    if (tangentSamples < boundary.size()) return {};
-
     double minimum = 0, maximum = 0;
     for (int u = 1; u <= uCount; ++u) for (int v = 1; v <= vCount; ++v) {
         const double distance = (source.Pole(u, v).XYZ() - anchor).Dot(normal);
@@ -111,6 +101,25 @@ std::optional<OffsetSeam> TangentSeam(const Geom_BSplineSurface& source, SplineE
     if (maximum > linearTolerance && minimum >= -linearTolerance) return OffsetSeam{edge, anchor, normal, 1};
     if (minimum < -linearTolerance && maximum <= linearTolerance) return OffsetSeam{edge, anchor, normal, -1};
     return {};
+}
+
+std::optional<OffsetSeam> TangentSeam(const Geom_BSplineSurface& source, SplineEdge edge,
+    std::span<const OppositeSkinSample> stations, double linearTolerance, double angularTolerance)
+{
+    const auto seam = SupportingPlane(source, edge, linearTolerance);
+    if (!seam) return {};
+    const double parameter = edge.fixedU ? source.UKnot(edge.upper ? source.NbUKnots() : 1)
+        : source.VKnot(edge.upper ? source.NbVKnots() : 1);
+    const double parameterTolerance = 1e-12 * std::max(1., std::abs(parameter));
+    std::size_t tangentSamples = 0;
+    for (const auto& station : stations) {
+        const double value = edge.fixedU ? station.u : station.v;
+        if (std::abs(value - parameter) > parameterTolerance) continue;
+        if (std::abs(station.normal.XYZ().Dot(seam->normal)) > angularTolerance) return {};
+        ++tangentSamples;
+    }
+    if (tangentSamples < static_cast<std::size_t>(edge.fixedU ? source.NbVPoles() : source.NbUPoles())) return {};
+    return seam;
 }
 
 gp_XYZ PreserveSeams(gp_XYZ shift, std::span<const OffsetSeam> seams, int u, int v, int uCount, int vCount)
@@ -205,6 +214,18 @@ bool SkinFitsSeamPlane(const Geom_BSplineSurface& skin, const OffsetSeam& seam, 
         if (seam.edge.ContainsPole(u,v,uCount,vCount) && std::abs(distance)>tolerance) return false;
         if (seam.materialSide*distance<-tolerance) return false;
     }
+    return true;
+}
+
+bool HasClampedPositiveBasis(const Geom_BSplineSurface& surface)
+{
+    if (surface.IsUPeriodic() || surface.IsVPeriodic()) return false;
+    const auto u = surface.UMultiplicities();
+    const auto v = surface.VMultiplicities();
+    if (u.First() != surface.UDegree() + 1 || u.Last() != u.First()
+        || v.First() != surface.VDegree() + 1 || v.Last() != v.First()) return false;
+    for (int i = 1; i <= surface.NbUPoles(); ++i) for (int j = 1; j <= surface.NbVPoles(); ++j)
+        if (!std::isfinite(surface.Weight(i, j)) || surface.Weight(i, j) <= 0.) return false;
     return true;
 }
 
@@ -383,7 +404,8 @@ std::optional<math_Vector> Fit(const std::vector<Pole>& poles,const std::vector<
 
 occ::handle<Geom_BSplineSurface> FitOppositeSkin(const occ::handle<Geom_BSplineSurface>& source,
     std::span<const OppositeSkinSample> stations, std::span<const gp_Vec> initialNormals,
-    double orientation, double signedThickness, const geometry::GeometryTolerance& tolerance)
+    double orientation, double signedThickness, const geometry::GeometryTolerance& tolerance,
+    const Geom_BSplineSurface* exactSupport)
 {
     const int uCount = source->NbUPoles();
     const int vCount = source->NbVPoles();
@@ -410,10 +432,18 @@ occ::handle<Geom_BSplineSurface> FitOppositeSkin(const occ::handle<Geom_BSplineS
         gp_Pnt point;
         gp_Vec du, dv;
         source->D1(station.u, station.v, point, du, dv);
-        const auto area = du.Crossed(dv).Magnitude();
+        auto area = du.Crossed(dv).Magnitude();
+        auto target = station.normal * signedThickness;
+        if (exactSupport) {
+            gp_Pnt exactPoint;
+            gp_Vec exactDu, exactDv;
+            exactSupport->D1(station.u, station.v, exactPoint, exactDu, exactDv);
+            area = exactDu.Crossed(exactDv).Magnitude();
+            target += gp_Vec(point, exactPoint);
+        }
         if (!std::isfinite(area)) return {};
         samples.push_back({coefficients, (station.normal * orientation).XYZ(),
-            (station.normal * signedThickness).XYZ(), du.XYZ(), dv.XYZ(), area});
+            target.XYZ(), du.XYZ(), dv.XYZ(), area});
         areas.push_back(area);
     }
     const auto center = areas.begin() + areas.size() / 2;
@@ -428,8 +458,7 @@ occ::handle<Geom_BSplineSurface> FitOppositeSkin(const occ::handle<Geom_BSplineS
     std::vector<OffsetSeam> seams;
     const double maxNormalProjection = std::sin(std::max(tolerance.modelAngularRad,
         tolerance.modelLinearMm / std::abs(signedThickness)));
-    constexpr std::array<SplineEdge, 4> edges{{{true, false}, {true, true}, {false, false}, {false, true}}};
-    for (const auto edge : edges) {
+    for (const auto edge : splineEdges) {
         const auto seam = TangentSeam(*source, edge, stations, tolerance.modelLinearMm, maxNormalProjection);
         // Pinning the border should close the seam by itself. If the interior
         // already extends across that plane, it is not a divider for this fit.
@@ -461,8 +490,7 @@ occ::handle<Geom_BSplineSurface> RepairOppositeSkinSeamEnds(
     const double linear = tolerance.modelLinearMm;
     const double angular = std::sin(std::max(tolerance.modelAngularRad, linear/std::abs(signedThickness)));
     std::vector<OffsetSeam> seams;
-    constexpr std::array<SplineEdge,4> edges{{{true,false},{true,true},{false,false},{false,true}}};
-    for (const auto edge : edges) {
+    for (const auto edge : splineEdges) {
         const auto seam = TangentSeam(*source,edge,stations,linear,angular);
         if (seam && SkinFitsSeamPlane(*fitted,*seam,linear)) seams.push_back(*seam);
     }
@@ -477,6 +505,48 @@ occ::handle<Geom_BSplineSurface> RepairOppositeSkinSeamEnds(
     for (const auto& seam : seams)
         if (!SkinFitsSeamPlane(*repaired,seam,linear)) return {};
     return repaired;
+}
+
+bool HasPlanarSupportingEnd(const Geom_BSplineSurface& source, double tolerance)
+{
+    return HasClampedPositiveBasis(source) && std::ranges::any_of(splineEdges, [&](const auto edge) {
+        return SupportingPlane(source, edge, tolerance).has_value();
+    });
+}
+
+occ::handle<Geom_BSplineSurface> CloseOppositeSkinAtSupportingEnd(const Geom_BSplineSurface& source,
+    const Geom_BSplineSurface& fitted, double tolerance)
+{
+    if (!HasClampedPositiveBasis(source) || !HasClampedPositiveBasis(fitted)) return {};
+    const int uCount = fitted.NbUPoles();
+    const int vCount = fitted.NbVPoles();
+    std::optional<OffsetSeam> end;
+    for (const auto edge : splineEdges) {
+        const auto plane = SupportingPlane(source, edge, tolerance);
+        if (!plane) continue;
+        const auto inward = plane->normal * plane->materialSide;
+        bool crosses = false;
+        for (int u = 1; u <= uCount; ++u) for (int v = 1; v <= vCount; ++v)
+            crosses |= (fitted.Pole(u, v).XYZ() - plane->anchor).Dot(inward) < -tolerance;
+        if (!crosses) continue;
+        if (end) return {};
+        end = plane;
+    }
+    if (!end) return {};
+
+    // A clamped positive-weight spline stays in the hull of its poles.
+    // The source and opposite edge can therefore meet a planar cap from
+    // the same side. Keep the interior poles clear of the sewing tolerance.
+    auto closed = occ::handle<Geom_BSplineSurface>::DownCast(fitted.Copy());
+    const auto inward = end->normal * end->materialSide;
+    for (int u = 1; u <= uCount; ++u) for (int v = 1; v <= vCount; ++v) {
+        const auto point = fitted.Pole(u, v).XYZ();
+        const double distance = (point - end->anchor).Dot(inward);
+        const bool atEnd = end->edge.ContainsPole(u, v, uCount, vCount);
+        const double correction = atEnd ? -distance : std::max(0., 8 * tolerance - distance);
+        if (correction != 0.) closed->SetPole(u, v, gp_Pnt(point + inward * correction));
+    }
+    return closed;
 }
 
 bool CanFitOppositeSkin(const Geom_BSplineSurface& surface)

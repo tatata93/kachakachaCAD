@@ -15,12 +15,19 @@ struct OppositeSkinSample {
 
 [[nodiscard]] bool CanFitOppositeSkin(const Geom_BSplineSurface& surface);
 
-// The fitting domain has the same knots and weights as the original support.
-// The caller retains the original face and validates the result after sewing.
+// Fit on the given spline basis. A compact basis can use the exact support
+// as its position and differential-area reference over the same UV domain.
 [[nodiscard]] occ::handle<Geom_BSplineSurface> FitOppositeSkin(
     const occ::handle<Geom_BSplineSurface>& source, std::span<const OppositeSkinSample> stations,
     std::span<const gp_Vec> initialNormals, double orientation, double signedThickness,
-    const geometry::GeometryTolerance& tolerance);
+    const geometry::GeometryTolerance& tolerance, const Geom_BSplineSurface* exactSupport = nullptr);
+
+[[nodiscard]] bool HasPlanarSupportingEnd(const Geom_BSplineSurface& source, double tolerance);
+
+// If one planar end bounds the original surface and the opposite skin
+// crosses it, fit that edge into the plane. The caller validates the solid.
+[[nodiscard]] occ::handle<Geom_BSplineSurface> CloseOppositeSkinAtSupportingEnd(
+    const Geom_BSplineSurface& source, const Geom_BSplineSurface& fitted, double tolerance);
 
 // Retry a fitted skin whose sewn wall self-intersects at a planar seam end.
 // Keep the skin's corner points and the source surface fixed.

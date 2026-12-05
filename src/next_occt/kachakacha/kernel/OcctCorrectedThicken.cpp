@@ -51,6 +51,7 @@
 #include <tuple>
 #include <limits>
 #include <set>
+#include <span>
 #include <sstream>
 #include <exception>
 #include <utility>
@@ -321,15 +322,21 @@ std::optional<TopoDS_Face> TrimmedSkin(const TopoDS_Face& source,const Surface& 
 }
 // Sample the retained patch and every trim, including the edges of holes.
 std::vector<OppositeSkinSample> SampleTrimmedFace(const TopoDS_Face& face, const Surface& base,
-    const Domain& domain, NormalField& field)
+    const Domain& domain, NormalField& field, bool exactKnots = false)
 {
-    const auto sampleRange = [](const auto& knots, double lower, double upper) {
+    constexpr std::array standardFractions{1. / 6., .25, .5, .75, 5. / 6.};
+    constexpr std::array exactFractions{1. / 6., .5, 5. / 6.};
+    // The original basis can have many more spans than the basis being fitted.
+    const auto fractions = exactKnots ? std::span<const double>(exactFractions) : standardFractions;
+    const int uniformIntervals = exactKnots ? 16 : 48;
+    const auto sampleRange = [&](const auto& knots, double lower, double upper) {
         std::set<double> values{lower, upper};
         for (int i = knots.Lower(); i <= knots.Upper(); ++i) values.insert(knots(i));
         for (int i = knots.Lower(); i < knots.Upper(); ++i)
-            for (double t : {1. / 6., .25, .5, .75, 5. / 6.})
+            for (double t : fractions)
                 values.insert(std::lerp(knots(i), knots(i + 1), t));
-        for (int i = 1; i < 48; ++i) values.insert(std::lerp(lower, upper, i / 48.));
+        for (int i = 1; i < uniformIntervals; ++i)
+            values.insert(std::lerp(lower, upper, static_cast<double>(i) / uniformIntervals));
         return values;
     };
     const auto u = sampleRange(base->UKnots(), domain.u0, domain.u1);
@@ -472,7 +479,6 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
                                          : std::vector<OppositeSkinSample>{};
         const auto last = fitTrimmed ? FitOppositeSkin(fitSupport,stations,normals,sign,b,tolerance)
                                      : Opposite(base,normals,b,precision);
-        if (last.IsNull()) return Refused("元の面に沿う安全な反対面を近似できませんでした。");
         bool intersects = false;
         const auto formWall = [&](const Surface& skin) -> Out {
             intersects = false;
@@ -516,12 +522,23 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
             if (edges.HasValue()) result.edges = edges.Value();
             return Out::Success(std::move(result));
         };
-        auto result = formWall(last);
-        if (!fitTrimmed || !intersects) return result;
-        // The seam repair assumes the fitting support is the exact reference.
-        if (fitSupport != base) return result;
-        const auto repaired = RepairOppositeSkinSeamEnds(base,last,stations,b,tolerance);
-        return repaired.IsNull() ? std::move(result) : formWall(repaired);
+        auto result = last.IsNull() ? Refused("元の面に沿う安全な反対面を近似できませんでした。") : formWall(last);
+        if (result.HasValue() || !fitTrimmed) return result;
+        if (fitSupport == base) {
+            // The tangent seam repair requires the same spline basis on both skins.
+            if (!intersects) return result;
+            const auto repaired = RepairOppositeSkinSeamEnds(base,last,stations,b,tolerance);
+            return repaired.IsNull() ? std::move(result) : formWall(repaired);
+        }
+
+        if (!rectangular || !HasPlanarSupportingEnd(*base, tolerance.modelLinearMm)) return result;
+        // Compact knot stations can miss a narrow turn near an original end.
+        // Fit to the exact support there and close the cap on its proven plane.
+        const auto exactStations = SampleTrimmedFace(face, base, d, field, true);
+        const auto exactFit = FitOppositeSkin(fitSupport, exactStations, normals, sign, b, tolerance, base.get());
+        if (exactFit.IsNull()) return result;
+        const auto closed = CloseOppositeSkinAtSupportingEnd(*base, *exactFit, tolerance.modelLinearMm);
+        return closed.IsNull() ? std::move(result) : formWall(closed);
     } catch(const Standard_Failure& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}
       catch(const std::exception& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}
 }

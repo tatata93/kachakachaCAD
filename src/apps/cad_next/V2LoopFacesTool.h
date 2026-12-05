@@ -89,6 +89,15 @@ private:
     void ScheduleSurfacePreview();
     void BuildSurfacePreview();
     void ResetSurfacePreview();
+    [[nodiscard]] QString SurfaceSummary() const;
+    struct TranslatedSupportFace {
+        kachakacha::v2::modeling::GuideSurfaceResult built;
+        std::string supportBrep;
+    };
+    [[nodiscard]] std::optional<TranslatedSupportFace> BuildOnTranslatedSupport(
+        const kachakacha::v2::modeling::GuideTable& table);
+    [[nodiscard]] bool AdoptTranslatedSupport(kachakacha::v2::modeling::GuideTable& table,
+        const std::string& brep);
     [[nodiscard]] std::vector<kachakacha::v2::app::LoopFaceMethod> MethodChoices(std::size_t face) const;
     [[nodiscard]] kachakacha::v2::modeling::GuideTable NetworkTable(std::size_t face) const;
     void ShowDock();
@@ -129,6 +138,7 @@ private:
     struct PreparedFace {
         kachakacha::v2::modeling::GuideSurfaceResult built;
         kachakacha::v2::modeling::ShapeMesh mesh;
+        std::string translatedSupportBrep;
     };
     std::vector<PreparedFace> preparedFaces_;
     std::map<std::string,std::uint64_t> previewSources_;

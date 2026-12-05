@@ -743,7 +743,7 @@ bool V2LoopFacesTool::Confirm()
         window_.SetStatus(problem);
         return true;
     }
-    const QString summary = Text(plan_->summaryJa);
+    const QString summary = SurfaceSummary();
     QString unused;
     for (const std::size_t index : plan_->unused) {
         unused += (unused.isEmpty() ? QStringLiteral("") : QStringLiteral("、")) + Text(selections_[index].label);
@@ -1141,7 +1141,10 @@ int V2LoopFacesTool::BuildFaces()
         // 作る前に調べ、作れないものは理由を言って全部やめる(半分だけ作らない)。
         auto styled=table.Value();
         styled.fourEdgeStyle=styles_[at];
-        const auto built = reuse&&preparedFaces_[at].built.handle.Valid()
+        const bool fromPreview=reuse&&preparedFaces_[at].built.handle.Valid();
+        if (fromPreview && !preparedFaces_[at].translatedSupportBrep.empty()
+            && !AdoptTranslatedSupport(styled,preparedFaces_[at].translatedSupportBrep)) return 0;
+        const auto built = fromPreview
             ?std::optional<kachakacha::v2::modeling::GuideSurfaceResult>{preparedFaces_[at].built}
             :window_.BuildSurfaceFromTable(styled, true);
         if (!built.has_value()) {
@@ -1155,7 +1158,6 @@ int V2LoopFacesTool::BuildFaces()
             smooth = smooth || row.continuity != SurfaceContinuity::G0;
         }
         const std::string label = MethodLabel(face.method) + (smooth ? "(辺の連続あり)" : "");
-        const bool fromPreview=reuse&&preparedFaces_[at].built.handle.Valid();
         if(fromPreview)window_.shapeMeshes_[built->handle.value]=std::move(preparedFaces_[at].mesh);
         const EntityId id = window_.AdoptGuideSurface(styled, *built, inputs, label);
         if (id.IsNil()) {

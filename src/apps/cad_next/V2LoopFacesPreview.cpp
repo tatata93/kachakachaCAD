@@ -49,6 +49,23 @@ modeling::GuideTable V2LoopFacesTool::NetworkTable(std::size_t face) const
     return table;
 }
 
+QString V2LoopFacesTool::SurfaceSummary() const
+{
+    auto summary=QString::fromStdString(plan_->summaryJa);
+    std::size_t translated=0;
+    bool refilled=false;
+    for (std::size_t face=0; face<preparedFaces_.size(); ++face) {
+        if (!make_[face]) continue;
+        if (!preparedFaces_[face].translatedSupportBrep.empty()) ++translated;
+        else if (MethodOf(face)!=app::LoopFaceMethod::Planar && !PreservesSource(face)) refilled=true;
+    }
+    if (translated) {
+        if (!refilled) summary.remove(QStringLiteral("。新しく張る曲面は近似"));
+        summary+=QStringLiteral("。平行移動した支持面から%1面を切り出し").arg(translated);
+    }
+    return summary;
+}
+
 void V2LoopFacesTool::ResetSurfacePreview()
 {
     if (previewTimer_) previewTimer_->stop();
@@ -127,9 +144,17 @@ void V2LoopFacesTool::BuildSurfacePreview()
                 const auto analysis=modeling::AnalyzeGuideSurfaceRequest(filled,ToleranceNow());
                 error=analysis.FirstSummaryJa();
                 if (analysis.HasValue()) {
-                    const auto built=V2Calculation::Call(nullptr, "面を生成しています…",
+                    auto built=V2Calculation::Call(nullptr, "面を生成しています…",
                         [](const auto&... values) { return kernel::BuildGuideSurfaceForCreation(values...); },
                         filled,analysis.Value(),ToleranceNow());
+                    std::string supportBrep;
+                    const bool current=epoch==previewEpoch_ && revision==window_.Session().GetDocument().Revision() && plan_;
+                    if (!built.HasValue() && current && !methodOverride_[at]) {
+                        if (auto translated=BuildOnTranslatedSupport(styled)) {
+                            built=base::Result<modeling::GuideSurfaceResult>::Success(std::move(translated->built));
+                            supportBrep=std::move(translated->supportBrep);
+                        }
+                    }
                     if (built.HasValue()) temporary.handles.push_back(built.Value().handle);
                     if(epoch!=previewEpoch_||revision!=window_.Session().GetDocument().Revision()||!plan_)return;
                     error=built.FirstSummaryJa();
@@ -141,9 +166,11 @@ void V2LoopFacesTool::BuildSurfacePreview()
                         const auto mesh=kernel::BuildShapeMesh(built.Value().handle,0,8);
                         error=mesh.FirstSummaryJa();
                         if (mesh.HasValue() && !mesh.Value().triangles.empty()) {
-                            prepared[at]={built.Value(),mesh.Value()};
+                            prepared[at]={built.Value(),mesh.Value(),std::move(supportBrep)};
                             combined.triangles.insert(combined.triangles.end(),mesh.Value().triangles.begin(),mesh.Value().triangles.end());
                             previewFaceStatus_[at]=QStringLiteral("下見OK / 境界の最大ずれ %1 mm").arg(built.Value().maximumDeviationMm,0,'g',3);
+                            if (!prepared[at].translatedSupportBrep.empty())
+                                previewFaceStatus_[at]+=QStringLiteral(" / 平行移動した支持面から切り出し");
                             continue;
                         }
                         if (mesh.HasValue()) {
@@ -169,5 +196,6 @@ void V2LoopFacesTool::BuildSurfacePreview()
     if (previewReady_) for (const auto& t:combined.triangles) triangles.push_back({t.points[0],t.points[1],t.points[2]});
     window_.viewport_->SetToolPreviewFaces(std::move(triangles),previewReady_?&combined:nullptr);
     ShowDock();
+    window_.ShowToolFooter(QStringLiteral("面にする: %1 / Preview only").arg(SurfaceSummary()));
     window_.SetStatus(previewSummary_);
 }

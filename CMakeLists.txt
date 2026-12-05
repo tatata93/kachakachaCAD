@@ -1372,6 +1372,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2LoopFacesTool.cpp
         src/apps/cad_next/V2LoopFacesNetwork.cpp
         src/apps/cad_next/V2LoopFacesSupport.cpp
+        src/apps/cad_next/V2LoopFacesTranslatedSupport.cpp
         src/apps/cad_next/V2LoopFacesPreview.cpp
         src/apps/cad_next/V2UiShotStatesTools.cpp
         src/apps/cad_next/V2SurfaceAnalysisDock.cpp

@@ -1259,6 +1259,41 @@ KACHA_V2_TEST(thicken_quality, planar_mating_seam_keeps_its_connector_clear_at_a
             "a fitting with a clear connector needs no change");
 }
 
+KACHA_V2_TEST(thicken_quality, dense_support_only_compacts_the_opposite_skin_fit)
+{
+    const auto reference = TightParabola();
+    auto dense = GeomConvert::SurfaceToBSplineSurface(BRep_Tool::Surface(reference));
+    for (int i=1; i<80; ++i) dense->InsertVKnot(i/80.,1,1e-12,false);
+    Require(!kernel::detail::CanFitOppositeSkin(*dense),"the source exceeds the bounded dense fit");
+    const auto face = BRepBuilderAPI_MakeFace(dense,1e-7).Face();
+    const auto support = kernel::StoreShape(face);
+    const auto original = kernel::CaptureOutputShape(support);
+    Require(original.HasValue(),"the exact dense support can be saved");
+
+    const auto repaired = kernel::detail::FitTrimmedCorrectedThicken(
+        support,.30,fabrication::ThicknessPlacement::Outside,{});
+    Require(repaired && repaired->corrected,"a compact seed still fits an opposite skin");
+    const auto check = kernel::CheckSolidForExport(repaired->handle,1e-6);
+    Require(check.HasValue() && check.Value().Ok(),"the generated skin and side faces close safely");
+    Require(repaired->normalThicknessMinMm>0. &&
+            repaired->maxOffsetDeviationMm<=.30*kernel::detail::kCorrectedOffsetErrorFraction,
+            "measure the corrected wall against the original support");
+    Require(kernel::CaptureOutputShape(support).Value()==original.Value(),"refitting does not change the original");
+
+    TopoDS_Shape solid;
+    Require(kernel::LookupShape(repaired->handle,solid),"the accepted output is native");
+    bool retained = false;
+    for (TopExp_Explorer faces(solid,TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto surface = BRep_Tool::Surface(TopoDS::Face(faces.Current()));
+        const auto spline = occ::handle<Geom_BSplineSurface>::DownCast(surface);
+        retained |= !spline.IsNull() && spline->NbUPoles()==dense->NbUPoles() && spline->NbVPoles()==dense->NbVPoles()
+                    && spline->Value(.25,.25).Distance(dense->Value(.25,.25))<1e-8;
+    }
+    Require(retained,"the solid retains the original dense surface");
+    kernel::ReleaseShape(repaired->handle);
+    kernel::ReleaseShape(support);
+}
+
 #else
 KACHA_V2_TEST(thicken_quality, missing_kernel_is_reported)
 {

@@ -24,11 +24,13 @@
 #include <BRep_Tool.hxx>
 #include <Geom2d_Curve.hxx>
 #include <GeomConvert.hxx>
+#include <GeomConvert_ApproxSurface.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <GProp_GProps.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -401,6 +403,25 @@ bool Measure(const Surface& base,NormalField& field,const Surface& first,const S
     if (count == 0) return false;
     result.rmsOffsetDeviationMm=std::sqrt(sum/count);return true;
 }
+
+Surface CompactFittingSupport(const Surface& source, const Domain& domain, double thickness)
+{
+    // This surface supplies fitting parameters for the opposite skin only.
+    // Thickness and error are still measured against the original support.
+    const double seedTolerance = thickness*.05;
+    for (const int maxSpans : {6,10,16}) {
+        GeomConvert_ApproxSurface fit(source,seedTolerance,GeomAbs_C1,GeomAbs_C1,4,5,maxSpans,1);
+        if (!fit.IsDone() || !std::isfinite(fit.MaxError()) || fit.MaxError()>seedTolerance) continue;
+        const auto compact = fit.Surface();
+        if (compact.IsNull() || !CanFitOppositeSkin(*compact)) continue;
+        double u0,u1,v0,v1;
+        compact->Bounds(u0,u1,v0,v1);
+        if (std::abs(u0-domain.u0)<=Precision::PConfusion() && std::abs(u1-domain.u1)<=Precision::PConfusion()
+            && std::abs(v0-domain.v0)<=Precision::PConfusion() && std::abs(v1-domain.v1)<=Precision::PConfusion())
+            return compact;
+    }
+    return {};
+}
 }
 static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thickness,
     fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance, bool fitTrimmed)
@@ -417,10 +438,10 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
             return Refused("曲面の有限な範囲を特定できません。");
         const bool rectangular = Rectangle(face, d);
         const auto originalSpline = Surface::DownCast(BRep_Tool::Surface(face));
-        if (rectangular == fitTrimmed || (fitTrimmed &&
+        if ((!fitTrimmed && !rectangular) || (fitTrimmed &&
             (originalSpline.IsNull() || placement == fabrication::ThicknessPlacement::Centered)))
             return Refused("この面の外周と開口を保てる反対面を作れませんでした。");
-        if (rectangular && !originalSpline.IsNull()) {
+        if (!fitTrimmed && rectangular && !originalSpline.IsNull()) {
             const auto canonical=CanonicalRectangularThickenFace(face,tolerance.modelLinearMm);
             if(!canonical)return Refused("元の面の輪郭を安全に再構成できません。穴や切欠きを埋めずに処理を中止しました。");
             face=TopoDS::Face(*canonical);
@@ -430,23 +451,26 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
         if(base->IsUPeriodic()||base->IsVPeriodic())return Refused("周期面の補正には対応していません。一定厚みを使ってください。");
         base->Segment(d.u0,d.u1,d.v0,d.v1);
         if(base->NbUPoles()>32768/base->NbVPoles())return Refused("補正面が複雑すぎます。面を分けてください。");
-        if (fitTrimmed && !CanFitOppositeSkin(*base))
-            return Refused("反対面補正を計算できる制御点数を超えています。");
+        auto fitSupport = base;
+        if (fitTrimmed && !CanFitOppositeSkin(*base)) {
+            fitSupport = CompactFittingSupport(base,d,thickness);
+            if (fitSupport.IsNull()) return Refused("反対面補正を計算できる制御点数を超えています。");
+        }
         const double sign=face.Orientation()==TopAbs_REVERSED?-1:1;
         // Limit angular uncertainty by the allowed positional error at this wall
         // thickness. Cross products avoid rounding cos(small angle) to one.
         const double sine=std::sin(std::max(tolerance.modelAngularRad,tolerance.modelLinearMm/thickness));
         const double sineTolerance2=sine*sine;
         NormalField field(base,d,sign,sineTolerance2);
-        const auto normals=SmoothedNormals(base,field,thickness);
+        const auto normals=SmoothedNormals(fitSupport,field,thickness);
         const double a=placement==fabrication::ThicknessPlacement::Centered?-thickness*.5:0;
         const double b=placement==fabrication::ThicknessPlacement::Inside?-thickness:
             placement==fabrication::ThicknessPlacement::Centered?thickness*.5:thickness;
         const double precision=std::max(1e-9,thickness*.0002);
         const auto first=a==0?base:Opposite(base,normals,a,precision);
-        const auto stations = fitTrimmed ? SampleTrimmedFace(face, base, d, field)
+        const auto stations = fitTrimmed ? SampleTrimmedFace(face, fitSupport, d, field)
                                          : std::vector<OppositeSkinSample>{};
-        const auto last = fitTrimmed ? FitOppositeSkin(base,stations,normals,sign,b,tolerance)
+        const auto last = fitTrimmed ? FitOppositeSkin(fitSupport,stations,normals,sign,b,tolerance)
                                      : Opposite(base,normals,b,precision);
         if (last.IsNull()) return Refused("元の面に沿う安全な反対面を近似できませんでした。");
         bool intersects = false;
@@ -494,6 +518,8 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
         };
         auto result = formWall(last);
         if (!fitTrimmed || !intersects) return result;
+        // The seam repair assumes the fitting support is the exact reference.
+        if (fitSupport != base) return result;
         const auto repaired = RepairOppositeSkinSeamEnds(base,last,stations,b,tolerance);
         return repaired.IsNull() ? std::move(result) : formWall(repaired);
     } catch(const Standard_Failure& e) {return Out::Failure(base::MakeError(kThickenFailed,"厚みの反対面を補正できませんでした。",e.what()));}

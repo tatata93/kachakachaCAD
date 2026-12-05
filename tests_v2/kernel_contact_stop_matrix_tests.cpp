@@ -715,6 +715,30 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarStartSeparationNeedsSurvivingMat
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarStartBoundsRespectSeparationClearance)
+{
+    const auto face=TestFace(ShapeKind::Plane,0,10,0);
+    const geometry::GeometryTolerance tolerance;
+    using kernel::detail::kContactJunctionReliefMm;
+    for (const double width : {kContactJunctionReliefMm,4*kContactJunctionReliefMm}) {
+        base::DeterministicIdGenerator ids;
+        std::vector<kernel::ContactStopTarget> strips;
+        for (int i=0; i<8; ++i) {
+            const auto y=-.20+i*1.30;
+            const auto section=BRepPrimAPI_MakeBox(gp_Pnt(5,y,-.2),width,1.6,.4).Solid();
+            strips.push_back({kernel::StoreShape(section),{},ids.NextTyped<base::IdKind::Entity>()});
+        }
+        // Both regions have room for probes. A narrow gap is still treated
+        // as potentially connected until the regular contact calculation.
+        const auto separated=kernel::detail::FindDisconnectedPlanarStart(
+            face,strips,tolerance.modelLinearMm,[](const TopoDS_Face&) { return true; });
+        Require(separated.has_value()==(width>2*kContactJunctionReliefMm),
+            "the bounding boxes use the same clearance as the distance check");
+        if (separated) Require(separated->size()==strips.size(),"all occupying targets are retained");
+    }
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, StartingInsideOnePartKeepsItsNotchInBothThicknessDirections)
 {
     const auto face = TestFace(ShapeKind::Plane,0,10,0);

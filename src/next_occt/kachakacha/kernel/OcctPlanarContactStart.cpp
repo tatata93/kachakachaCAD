@@ -275,11 +275,19 @@ std::optional<PlanarPartition> SeparatedStartFaces(
     groups.resize(faces.size());
     std::iota(groups.begin(),groups.end(),0);
     const double clearance=std::max(2*kContactJunctionReliefMm,64*tolerance);
+    std::vector<Bnd_Box> bounds(faces.size());
+    for (std::size_t i=0; i<faces.size(); ++i)
+        BRepBndLib::Add(faces[i],bounds[i],false);
     // Treat the union of both Boolean results as potentially connected.
     // Close or uncertain face pairs must not support an early rejection.
     for (std::size_t i=1; i<faces.size(); ++i) {
+        auto expanded=bounds[i];
+        // Keep the shape tolerances already included by Add.
+        expanded.Enlarge(expanded.GetGap()+clearance);
+        const bool bounded=!expanded.IsVoid() && !expanded.IsOpen();
         for (std::size_t j=0; j<i; ++j) {
             if (groups[i]==groups[j]) continue;
+            if (bounded && !bounds[j].IsVoid() && !bounds[j].IsOpen() && expanded.IsOut(bounds[j])) continue;
             const BRepExtrema_DistShapeShape distance(faces[i],faces[j]);
             if (distance.IsDone() && distance.Value()>clearance) continue;
             const auto old=groups[i];

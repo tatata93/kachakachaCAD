@@ -528,7 +528,26 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
             // The tangent seam repair requires the same spline basis on both skins.
             if (!intersects) return result;
             const auto repaired = RepairOppositeSkinSeamEnds(base,last,stations,b,tolerance);
-            return repaired.IsNull() ? std::move(result) : formWall(repaired);
+            if (!repaired.IsNull()) {
+                result = formWall(repaired);
+                if (result.HasValue()) return result;
+            }
+            if (rectangular) return result;
+
+            // A nearby offset can give a different fit at a trimmed edge.
+            // Apply only the scaled displacement to the original spline basis,
+            // then validate the wall against the requested thickness as usual.
+            constexpr double seedScale = 1.1;
+            const auto seedNormals = SmoothedNormals(base, field, thickness * seedScale);
+            const auto seed = FitOppositeSkin(base, stations, seedNormals, sign, b * seedScale, tolerance);
+            if (seed.IsNull()) return result;
+            for (int u = 1; u <= seed->NbUPoles(); ++u) for (int v = 1; v <= seed->NbVPoles(); ++v) {
+                const auto& origin = base->Pole(u, v);
+                const auto shift = gp_Vec(origin, seed->Pole(u, v)) / seedScale;
+                seed->SetPole(u, v, origin.Translated(shift));
+            }
+            auto retry = formWall(seed);
+            return retry.HasValue() ? std::move(retry) : std::move(result);
         }
 
         if (!rectangular || !HasPlanarSupportingEnd(*base, tolerance.modelLinearMm)) return result;

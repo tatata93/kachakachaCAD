@@ -665,6 +665,52 @@ bool CaseMaterialSupportStraightRuns(V2MainWindow& window)
     return true;
 }
 
+bool CaseMaterialOpeningClassification(V2MainWindow& window)
+{
+    using namespace kachakacha::v2;
+    using geometry::Vector3;
+    const auto tolerance = window.Session().GetDocument().Snapshot().settings.tolerance;
+    for (const bool bent : {false, true}) {
+        const auto point = [bent](double x, double y) {
+            return Vector3{x, y, bent ? std::max(0., x - 5) * .2 : 0.};
+        };
+        const auto rectangle = [&](double x0, double y0, double x1, double y1) {
+            return std::vector{point(x0, y0), point(x1, y0), point(x1, y1), point(x0, y1)};
+        };
+        const std::vector<std::vector<Vector3>> rails{
+            {point(0, 0), point(5, 0), point(10, 0)},
+            {point(0, 10), point(5, 10), point(10, 10)}};
+        const std::vector<std::vector<Vector3>> material{
+            {rails[0][0], rails[0][1], rails[0][2], rails[1][2], rails[1][1], rails[1][0]},
+            {point(2, 2), point(4, 2), point(2, 4)}};
+        const auto withOpenings = [&](const std::vector<Vector3>& secondOpening) {
+            auto loops = material;
+            loops.push_back(secondOpening);
+            return V2BuildMaterialSurface(rails, loops, tolerance, .001, {0, 0, 1});
+        };
+        const auto separated = withOpenings({point(4.1, 4.1), point(2.2, 4.1), point(4.1, 2.2)});
+        if (!Explain("disjoint openings can have overlapping bounds", separated.HasValue())) return false;
+        kernel::ReleaseShape(separated.Value().handle);
+
+        const auto close = withOpenings(rectangle(.005, 6, 1., 7));
+        if (!Explain("a narrow positive clearance still retains the opening", close.HasValue())) return false;
+        kernel::ReleaseShape(close.Value().handle);
+
+        for (const auto& opening : {rectangle(2.2, 2.2, 2.4, 2.4),
+                                    rectangle(3, 2.5, 3.5, 3.),
+                                    rectangle(3, 1., 4., 2.),
+                                    rectangle(0., 6., 1., 7.),
+                                    rectangle(-.005, 6., 1., 7.)}) {
+            const auto rejected = withOpenings(opening);
+            if (rejected.HasValue()) kernel::ReleaseShape(rejected.Value().handle);
+            if (!Explain("nested, intersecting, touching and outside openings are rejected",
+                         !rejected.HasValue() && !rejected.Diagnostics().empty()
+                         && rejected.Diagnostics().front().code == "FAB-O003")) return false;
+        }
+    }
+    return true;
+}
+
 bool CaseFlatMaterialDenseContours(V2MainWindow& window)
 {
     using namespace kachakacha::v2;using geometry::Vector3;
@@ -959,6 +1005,7 @@ std::vector<SelfTestCase> FabricationCases()
         {"HP-FAB-NATIVE-TRIM tangent faces preserve crossing cutouts in one-piece patterns",CaseNativeMaterialAcrossTangentFaces},
         {"HP-FAB-COMPACT flat dense contours retain exact holes in compact solids",CaseFlatMaterialDenseContours},
         {"HP-FAB-COMPACT straight support runs preserve bends and multiple holes",CaseMaterialSupportStraightRuns},
+        {"HP-FAB-OPENING-CLASS disjoint, crossing and touching cutout boundaries",CaseMaterialOpeningClassification},
         {"HP-FAB-COMPACT twisted cells retain their triangle geometry",CaseMaterialSupportWarpRetained},
         {"HP-FAB-COMPACT nonuniform knot density retains surface orientation",CaseMaterialSupportOrientationRetained},
         {"HP-FAB-COMPACT shallow short folds retain their normals",CaseMaterialSupportShortFoldRetained},

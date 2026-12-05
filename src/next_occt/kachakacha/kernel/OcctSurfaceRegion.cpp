@@ -612,11 +612,11 @@ Out TrimFabricationFace(modeling::KernelShapeHandle support,
         }
         BRepBuilderAPI_MakeFace made(surface,wires.front(),true);Require(made.IsDone(),"製作外周から面を作れません。");
         for(std::size_t i=1;i<wires.size();++i){
-            // A new explorer is needed only after adding a hole. Keep the
-            // default point-classification settings and reuse its UV edges.
+            // Reuse the current face's UV edge bounds across all samples of
+            // this opening. OCCT still classifies against the original p-curves.
             BRepClass_FaceExplorer boundary(made.Face());
             boundary.SetMaxTolerance(0.1);
-            boundary.SetUseBndBox(false);
+            boundary.SetUseBndBox(true);
             for(BRepTools_WireExplorer edges(wires[i],face);edges.More();edges.Next()){
                 double first,last;const auto pc=BRep_Tool::CurveOnSurface(edges.Current(),face,first,last);
                 Require(!pc.IsNull(),"窓の面上境界がありません。");

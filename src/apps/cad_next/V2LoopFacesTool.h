@@ -74,6 +74,9 @@ private:
     void ApplyStyle(int face,int style,bool all);
     [[nodiscard]] bool Replan(bool confirming = true);
     [[nodiscard]] bool TryNetworkPlan();
+    [[nodiscard]] bool TryStoredNetworkPlan();
+    [[nodiscard]] bool MatchStoredBoundaries();
+    void SetNetworkPlan(bool notch, std::size_t unused);
     void AttachSourceSupports(kachakacha::v2::modeling::GuideTable& table,bool opening,bool sharedOnly=false);
     std::vector<kachakacha::v2::modeling::KernelShapeHandle> SourceHandles(
         const kachakacha::v2::modeling::GuideTable& table) const;
@@ -133,6 +136,7 @@ private:
     kachakacha::v2::app::SelectionSet inputSelection_;
     std::optional<kachakacha::v2::app::LoopFacePlan> plan_;
     std::vector<kachakacha::v2::modeling::GuideTable> networkTables_;
+    std::optional<kachakacha::v2::geometry::Vector3> networkTranslation_;
     QString networkUnusedJa_;
     QTimer* previewTimer_ = nullptr;
     struct PreparedFace {

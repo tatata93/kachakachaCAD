@@ -256,6 +256,7 @@ bool V2LoopFacesTool::Replan(bool confirming)
     timing.Mark("begin");
     ResetSurfacePreview();
     networkTables_.clear();
+    networkTranslation_.reset();
     networkUnusedJa_.clear();
     const bool exceedsWireLimit = selections_.size() > app::detail::kLoopFaceMaximumWires;
     const auto intervalCount = std::accumulate(selections_.begin(), selections_.end(), std::size_t{0},
@@ -264,6 +265,10 @@ bool V2LoopFacesTool::Replan(bool confirming)
     // selection already rejected by the loop planner should not start the
     // contact solver on the UI thread.
     const bool oversized = exceedsWireLimit && intervalCount > kMaximumContactIntervals;
+    if (exceedsWireLimit && !oversized && TryStoredNetworkPlan()) {
+        timing.Mark("stored-boundaries");
+        return true;
+    }
     if (!oversized && TryNetworkPlan()) {
         timing.Mark("network");
         return true;
@@ -656,7 +661,7 @@ void V2LoopFacesTool::ShowDock()
     if (!networkUnusedJa_.isEmpty())
         view.unusedJa = QStringLiteral("輪に使わない区間（元の線は保持）: %1").arg(networkUnusedJa_);
     view.joinMm = ToleranceNow().interactiveJoinMm;
-    view.summaryJa = Text(plan_->summaryJa);
+    view.summaryJa = SurfaceSummary();
     bool alternatives = plan_->faces.size() > 1;
     for (std::size_t i=0; i<plan_->faces.size(); ++i) alternatives = alternatives || MethodChoices(i).size()>1 || view.faces[i].styleIndex>=0;
     if (alternatives) view.summaryJa.prepend(QStringLiteral("複数の面候補・作り方があります。「作る」「作り方」「張り方」で選び、3Dの面を確認してください。\n"));
@@ -844,6 +849,7 @@ void V2LoopFacesTool::Clear(bool keepTool)
     updating_ = true;
     ResetSurfacePreview();
     networkTables_.clear();
+    networkTranslation_.reset();
     networkUnusedJa_.clear();
     waitingAfterCancel_ = keepTool;
     window_.viewport_->SetToolPickActive(keepTool);
@@ -1124,6 +1130,10 @@ int V2LoopFacesTool::BuildFaces()
     const bool reuse=previewReady_&&plan_->splits.empty()
         &&previewRevision_==window_.Session().GetDocument().Revision()
         &&previewSources_==sources&&preparedFaces_.size()==plan_->faces.size();
+    if (networkTranslation_ && !reuse) {
+        window_.SetStatus(QStringLiteral("入力が変わりました。輪郭を選び直し、下見を確認してください。"));
+        return 0;
+    }
     int made = 0;
     std::vector<EntityId> builtIds(plan_->faces.size());
     for (const std::size_t at : BuildOrder()) {

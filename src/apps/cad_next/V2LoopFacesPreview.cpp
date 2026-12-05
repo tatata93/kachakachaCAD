@@ -3,6 +3,7 @@
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
+#include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 #include <QTimer>
 #include <QString>
@@ -99,6 +100,32 @@ struct PreviewShapes {
     std::vector<modeling::KernelShapeHandle> handles;
     ~PreviewShapes() {for (const auto handle:handles) kernel::ReleaseShape(handle);}
 };
+
+base::Result<std::string> ResolvePreviewSupports(modeling::GuideSurfaceRequest& request,
+    const std::map<std::string,modeling::KernelShapeHandle>& handles,
+    const std::optional<geometry::Vector3>& translation, PreviewShapes& placedShapes)
+{
+    using TextResult = base::Result<std::string>;
+    std::string supportBrep;
+    for (auto& chain : request.chains) {
+        const bool source=chain.role==modeling::ChainRole::SourceSurface;
+        const auto found=handles.find((source?chain.sourceEntityId:chain.supportSurfaceId).ToString());
+        if (found==handles.end()) continue;
+        chain.supportShapeHandle=found->second.value;
+        if (!translation || !source) continue;
+        geometry::OutputPlacement placement;
+        placement.keepPosition=false;
+        placement.destination.origin=*translation;
+        auto placed=kernel::PlaceOutputShape(found->second,placement);
+        if (!placed.HasValue()) return TextResult::Failure(placed.Diagnostics());
+        placedShapes.handles.push_back(placed.Value());
+        chain.supportShapeHandle=placed.Value().value;
+        auto captured=kernel::CaptureOutputShape(placed.Value());
+        if (!captured.HasValue()) return captured;
+        supportBrep=std::move(captured.Value());
+    }
+    return TextResult::Success(std::move(supportBrep));
+}
 }
 
 void V2LoopFacesTool::BuildSurfacePreview()
@@ -137,17 +164,16 @@ void V2LoopFacesTool::BuildSurfacePreview()
             error=request.FirstSummaryJa();
             if (request.HasValue()) {
                 auto filled=request.Value();
-                for (auto& chain:filled.chains) {
-                    const auto found=handles.find((chain.role==modeling::ChainRole::SourceSurface?chain.sourceEntityId:chain.supportSurfaceId).ToString());
-                    if (found!=handles.end()) chain.supportShapeHandle=found->second.value;
-                }
-                const auto analysis=modeling::AnalyzeGuideSurfaceRequest(filled,ToleranceNow());
+                PreviewShapes placedSupports;
+                auto support=ResolvePreviewSupports(filled,handles,networkTranslation_,placedSupports);
+                const auto analysis=support.HasValue()?modeling::AnalyzeGuideSurfaceRequest(filled,ToleranceNow())
+                    :base::Result<modeling::GuideSurfaceAnalysis>::Failure(support.Diagnostics());
                 error=analysis.FirstSummaryJa();
                 if (analysis.HasValue()) {
                     auto built=V2Calculation::Call(nullptr, "面を生成しています…",
                         [](const auto&... values) { return kernel::BuildGuideSurfaceForCreation(values...); },
                         filled,analysis.Value(),ToleranceNow());
-                    std::string supportBrep;
+                    auto supportBrep=std::move(support.Value());
                     const bool current=epoch==previewEpoch_ && revision==window_.Session().GetDocument().Revision() && plan_;
                     if (!built.HasValue() && current && !methodOverride_[at]) {
                         if (auto translated=BuildOnTranslatedSupport(styled)) {

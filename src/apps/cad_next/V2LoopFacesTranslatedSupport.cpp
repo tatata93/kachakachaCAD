@@ -6,10 +6,12 @@
 #include "kachakacha/app/ExplorerModel.h"
 #include "kachakacha/app/GuideTableBuild.h"
 #include "kachakacha/document/Commands.h"
+#include "kachakacha/geometry/WireEdit.h"
 #include "kachakacha/kernel/OcctOutput.h"
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 
 using namespace kachakacha::v2;
 
@@ -104,15 +106,185 @@ std::optional<SupportPlacement> FindPlacement(const document::Document& document
     return placed;
 }
 
-void AppendSource(modeling::GuideTable& table, base::EntityId id, const std::string& label)
+void SetSource(modeling::GuideTable& table, base::EntityId id, const std::string& label)
 {
-    modeling::GuideTableRow source;
-    source.role=ChainRole::SourceSurface;
-    source.sourceWireIds={id};
-    source.sourceLabels={label};
-    table.rows.push_back(std::move(source));
-    table.selectedOpeningsOnly=true;
+    auto source = std::find_if(table.rows.begin(),table.rows.end(),
+        [](const auto& row) { return row.role==ChainRole::SourceSurface; });
+    if (source==table.rows.end()) {
+        source=table.rows.emplace(table.rows.end());
+        source->role=ChainRole::SourceSurface;
+        table.selectedOpeningsOnly=true;
+    }
+    source->sourceWireIds={id};
+    source->sourceLabels={label};
 }
+
+using WireMap = std::map<base::EntityId,ModelWire>;
+using WireMatch = std::map<base::EntityId,const ModelWire*>;
+
+struct StoredRecipe {
+    const domain::CreateGuideSurfaceDefinition* definition;
+    base::EntityId output;
+    base::EntityId support;
+    std::set<base::EntityId> wires;
+    bool hidden;
+};
+
+std::optional<StoredRecipe> RecipeFor(const domain::Entity& entity, const domain::Feature& feature)
+{
+    using modeling::GuideSurfaceMethod;
+    const auto* definition=std::get_if<domain::CreateGuideSurfaceDefinition>(&feature.definition);
+    if (!definition || definition->gptBuilder || definition->roles.size()!=definition->chains.size()) return {};
+    const auto method=static_cast<GuideSurfaceMethod>(definition->method);
+    if (method!=GuideSurfaceMethod::PlanarBoundary && method!=GuideSurfaceMethod::FourEdgePatch
+        && method!=GuideSurfaceMethod::BoundaryFill) return {};
+    if (std::any_of(definition->continuity.begin(),definition->continuity.end(),[](int mode) { return mode!=0; }))
+        return {};
+    StoredRecipe recipe{definition,entity.id,{}, {},entity.visibility==domain::Visibility::Hidden};
+    for (std::size_t i=0; i<definition->chains.size(); ++i) {
+        const auto role=static_cast<ChainRole>(definition->roles[i]);
+        const auto& segments=definition->chains[i].segments;
+        if (role==ChainRole::SourceSurface) {
+            if (!recipe.support.IsNil() || segments.size()!=1) return {};
+            recipe.support=segments.front().entityId;
+        } else {
+            if (role!=ChainRole::OuterBoundary && role!=ChainRole::HoleBoundary && role!=ChainRole::BoundarySide)
+                return {};
+            for (const auto& segment : segments) recipe.wires.insert(segment.entityId);
+        }
+    }
+    return recipe.wires.empty()?std::nullopt:std::optional{std::move(recipe)};
+}
+
+WireMatch MatchWireSet(const std::vector<ModelWire>& target, const WireMap& source,
+    Vector3 delta, double tolerance)
+{
+    WireMatch match;
+    const bool stationary=delta.Length()<=tolerance;
+    for (const auto& selected : target) {
+        auto exact=source.find(selected.sourceWireId);
+        if (stationary) {
+            if (exact==source.end() || !SameTranslatedWire(exact->second,selected,delta,tolerance)) return {};
+        } else {
+            exact=source.end();
+            for (auto it=source.begin(); it!=source.end(); ++it) {
+                if (!SameTranslatedWire(it->second,selected,delta,tolerance)) continue;
+                if (exact!=source.end()) return {};
+                exact=it;
+            }
+        }
+        if (exact==source.end() || !match.emplace(exact->first,&selected).second) return {};
+    }
+    return match;
+}
+
+std::vector<const StoredRecipe*> CompleteRecipes(const std::vector<StoredRecipe>& recipes, const WireMatch& match)
+{
+    std::set<base::EntityId> used, supports;
+    std::set<std::set<base::EntityId>> boundaries;
+    std::vector<const StoredRecipe*> complete;
+    for (const auto& recipe : recipes) {
+        if (!std::all_of(recipe.wires.begin(),recipe.wires.end(),[&](auto wire) { return match.contains(wire); }))
+            continue;
+        if (!boundaries.insert(recipe.wires).second) return {};
+        used.insert(recipe.wires.begin(),recipe.wires.end());
+        if (!recipe.support.IsNil()) supports.insert(recipe.support);
+        complete.push_back(&recipe);
+    }
+    if (used.size()!=match.size()) return {};
+    // A hidden carrier is already used to cut the finished surface. Showing
+    // the untrimmed carrier too would cover the opening in that surface.
+    std::erase_if(complete,[&](auto recipe) { return recipe->hidden && supports.contains(recipe->output); });
+    return complete;
+}
+
+struct StoredPlacement {
+    Vector3 delta;
+    WireMatch wires;
+    std::vector<const StoredRecipe*> recipes;
+};
+
+std::optional<StoredPlacement> StoredPlacementFor(const std::vector<ModelWire>& target,
+    const WireMap& source, const std::vector<StoredRecipe>& recipes, double tolerance)
+{
+    const auto at=[&](Vector3 delta) {
+        auto wires=MatchWireSet(target,source,delta,tolerance);
+        auto complete=CompleteRecipes(recipes,wires);
+        return StoredPlacement{delta,std::move(wires),std::move(complete)};
+    };
+    auto stationary=at({});
+    if (!stationary.recipes.empty()) return stationary;
+    const auto& anchor=target.front();
+    std::optional<StoredPlacement> placed;
+    for (const auto& entry : source) {
+        const auto& wire=entry.second;
+        const auto delta=anchor.segments.front().StartPoint()-wire.segments.front().StartPoint();
+        if (delta.Length()<=tolerance || (placed && (placed->delta-delta).Length()<=tolerance)
+            || !SameTranslatedWire(wire,anchor,delta,tolerance)) continue;
+        auto candidate=at(delta);
+        if (candidate.recipes.empty()) continue;
+        if (placed) return {};
+        placed=std::move(candidate);
+    }
+    return placed;
+}
+
+std::vector<modeling::GuideTable> RemapTables(const document::Document& document,
+    const modeling::SnapScene& scene, const StoredPlacement& placement)
+{
+    std::vector<modeling::GuideTable> tables;
+    for (const auto* recipe : placement.recipes) {
+        auto table=app::GuideTableFromDefinition(document,scene,*recipe->definition);
+        if (!table.HasValue()) return {};
+        auto remapped=table.Value();
+        for (auto& row : remapped.rows) {
+            if (row.role==ChainRole::SourceSurface) continue;
+            row.sourceLabels.clear();
+            for (auto& id : row.sourceWireIds) {
+                const auto* target=placement.wires.at(id);
+                id=target->sourceWireId;
+                row.sourceLabels.push_back(target->label);
+            }
+            for (auto& segment : row.segments) segment=geometry::TranslateCurve(segment,placement.delta);
+        }
+        tables.push_back(std::move(remapped));
+    }
+    return tables;
+}
+}
+
+bool V2LoopFacesTool::MatchStoredBoundaries()
+{
+    const auto& document=window_.Session().GetDocument();
+    const auto& scene=window_.Session().Scene();
+    const double tolerance=ToleranceNow().modelLinearMm;
+    for (const auto& selection : selections_) {
+        const auto full=app::GuideSelectionOf(document,scene,selection.sourceWireId);
+        if (!full || selection.segments.empty() || !SameTranslatedWire(*full,selection,{},tolerance)) return false;
+    }
+    std::vector<StoredRecipe> recipes;
+    WireMap source;
+    for (const auto& entity : document.Snapshot().entities) {
+        if (entity.kind!=domain::EntityKind::GuideSurface || !window_.guideShapes_.contains(entity.id.ToString())) continue;
+        const auto* feature=document.FindFeature(entity.createdBy);
+        auto recipe=feature?RecipeFor(entity,*feature):std::nullopt;
+        if (!recipe) continue;
+        if (!recipe->support.IsNil() && !window_.guideShapes_.contains(recipe->support.ToString())
+            && !window_.partShapes_.contains(recipe->support.ToString())) continue;
+        for (auto id : recipe->wires) {
+            if (source.contains(id)) continue;
+            if (auto wire=app::GuideSelectionOf(document,scene,id)) source.emplace(id,std::move(*wire));
+        }
+        recipes.push_back(std::move(*recipe));
+    }
+    if (source.size()<selections_.size()) return false;
+    const auto placement=StoredPlacementFor(selections_,source,recipes,tolerance);
+    if (!placement) return false;
+    auto tables=RemapTables(document,scene,*placement);
+    if (tables.empty()) return false;
+    if (placement->delta.Length()>tolerance) networkTranslation_=placement->delta;
+    networkTables_=std::move(tables);
+    return true;
 }
 
 std::optional<V2LoopFacesTool::TranslatedSupportFace> V2LoopFacesTool::BuildOnTranslatedSupport(
@@ -144,7 +316,7 @@ std::optional<V2LoopFacesTool::TranslatedSupportFace> V2LoopFacesTool::BuildOnTr
     if (!placed.HasValue()) return {};
     const v2ui::ShapeListOwner owner({placed.Value()});
     auto placedTable=table;
-    AppendSource(placedTable,matched->source,"平行移動した支持面");
+    SetSource(placedTable,matched->source,"平行移動した支持面");
     const auto request=modeling::ToGuideSurfaceRequest(placedTable,tolerance);
     if (!request.HasValue()) return {};
     auto filled=request.Value();
@@ -171,7 +343,7 @@ bool V2LoopFacesTool::AdoptTranslatedSupport(modeling::GuideTable& table, const 
         const auto* feature=document.FindFeature(entity.createdBy);
         const auto* saved=feature ? std::get_if<domain::FreezeDerivedDefinition>(&feature->definition) : nullptr;
         if (!saved || saved->frozenBrep!=brep) continue;
-        AppendSource(table,entity.id,entity.displayName);
+        SetSource(table,entity.id,entity.displayName);
         return true;
     }
     const auto restored=kernel::RestoreOutputShape(brep);
@@ -199,6 +371,6 @@ bool V2LoopFacesTool::AdoptTranslatedSupport(modeling::GuideTable& table, const 
         return false;
     }
     window_.guideShapes_[support.id.ToString()]=owner.Take(0);
-    AppendSource(table,support.id,support.displayName);
+    SetSource(table,support.id,support.displayName);
     return true;
 }

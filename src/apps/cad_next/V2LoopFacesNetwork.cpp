@@ -837,6 +837,25 @@ app::SurfaceNetworkPlan IndependentSpatialLoops(const std::vector<app::RoleWire>
 }
 }
 
+void V2LoopFacesTool::SetNetworkPlan(bool notch, std::size_t unused)
+{
+    plan_=NetworkDisplayPlan(networkTables_,ToleranceNow(),notch,unused);
+    styles_.clear();
+    for (const auto& table : networkTables_) styles_.push_back(table.fourEdgeStyle);
+    methodOverride_.assign(plan_->faces.size(), std::nullopt);
+    make_.assign(plan_->faces.size(), true);
+    continuity_.assign(plan_->faces.size(), {});
+    leaveGap_.clear();
+}
+
+bool V2LoopFacesTool::TryStoredNetworkPlan()
+{
+    if (!MatchStoredBoundaries()) return false;
+    SetNetworkPlan(false,0);
+    plan_->summaryJa += "。一致した既存の輪郭区間と開口を使用";
+    return true;
+}
+
 bool V2LoopFacesTool::TryNetworkPlan()
 {
     using namespace kachakacha::v2;
@@ -924,15 +943,9 @@ bool V2LoopFacesTool::TryNetworkPlan()
         if (!networkUnusedJa_.isEmpty()) networkUnusedJa_ += QStringLiteral("、");
         networkUnusedJa_ += QString::fromStdString(selection.label) + QStringLiteral("（%1区間）").arg(static_cast<int>(count));
     }
-    plan_=NetworkDisplayPlan(networkTables_,tolerance,notch,
-        network.unusedSegments.size()+(closed.empty()?0:omitted));
+    SetNetworkPlan(notch,network.unusedSegments.size()+(closed.empty()?0:omitted));
     if (planarMovement > 0)
         plan_->summaryJa += QStringLiteral("。共通平面へ補正（移動上限 %1 mm、元の線は保持）")
             .arg(planarMovement, 0, 'g', 4).toStdString();
-    styles_.assign(plan_->faces.size(),modeling::FourEdgeStyle::Coons);
-    methodOverride_.assign(plan_->faces.size(), std::nullopt);
-    make_.assign(plan_->faces.size(), true);
-    continuity_.assign(plan_->faces.size(), {});
-    leaveGap_.clear();
     return true;
 }

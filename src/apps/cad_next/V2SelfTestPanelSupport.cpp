@@ -335,6 +335,70 @@ bool Owner(V2MainWindow& w)
     QApplication::processEvents();w.grab().save(output+"/03-approximation.png");
     return true;
 }
+bool StoredNetwork(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    app::SelectionSet translated;
+    const auto add=[&](const CurveSegment& curve, app::SelectionSet& into) {
+        const auto wire=w.Session().AddWire({curve},false,"区画の境界");
+        if (!wire.committed) return false;
+        into.entityIds.push_back(wire.createdEntityIds.front());
+        return true;
+    };
+    const Vector3 delta{100,15,6};
+    for (int part=0; part<7; ++part) {
+        const double x=part*15.;
+        const std::vector<Vector3> ends{{x,0,0},{x+8,0,0},{x+8,8,0},{x,8,0}};
+        std::vector<CurveSegment> curves;
+        for (std::size_t i=0; i<ends.size(); ++i)
+            curves.push_back(CurveSegment::MakeLine(ends[i],ends[(i+1)%ends.size()]).Value());
+        if (part==0) curves.push_back(CurveSegment::MakeCircle({4,4,0},{0,0,1},{1,0,0},1).Value());
+        app::SelectionSet region;
+        for (const auto& curve : curves) {
+            if (!add(curve,region) || !add(geometry::TranslateCurve(curve,delta),translated)) return false;
+        }
+        if (!w.SaveAndReopen("stored-network-fixture.kcd2")) return false;
+        w.Viewport().SetSelection(region);
+        w.RunCommand("surface.from_lines");
+        if (!w.HandleToolKey(Qt::Key_Return,nullptr) || CountOfKind(w,EntityKind::GuideSurface)!=part+1) return false;
+    }
+    auto incomplete=translated;
+    incomplete.entityIds.erase(incomplete.entityIds.begin()+4);
+    w.Viewport().SetSelection(incomplete);
+    w.RunCommand("surface.from_lines");
+    QApplication::processEvents();
+    if (!Explain("a missing opening contour does not match the stored boundary set",
+        !w.LoopFacesTool().Dock()->SummaryTextJa().contains(QStringLiteral("一致した既存の輪郭区間"))
+        && CountOfKind(w,EntityKind::GuideSurface)==7)) return false;
+    w.RunCommand("selection.activate");
+    w.Viewport().SetSelection(translated);
+    w.RunCommand("surface.from_lines");
+    QApplication::processEvents();
+    auto& tool=w.LoopFacesTool();
+    if (!Explain("29 copied wires preview all seven regions and keep the opening",tool.Plan()
+        && tool.Plan()->faces.size()==7 && tool.Dock()->ConfirmEnabled()
+        && tool.Dock()->SummaryTextJa().contains(QStringLiteral("穴 1個"))
+        && tool.Dock()->SummaryTextJa().contains(QStringLiteral("一致した既存の輪郭区間")))) return false;
+    const auto before=w.Session().GetDocument().Snapshot().entities;
+    if (!tool.Dock()->ClickConfirm() || CountOfKind(w,EntityKind::GuideSurface)!=14) return false;
+    w.RunCommand("edit.undo");
+    if (CountOfKind(w,EntityKind::GuideSurface)!=7) return false;
+    w.RunCommand("edit.redo");
+    if (!w.SaveAndReopen("stored-network-result.kcd2") || !w.RebuildProblems().isEmpty()) return false;
+    unsigned openings=0;
+    for (const auto& entity : w.Session().GetDocument().Snapshot().entities) {
+        if (entity.kind!=EntityKind::GuideSurface || std::any_of(before.begin(),before.end(),
+            [&](const auto& old) { return old.id==entity.id; })) continue;
+        const auto* definition=Definition(w,entity.id);
+        if (!definition) return false;
+        openings+=static_cast<unsigned>(std::count(definition->roles.begin(),definition->roles.end(),
+            static_cast<int>(ChainRole::HoleBoundary)));
+        for (const auto& chain : definition->chains) for (const auto& ref : chain.segments)
+            if (!app::IsSelected(translated,ref.entityId)) return false;
+    }
+    return Explain("all committed segment references point to copies after reopen",
+        openings==1 && CountOfKind(w,EntityKind::GuideSurface)==14 && CountOfKind(w,EntityKind::Wire)==58);
+}
 }
 
 std::vector<SelfTestCase> PanelSupportCases()
@@ -344,7 +408,8 @@ std::vector<SelfTestCase> PanelSupportCases()
         {"HP-SKIN-02 選択後の帯ボタンでも元面の形を保持",[](V2MainWindow& w){return Fixture(w,false,false);}},
         {"HP-SKIN-03 同一直線上の別ワイヤーを保持して切欠き面を確定",[](V2MainWindow& w){return SplitStraightNotch(w);}},
         {"HP-SKIN-04 円の継ぎ目が境界上でも切欠き面を確定",[](V2MainWindow& w){return SplitStraightNotch(w,true);}},
-        {"HP-SKIN-05 多数の離れた穴と複数面を横切る切欠き",ManyHolesAndNotches}
+        {"HP-SKIN-05 多数の離れた穴と複数面を横切る切欠き",ManyHolesAndNotches},
+        {"HP-SKIN-06 29本の複製輪郭を面にして開口と複製への参照を保持",StoredNetwork}
     };
     if(qEnvironmentVariableIsSet("KACHACAD_PANEL_OWNER_INPUT"))cases.push_back({"HP-SKIN-115 添付13辺の車体面・厚み・近似",Owner});
     return cases;

@@ -1220,6 +1220,20 @@ std::optional<base::Result<StoppedShape>> TryVerifiedPlanarStart(
     return {};
 }
 
+std::optional<std::vector<base::EntityId>> DisconnectedThicknessStart(
+    const TopoDS_Shape& source, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double tolerance)
+{
+    const double depth=std::min(travel.Magnitude(),5*detail::kContactJunctionReliefMm);
+    if (depth<=64*tolerance) return {};
+    const auto advance=travel.Normalized()*depth;
+    return detail::FindDisconnectedPlanarStart(source,targets,tolerance,[&](const TopoDS_Face& probe) {
+        const auto solid=BRepPrimAPI_MakePrism(probe,advance,true).Shape();
+        const auto clipped=TrimAtContacts(solid,probe,advance,targets,tolerance,depth);
+        return clipped.HasValue() && !clipped.Value().changed;
+    });
+}
+
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct,
@@ -1244,6 +1258,9 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const double linear = tolerance.modelLinearMm;
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (travel && oneSided && !correct) {
+        if (auto owners = DisconnectedThicknessStart(source,*travel,targets,linear))
+            return Result::Failure(ContactFailure("既存部品が厚みの開始面を分けています。残る材料が離れるため、一つの部品として確定できません。",
+                std::move(*owners)));
         if (auto early = TryVerifiedPlanarStart(shape, source, *travel, targets, linear, fallbackThickness))
             return std::move(*early);
     }

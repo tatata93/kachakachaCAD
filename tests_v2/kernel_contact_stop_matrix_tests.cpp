@@ -687,6 +687,33 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CuttingColumnsOnlyWhereThePlanarStartI
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, PlanarStartSeparationNeedsSurvivingMaterialOnBothSides)
+{
+    const auto face=TestFace(ShapeKind::Plane,0,10,0);
+    const auto source=kernel::StoreShape(face);
+    base::DeterministicIdGenerator ids;
+    std::vector<kernel::ContactStopTarget> strips;
+    for (int i=0; i<8; ++i) {
+        const auto y=-.20+i*1.30;
+        const auto section=BRepPrimAPI_MakeBox(gp_Pnt(4,y,-.2),2,1.6,.4).Solid();
+        strips.push_back({kernel::StoreShape(section),{},ids.NextTyped<base::IdKind::Entity>()});
+    }
+    const auto disconnected=Run(Operation::Thickness,source,strips,.50);
+    Require(!disconnected.HasValue() && FailureOf(disconnected).find("残る材料が離れる")!=std::string::npos,
+        "the occupied strip separates two regions with retained material");
+
+    // The lid starts at the plane, so it leaves that side in the planar partition
+    // while stopping its actual material at distance zero.
+    const auto lid=BRepPrimAPI_MakeBox(gp_Pnt(5.75,-1,0),5.25,12,.60).Solid();
+    strips.push_back({kernel::StoreShape(lid),{},ids.NextTyped<base::IdKind::Entity>()});
+    const auto single=Run(Operation::Thickness,source,strips,.50);
+    Require(single.HasValue(),FailureOf(single));
+    const auto checked=kernel::CheckSolidForExport(single.Value(),geometry::GeometryTolerance{}.modelLinearMm);
+    Require(checked.HasValue() && checked.Value().Ok(),"the isolated region that survives is a valid solid");
+    RequireNear(checked.Value().volumeMm3,20.,1.e-7,"the whole remaining region keeps its requested thickness");
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, StartingInsideOnePartKeepsItsNotchInBothThicknessDirections)
 {
     const auto face = TestFace(ShapeKind::Plane,0,10,0);

@@ -14,6 +14,7 @@
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
+#include <functional>
 #include <optional>
 #include <span>
 #include <utility>
@@ -81,6 +82,10 @@ std::optional<TopoDS_Shape> RemoveOccupiedMaterial(const TopoDS_Shape& stock,
 
 std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance);
+
+std::optional<std::vector<base::EntityId>> FindDisconnectedPlanarStart(
+    const TopoDS_Shape& source, const std::vector<ContactStopTarget>& targets, double tolerance,
+    const std::function<bool(const TopoDS_Face&)>& keepsProbe);
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,

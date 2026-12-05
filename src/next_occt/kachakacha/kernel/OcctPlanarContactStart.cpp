@@ -9,9 +9,13 @@
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
@@ -34,6 +38,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace kachakacha::v2::kernel::detail {
 namespace {
@@ -201,22 +206,18 @@ TopoDS_Shape FacesOf(const TopoDS_Shape& shape)
     return faces;
 }
 
-std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance) try
-{
-    TopExp_Explorer faces(source, TopAbs_FACE);
-    if (!faces.More()) return {};
-    const auto start = TopoDS::Face(faces.Current());
-    faces.Next();
-    if (faces.More() || BRepAdaptor_Surface(start).GetType() != GeomAbs_Plane || travel.Magnitude() <= tolerance) return {};
+namespace {
+struct OccupiedStart {
+    NCollection_List<TopoDS_Shape> patches;
+    std::vector<base::EntityId> owners;
+};
 
+std::optional<OccupiedStart> CollectOccupiedStart(const TopoDS_Face& start,
+    const std::vector<ContactStopTarget>& targets, double tolerance)
+{
     Bnd_Box startBounds;
     BRepBndLib::Add(start, startBounds, false);
-    // Extend the columns beyond both stock caps to keep the cutter caps clear of the stock boundary.
-    const auto extension = travel.Normalized() * std::max(16. * tolerance, .001);
-    gp_Trsf upstream;
-    upstream.SetTranslation(-extension);
-    StoppedShape result{stock};
+    OccupiedStart result;
     for (const auto& target : targets) {
         if (target.face) continue;
         TopoDS_Shape obstacle;
@@ -234,14 +235,148 @@ std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, c
         BRepAlgoAPI_Cut interior;
         if (!Perform(interior, common.Shape(), FacesOf(*solid))) return {};
         if (Area(interior.Shape()) <= tolerance * tolerance) continue;
-        for (TopExp_Explorer patch(interior.Shape(), TopAbs_FACE); patch.More(); patch.Next()) {
-            const auto face = TopoDS::Face(patch.Current().Moved(TopLoc_Location(upstream)));
-            if (!CutLinearShadow(result.shape, face, travel + 2. * extension, tolerance)) return {};
-        }
-        result.changed = true;
-        AddContactOwner(result.contactOwners, target.owner);
+        for (TopExp_Explorer patch(interior.Shape(), TopAbs_FACE); patch.More(); patch.Next())
+            result.patches.Append(patch.Current());
+        AddContactOwner(result.owners, target.owner);
     }
-    if (!result.changed || !OnlySolid(result.shape) || !BRepCheck_Analyzer(result.shape).IsValid()) return {};
+    return result;
+}
+
+std::optional<TopoDS_Shape> RemovePlanarPatches(const TopoDS_Face& start,
+    const NCollection_List<TopoDS_Shape>& patches)
+{
+    NCollection_List<TopoDS_Shape> arguments;
+    arguments.Append(start);
+    BRepAlgoAPI_Cut cut;
+    cut.SetArguments(arguments);
+    cut.SetTools(patches);
+    cut.SetNonDestructive(true);
+    cut.SetRunParallel(true);
+    cut.Build();
+    if (!cut.IsDone() || cut.HasErrors() || !BRepCheck_Analyzer(cut.Shape()).IsValid()) return {};
+    return cut.Shape();
+}
+
+struct PlanarPartition {
+    std::vector<TopoDS_Face> faces;
+    std::vector<std::size_t> groups;
+    std::size_t batchedFaceCount = 0;
+};
+
+std::optional<PlanarPartition> SeparatedStartFaces(
+    const TopoDS_Shape& first, const TopoDS_Shape& second, double tolerance)
+{
+    PlanarPartition result;
+    auto& [faces,groups,batchedFaceCount]=result;
+    for (TopExp_Explorer f(first,TopAbs_FACE); f.More(); f.Next()) faces.push_back(TopoDS::Face(f.Current()));
+    batchedFaceCount=faces.size();
+    for (TopExp_Explorer f(second,TopAbs_FACE); f.More(); f.Next()) faces.push_back(TopoDS::Face(f.Current()));
+    if (faces.size()>32 || batchedFaceCount==0 || faces.size()==batchedFaceCount) return {};
+    groups.resize(faces.size());
+    std::iota(groups.begin(),groups.end(),0);
+    const double clearance=std::max(2*kContactJunctionReliefMm,64*tolerance);
+    // Treat the union of both Boolean results as potentially connected.
+    // Close or uncertain face pairs must not support an early rejection.
+    for (std::size_t i=1; i<faces.size(); ++i) {
+        for (std::size_t j=0; j<i; ++j) {
+            if (groups[i]==groups[j]) continue;
+            const BRepExtrema_DistShapeShape distance(faces[i],faces[j]);
+            if (distance.IsDone() && distance.Value()>clearance) continue;
+            const auto old=groups[i];
+            std::replace(groups.begin(),groups.end(),old,groups[j]);
+        }
+    }
+    return result;
+}
+
+bool ContainsPlanarProbe(const TopoDS_Face& probe,const TopoDS_Shape& region,double tolerance)
+{
+    BRepAlgoAPI_Cut outside;
+    return Perform(outside,probe,region) && Area(outside.Shape())<=tolerance*tolerance;
+}
+
+bool HasSurvivingProbe(const TopoDS_Face& face, const TopoDS_Shape& other,
+    double tolerance, const std::function<bool(const TopoDS_Face&)>& keepsProbe)
+{
+    const auto plane=BRepAdaptor_Surface(face).Plane();
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    const double half=std::min(.02,std::min(u1-u0,v1-v0)/20.);
+    if (half<=8*tolerance) return false;
+    constexpr unsigned samples=9;
+    unsigned inspected=0;
+    for (unsigned at=0; at<samples*samples && inspected<3; ++at) {
+        const auto u=std::lerp(u0,u1,(at%samples+.5)/samples);
+        const auto v=std::lerp(v0,v1,(at/samples+.5)/samples);
+        if (BRepClass_FaceClassifier(face,gp_Pnt2d(u,v),tolerance).State()!=TopAbs_IN) continue;
+        const auto probe=BRepBuilderAPI_MakeFace(plane,u-half,u+half,v-half,v+half).Face();
+        if (!ContainsPlanarProbe(probe,face,tolerance) || !ContainsPlanarProbe(probe,other,tolerance)) continue;
+        ++inspected;
+        if (keepsProbe(probe)) return true;
+    }
+    return false;
+}
+} // namespace
+
+std::optional<std::vector<base::EntityId>> FindDisconnectedPlanarStart(
+    const TopoDS_Shape& source, const std::vector<ContactStopTarget>& targets, double tolerance,
+    const std::function<bool(const TopoDS_Face&)>& keepsProbe) try
+{
+    // Use the ordinary, cheaper path for small sets.
+    if (source.ShapeType()!=TopAbs_FACE || targets.size()<8) return {};
+    const auto start=TopoDS::Face(source);
+    if (BRepAdaptor_Surface(start).GetType()!=GeomAbs_Plane) return {};
+    const auto occupied=CollectOccupiedStart(start,targets,tolerance);
+    if (!occupied || occupied->owners.size()<4) return {};
+    const auto batched=RemovePlanarPatches(start,occupied->patches);
+    if (!batched) return {};
+    TopoDS_Shape sequential=start;
+    for (const auto& patch : occupied->patches) {
+        BRepAlgoAPI_Cut cut;
+        if (!Perform(cut,sequential,patch)) return {};
+        sequential=cut.Shape();
+    }
+    if (!BRepCheck_Analyzer(sequential).IsValid()) return {};
+    const auto partitions=SeparatedStartFaces(*batched,sequential,tolerance);
+    if (!partitions) return {};
+    const auto& [faces,groups,batchedFaceCount]=*partitions;
+    if (std::all_of(groups.begin(),groups.end(),[&](auto group) { return group==groups.front(); })) return {};
+    // Material stays above the remaining start regions under first-contact
+    // semantics. Confirm that two separated regions both retain material.
+    std::optional<std::size_t> surviving;
+    for (std::size_t i=0; i<batchedFaceCount; ++i) {
+        if (surviving && groups[i]==*surviving) continue;
+        if (!HasSurvivingProbe(faces[i],sequential,tolerance,keepsProbe)) continue;
+        if (surviving) return occupied->owners;
+        surviving=groups[i];
+    }
+    return {};
+} catch (const Standard_Failure&) {
+    return {};
+}
+
+std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance) try
+{
+    TopExp_Explorer faces(source, TopAbs_FACE);
+    if (!faces.More()) return {};
+    const auto start = TopoDS::Face(faces.Current());
+    faces.Next();
+    if (faces.More() || BRepAdaptor_Surface(start).GetType() != GeomAbs_Plane || travel.Magnitude() <= tolerance) return {};
+
+    auto occupied=CollectOccupiedStart(start,targets,tolerance);
+    if (!occupied || occupied->patches.IsEmpty()) return {};
+    // Extend the columns beyond both stock caps to keep the cutter caps clear of the stock boundary.
+    const auto extension = travel.Normalized() * std::max(16. * tolerance, .001);
+    gp_Trsf upstream;
+    upstream.SetTranslation(-extension);
+    StoppedShape result{stock,true};
+    for (const auto& patch : occupied->patches) {
+        const auto face=TopoDS::Face(patch.Moved(TopLoc_Location(upstream)));
+        if (!CutLinearShadow(result.shape,face,travel+2.*extension,tolerance)) return {};
+    }
+    result.contactOwners=std::move(occupied->owners);
+    if (!OnlySolid(result.shape) || !BRepCheck_Analyzer(result.shape).IsValid()) return {};
     return result;
 } catch (const Standard_Failure&) {
     return {};

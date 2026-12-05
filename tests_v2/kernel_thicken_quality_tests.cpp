@@ -680,19 +680,18 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
                 gp_Pln(gp_Pnt(0,0,.20), gp_Dir(0,0,1)), -.1,.3,1.1,3.1).Face());
             const auto nearBefore = kernel::CaptureOutputShape(nearPlane).Value();
             const auto farBefore = kernel::CaptureOutputShape(farPlane).Value();
-            std::vector<kernel::ContactStopTarget> stops{{farPlane,{}},{nearPlane,{}}};
-            for (int route=0; route<3; ++route) {
-                if (route==2) for (auto& stop:stops) stop.face=0;
-                const auto stopped = kernel::ThickenUntilContact(source,.30,side,stops,{},true);
+            const auto checkStops = [&](const std::vector<kernel::ContactStopTarget>& targets,
+                    double firstInOverlap, bool checkExports) {
+                const auto stopped = kernel::ThickenUntilContact(source,.30,side,targets,{},true);
                 Diagnose(stopped);
-                Require(stopped.HasValue(),"finite planes close only the contacted region of the corrected sweep");
+                Require(stopped.HasValue(),"partial targets close only the contacted region of the corrected sweep");
                 Require(kernel::LookupShape(stopped.Value().handle,solid),"native contact result");
                 const auto quality=kernel::CheckSolidForExport(stopped.Value().handle,1e-6);
                 Require(quality.HasValue() && quality.Value().Ok(),"closed contact result");
                 IntCurvesFace_ShapeIntersector stoppedRay;
                 stoppedRay.Load(solid,1e-8);
                 for (const auto& [y,depth] : std::array{
-                    std::pair{.8,.15},std::pair{1.23,.15},std::pair{1.32,.20},
+                    std::pair{.8,.15},std::pair{1.23,firstInOverlap},std::pair{1.32,.20},
                     std::pair{2.9,.20},std::pair{3.6,.30}}) {
                     stoppedRay.Perform(gp_Lin(gp_Pnt(.11,y,0),gp_Dir(0,0,1)),-.01,.31);
                     std::ostringstream section;
@@ -704,14 +703,34 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
                 }
                 stoppedRay.Perform(gp_Lin(gp_Pnt(.11,2,0),gp_Dir(0,0,1)),-.01,.31);
                 Require(stoppedRay.NbPnt()==0,"partial stops leave the original opening clear");
+                if (checkExports) {
+                    Require(kernel::OutputStep({stopped.Value().handle}).HasValue(),"mixed stop remains closed in STEP");
+                    Require(kernel::OutputStl({stopped.Value().handle},.01).HasValue(),"mixed stop remains closed in STL");
+                }
                 kernel::ReleaseShape(stopped.Value().handle);
+            };
+            std::vector<kernel::ContactStopTarget> stops{{farPlane,{}},{nearPlane,{}}};
+            for (int route=0; route<3; ++route) {
+                if (route==2) for (auto& stop:stops) stop.face=0;
+                checkStops(stops,.15,false);
                 std::reverse(stops.begin(),stops.end());
             }
+
+            const auto cylinder = kernel::StoreShape(BRepPrimAPI_MakeCylinder(
+                gp_Ax2(gp_Pnt(.11,1.23,.12),gp_Dir(0,0,1)),.04,.08).Shape());
+            const auto cylinderBefore = kernel::CaptureOutputShape(cylinder).Value();
+            stops = {{farPlane,{}},{nearPlane,{}},{cylinder,{}}};
+            checkStops(stops,.12,true);
+            std::reverse(stops.begin(),stops.end());
+            stops.back().face=0;
+            checkStops(stops,.12,true);
             Require(kernel::CaptureOutputShape(source).Value()==before.Value(),"the source is unchanged");
             Require(kernel::CaptureOutputShape(nearPlane).Value()==nearBefore
-                && kernel::CaptureOutputShape(farPlane).Value()==farBefore,"the stops are unchanged");
+                && kernel::CaptureOutputShape(farPlane).Value()==farBefore
+                && kernel::CaptureOutputShape(cylinder).Value()==cylinderBefore,"the stops are unchanged");
             kernel::ReleaseShape(nearPlane);
             kernel::ReleaseShape(farPlane);
+            kernel::ReleaseShape(cylinder);
 
             const auto crossing = kernel::StoreShape(BRepBuilderAPI_MakeFace(
                 gp_Pln(gp_Pnt(0,0,.015),gp_Dir(0,0,1)), -.1,.3,.4,1.2).Face());

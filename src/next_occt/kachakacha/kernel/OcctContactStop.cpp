@@ -1235,18 +1235,37 @@ std::optional<std::vector<base::EntityId>> DisconnectedThicknessStart(
     });
 }
 
-std::optional<StoppedShape> TryCorrectedPlanarStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+struct CorrectedContactTargets {
+    std::vector<ContactStopTarget> targets;
+    bool hasSolid = false;
+};
+
+std::optional<CorrectedContactTargets> StopsAheadOfCorrectedSource(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const gp_Vec& sweep, const std::vector<ContactStopTarget>& targets, double tolerance) try
 {
     Bnd_Box range;
     BRepBndLib::Add(stock,range,false);
-    std::vector<ContactStopTarget> sheets;
+    CorrectedContactTargets checked;
+    bool hasPlane = false;
+    gp_Trsf sweepFrame;
+    sweepFrame.SetTransformation(gp_Ax3(gp_Pnt(),gp_Dir(sweep)));
+    const TopLoc_Location sweepLocation(sweepFrame);
+    std::optional<Bnd_Box> sourceSweepBounds;
     for (const auto& target : targets) {
         TopoDS_Shape shape;
         if (!LookupShape(target.shape,shape)) return {};
         Bnd_Box bounds;
         BRepBndLib::Add(shape,bounds,false);
         if (range.IsOut(bounds)) continue;
+        if (!target.face && shape.ShapeType()==TopAbs_SOLID) {
+            if (!sourceSweepBounds) sourceSweepBounds = ContactBoundsInFrame(source,sweepLocation);
+            const auto obstacle = ContactBoundsInFrame(shape,sweepLocation);
+            if (sourceSweepBounds->IsOpen() || obstacle.IsOpen() ||
+                sourceSweepBounds->GetZMax()+tolerance>=obstacle.GetZMin()) return {};
+            checked.targets.push_back(target);
+            checked.hasSolid = true;
+            continue;
+        }
         if (shape.ShapeType()!=TopAbs_FACE || (target.face && *target.face!=0)) return {};
 
         const BRepAdaptor_Surface surface(TopoDS::Face(shape));
@@ -1260,12 +1279,11 @@ std::optional<StoppedShape> TryCorrectedPlanarStops(const TopoDS_Shape& stock, c
         if (start.IsOpen() || (advance>0 ? start.GetZMax()>=-tolerance : start.GetZMin()<=tolerance)) return {};
         // With the whole start on the approach side, the finite plane's
         // forward sweep removes just the material behind a real crossing.
-        sheets.push_back({target.shape,{},target.owner});
+        checked.targets.push_back({target.shape,{},target.owner});
+        hasPlane = true;
     }
-    if (sheets.empty()) return {};
-    auto stopped=TrimAtContacts(stock,source,sweep,sheets,tolerance);
-    if (!stopped.HasValue() || !stopped.Value().changed) return {};
-    return std::move(stopped.Value());
+    if (!hasPlane) return {};
+    return checked;
 } catch (const Standard_Failure&) {
     return {};
 }
@@ -1305,11 +1323,20 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         if (auto early = TryVerifiedPlanarStart(shape, source, *travel, targets, linear, fallbackThickness))
             return std::move(*early);
     }
+    std::optional<CorrectedContactTargets> correctedTargets;
+    gp_Vec correctedTravel;
+    if (oneSided && correctionSweep) {
+        correctedTravel = gp_Vec(correctionSweep->x,correctionSweep->y,correctionSweep->z);
+        correctedTargets = StopsAheadOfCorrectedSource(shape,source,correctedTravel,targets,linear);
+        // A finite sheet and a whole solid can split off a valid piece while
+        // leaving stock behind the first hit. Use the actual sweep for this pair.
+        if (correctedTargets && correctedTargets->hasSolid)
+            return TrimAtContacts(shape,source,correctedTravel,correctedTargets->targets,linear);
+    }
     auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness);
-    if (!stopped.HasValue() && oneSided && correctionSweep) {
-        const auto [x,y,z] = *correctionSweep;
-        if (auto retry = TryCorrectedPlanarStops(shape,source,gp_Vec(x,y,z),targets,linear))
-            return Result::Success(std::move(*retry));
+    if (!stopped.HasValue() && correctedTargets) {
+        auto retry = TrimAtContacts(shape,source,correctedTravel,correctedTargets->targets,linear);
+        if (retry.HasValue() && retry.Value().changed) return retry;
     }
     if (!stopped.HasValue() && travel) {
         if (auto retry = TrimAfterRemovingOccupiedStart(shape, source, *travel, targets, linear, fallbackThickness))

@@ -60,6 +60,10 @@ bool AppendGuideShadowCutters(const TopoDS_Shape& stock, const TopoDS_Face& face
 
 bool CutLinearShadow(TopoDS_Shape& stock, const TopoDS_Face& face, const gp_Vec& travel, double tolerance);
 
+bool OverlapsSolid(const TopoDS_Shape& stock, const TopoDS_Shape& obstacle, double tolerance);
+std::optional<TopoDS_Shape> RemoveOccupiedMaterial(const TopoDS_Shape& stock,
+    const TopoDS_Shape& obstacle, double tolerance);
+
 std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance);
 

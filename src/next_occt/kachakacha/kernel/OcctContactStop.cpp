@@ -15,7 +15,6 @@
 #include <variant>
 
 #ifdef KACHACAD_V2_WITH_OCCT
-#include <BOPAlgo_PaveFiller.hxx>
 #include <BOPAlgo_Splitter.hxx>
 #include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -92,6 +91,7 @@ using detail::Area;
 using detail::ContactBoundsInFrame;
 using detail::FacesOf;
 using detail::OnlySolid;
+using detail::OverlapsSolid;
 using detail::Perform;
 using detail::ShapeGuard;
 using detail::StoppedShape;
@@ -452,49 +452,6 @@ bool KeepSourceSide(TopoDS_Shape& result, const TopoDS_Shape& source,
     }
     result = kept;
     return true;
-}
-
-bool HasOverlapVolume(const TopoDS_Shape& intersection, double tolerance)
-{
-    GProp_GProps volume;
-    BRepGProp::VolumeProperties(intersection, volume, true);
-    return std::abs(volume.Mass()) > tolerance * tolerance * tolerance;
-}
-
-bool OverlapsSolid(const TopoDS_Shape& result, const TopoDS_Shape& obstacle, double tolerance)
-{
-    if (!TopExp_Explorer(obstacle, TopAbs_SOLID).More()) return false;
-    BRepAlgoAPI_Common common;
-    if (!Perform(common, result, obstacle)) return true;
-    return HasOverlapVolume(common.Shape(), tolerance);
-}
-
-std::optional<TopoDS_Shape> RemoveOccupiedMaterial(const TopoDS_Shape& stock,
-    const TopoDS_Shape& obstacle, double tolerance)
-{
-    // Both operations use the same untouched inputs. Share the intersection
-    // data while retaining the volume test that leaves a tangent joint alone.
-    NCollection_List<TopoDS_Shape> arguments;
-    arguments.Append(stock);
-    arguments.Append(obstacle);
-    BOPAlgo_PaveFiller intersections;
-    intersections.SetArguments(arguments);
-    intersections.SetNonDestructive(true);
-    intersections.SetRunParallel(true);
-    intersections.Perform();
-    if (!intersections.HasErrors()) {
-        BRepAlgoAPI_Common common(intersections);
-        if (Perform(common, stock, obstacle)) {
-            if (!HasOverlapVolume(common.Shape(), tolerance)) return stock;
-            BRepAlgoAPI_Cut cut(intersections);
-            if (Perform(cut, stock, obstacle)) return MaterialPieces(cut.Shape());
-        }
-    }
-    // A failed shared calculation can still use independent Boolean passes.
-    if (!OverlapsSolid(stock, obstacle, tolerance)) return stock;
-    BRepAlgoAPI_Cut cut;
-    if (!Perform(cut, stock, obstacle)) return {};
-    return MaterialPieces(cut.Shape());
 }
 
 base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners)
@@ -1128,14 +1085,15 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             // start. Face shadows remove the rear material, and the actual
             // obstacle removes the part already in its volume. An intermediate
             // split can include an occupied piece, so check connectivity last.
-            const auto remaining = RemoveOccupiedMaterial(result.shape, obstacle, tolerance);
-            if (!remaining)
+            const auto cut = detail::RemoveOccupiedMaterial(result.shape, obstacle, tolerance);
+            if (!cut)
                 return Result::Failure(ContactFailure("既存部品と重なった範囲を切り分けられません。", {target.owner}));
-            if (remaining->IsNull())
-                return Result::Failure(ContactFailure("生成範囲の材料が既存部品に占められ、残る部分がありません。", {target.owner}));
-            if (!remaining->IsSame(result.shape)) {
+            if (!cut->IsSame(result.shape)) {
+                const auto remaining = MaterialPieces(*cut);
+                if (remaining.IsNull())
+                    return Result::Failure(ContactFailure("生成範囲の材料が既存部品に占められ、残る部分がありません。", {target.owner}));
                 AddContactOwner(contactOwners, target.owner);
-                result = {*remaining, true};
+                result = {remaining, true};
             }
         }
     }

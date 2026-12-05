@@ -3,13 +3,16 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
 
+#include <BOPAlgo_PaveFiller.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
 #include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -22,8 +25,53 @@
 #include <gp_Vec.hxx>
 
 #include <algorithm>
+#include <cmath>
 
 namespace kachakacha::v2::kernel::detail {
+namespace {
+bool HasOverlapVolume(const TopoDS_Shape& intersection, double tolerance)
+{
+    GProp_GProps volume;
+    BRepGProp::VolumeProperties(intersection, volume, true);
+    return std::abs(volume.Mass()) > tolerance * tolerance * tolerance;
+}
+} // namespace
+
+bool OverlapsSolid(const TopoDS_Shape& stock, const TopoDS_Shape& obstacle, double tolerance)
+{
+    if (!TopExp_Explorer(obstacle, TopAbs_SOLID).More()) return false;
+    BRepAlgoAPI_Common common;
+    if (!Perform(common, stock, obstacle)) return true;
+    return HasOverlapVolume(common.Shape(), tolerance);
+}
+
+std::optional<TopoDS_Shape> RemoveOccupiedMaterial(const TopoDS_Shape& stock,
+    const TopoDS_Shape& obstacle, double tolerance)
+{
+    // Both operations use the same untouched inputs. Share the intersection
+    // data while retaining the volume test that leaves a tangent joint alone.
+    NCollection_List<TopoDS_Shape> arguments;
+    arguments.Append(stock);
+    arguments.Append(obstacle);
+    BOPAlgo_PaveFiller intersections;
+    intersections.SetArguments(arguments);
+    intersections.SetNonDestructive(true);
+    intersections.SetRunParallel(true);
+    intersections.Perform();
+    if (!intersections.HasErrors()) {
+        BRepAlgoAPI_Common common(intersections);
+        if (Perform(common, stock, obstacle)) {
+            if (!HasOverlapVolume(common.Shape(), tolerance)) return stock;
+            BRepAlgoAPI_Cut cut(intersections);
+            if (Perform(cut, stock, obstacle)) return cut.Shape();
+        }
+    }
+    // A failed shared calculation can still use independent Boolean passes.
+    if (!OverlapsSolid(stock, obstacle, tolerance)) return stock;
+    BRepAlgoAPI_Cut cut;
+    if (!Perform(cut, stock, obstacle)) return {};
+    return cut.Shape();
+}
 
 TopoDS_Shape FacesOf(const TopoDS_Shape& shape)
 {

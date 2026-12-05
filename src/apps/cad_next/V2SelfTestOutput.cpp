@@ -49,6 +49,18 @@
 #include <iostream>
 namespace kachakacha::v2::selftest {
 std::vector<SelfTestCase> OutputMergeCases();
+
+QString OutputFixtureFolder(const QString& root)
+{
+#ifdef Q_OS_WIN
+    auto path = root;
+    while (path.size() < 280) path += QStringLiteral("/深い場所の出力フォルダー");
+    return QDir().mkpath(path) ? path : QString();
+#else
+    return root;
+#endif
+}
+
 namespace {
 bool PatternPreviewPrintCoordinates(V2MainWindow&)
 {
@@ -246,6 +258,16 @@ bool OutputPreviewReuse(V2MainWindow& window) {
     }
     output->close();return true;
 }
+bool RepeatStlExport(V2OutputTool& output, const QString& path, const std::string& expected)
+{
+    if (!Explain("selected STL can be saved twice under the output folder",output.SaveTo(path)&&output.SaveTo(path))) return false;
+    QFile actual(path), backup(path+QStringLiteral(".bak"));
+    return Explain("STL and the previous copy both match the short-path export",
+        actual.open(QIODevice::ReadOnly)&&backup.open(QIODevice::ReadOnly)
+        &&actual.readAll().toStdString()==expected&&backup.readAll().toStdString()==expected
+        &&!QFile::exists(path+QStringLiteral(".tmp")));
+}
+
 bool CaseSelectedOutput(V2MainWindow& window){
     if(!OutputBox(window))return false;QTemporaryDir folder;if(!folder.isValid())return false;
     window.Viewport().SetSelection({});auto* output=V2OutputTool::Open(window,1);
@@ -263,7 +285,10 @@ bool CaseSelectedOutput(V2MainWindow& window){
     window.Viewport().SetSelection(OutputSelection(window,false));output->TakeSelection();
     if(!Explain("選択した立体だけSTLへ出せる",output->SaveTo(folder.filePath("solid.stl"))))return false;
     const auto stl=io::ReadWholeFile(folder.filePath("solid.stl").toStdString());
-    const bool ok=Explain("出力で元の文書を変えない",before==window.Session().GetDocument().Revision())&&Explain("STLに三角形がある",stl.HasValue()&&stl.Value().size()>84);
+    const auto outputFolder=OutputFixtureFolder(folder.path());
+    const bool ok=Explain("STLに三角形がある",stl.HasValue()&&stl.Value().size()>84)
+        &&!outputFolder.isEmpty()&&RepeatStlExport(*output,QDir(outputFolder).filePath(QStringLiteral("成形型.stl")),stl.Value())
+        &&Explain("出力で元の文書を変えない",before==window.Session().GetDocument().Revision());
     output->close();return ok;
 }
 bool CaseOutputPlacement(V2MainWindow& window){

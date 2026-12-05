@@ -1,5 +1,6 @@
 #include "V2Calculation.h"
 #include <QString>
+#include "V2DocumentOpen.h"
 #include "V2OutputTool.h"
 #include "V2OutputMergeTarget.h"
 #include "V2MainWindow.h"
@@ -81,7 +82,8 @@ bool V2OutputTool::SaveTo(const QString& path) {
         [](const auto&... values) { return kachakacha::v2::kernel::OutputStl(values...); }, shapes,0.01):V2Calculation::Call(nullptr,"STEPを生成して検査しています…",
         [](const auto& values){return kachakacha::v2::kernel::OutputStep(values);},shapes);
         if(!content.HasValue()){SetProblem(QString::fromStdString(content.FirstSummaryJa()+"\n"+content.FirstDetailsJa()));return false;}bytes=content.Value();}
-    const auto written=io::WriteFileAtomically(path.toStdString(),bytes);if(!written.HasValue()){SetProblem(QString::fromStdString(written.FirstMessageJa()));return false;}
+    const auto written=io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(path),bytes);
+    if(!written.HasValue()){SetProblem(QString::fromStdString(written.FirstMessageJa()));return false;}
     window_.SetStatus(QStringLiteral("プレビューした%1個の形状を%2へ出力しました。").arg(prepared_.size()).arg(path));return true;
 }
 bool V2OutputTool::MergeIntoNewDocument(const QString& path) {
@@ -96,7 +98,7 @@ bool V2OutputTool::MergeIntoNewDocument(const QString& path) {
     if(window_.session_->GetDocument().Revision()!=revision_||window_.session_->GetDocument().Snapshot().id!=documentId_){
         SetProblem(QStringLiteral("計算中に文書が変わりました。対象を取り込み直してください。"));return false;}
     if(!mergeTarget_->CheckUnchanged(error)){SetProblem(error);return false;}
-    const auto written=io::WriteFileAtomically(path.toStdString(),archive.Value());
+    const auto written=io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(path),archive.Value());
     if(!written.HasValue()){SetProblem(QString::fromStdString(written.FirstMessageJa()));return false;}
     window_.SetStatus(QStringLiteral("%1へ%2個を追加した文書を%3に保存しました。両原本は保持しています。").arg(mergeTarget_->Description()).arg(prepared_.size()).arg(path));return true;
 }

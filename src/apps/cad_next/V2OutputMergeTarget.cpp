@@ -1,4 +1,5 @@
 #include "V2OutputMergeTarget.h"
+#include "V2DocumentOpen.h"
 #include "V2GeometryJob.h"
 #include "V2PreparedDocument.h"
 #include "kachakacha/io/AtomicFile.h"
@@ -30,7 +31,8 @@ void V2OutputMergeTarget::Choose() {
     const auto chosen=choose_();
     if(chosen.isEmpty()){status_->setText(QStringLiteral("ファイル選択を取り消しました。組み合わせるKCD2を選んでください。"));return;}
     const auto path=QFileInfo(chosen).absoluteFilePath();
-    const auto original=io::ReadWholeFile(path.toStdString());
+    const auto nativePath=V2DocumentOpen::NativeArchivePath(path);
+    const auto original=io::ReadWholeFile(nativePath);
     if(!original.HasValue()){status_->setText(QString::fromStdString(original.FirstMessageJa()));return;}
     // The rebuild worker can add standard planes to its transfer archive.
     // Validate an immutable copy of the selected bytes, rather than comparing
@@ -38,7 +40,7 @@ void V2OutputMergeTarget::Choose() {
     QTemporaryDir snapshot;
     if(!snapshot.isValid()){status_->setText(QStringLiteral("検証用の一時ファイルを作れません。再試行してください。"));return;}
     const auto snapshotPath=snapshot.filePath(QStringLiteral("selected.kcd2"));
-    const auto written=io::WriteFileAtomically(snapshotPath.toStdString(),original.Value());
+    const auto written=io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(snapshotPath),original.Value());
     if(!written.HasValue()){status_->setText(QString::fromStdString(written.FirstMessageJa()));return;}
     std::optional<io::DocumentFile> file;
     const auto ready=V2GeometryJob::PrepareDocument(this,snapshotPath,[&](const QString& dataPath,const QString& token,const std::function<bool()>& pulse){
@@ -49,7 +51,7 @@ void V2OutputMergeTarget::Choose() {
         file=loaded.Value();return base::Result<bool>::Success(true);
     });
     if(!ready.HasValue()){status_->setText(QString::fromStdString(ready.FirstSummaryJa()));return;}
-    const auto current=io::ReadWholeFile(path.toStdString());
+    const auto current=io::ReadWholeFile(nativePath);
     if(!current.HasValue()||current.Value()!=original.Value()){
         status_->setText(QStringLiteral("読込中にファイルが変わりました。選び直してください。"));return;
     }
@@ -59,7 +61,7 @@ void V2OutputMergeTarget::Choose() {
 }
 bool V2OutputMergeTarget::CheckUnchanged(QString& error) const {
     if(!Ready()){error=QStringLiteral("組み合わせるKCD2を選んでください。");return false;}
-    const auto current=io::ReadWholeFile(path_.toStdString());
+    const auto current=io::ReadWholeFile(V2DocumentOpen::NativeArchivePath(path_));
     if(!current.HasValue()||current.Value()!=archive_){error=QStringLiteral("選んだKCD2が更新または削除されています。ファイルを選び直してください。");return false;}
     return true;
 }

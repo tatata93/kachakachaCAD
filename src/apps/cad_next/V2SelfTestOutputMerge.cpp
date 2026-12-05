@@ -11,8 +11,10 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
+#include <QDir>
 #include <QEvent>
 #include <QFile>
+#include <QIODevice>
 #include <QLabel>
 #include <QObject>
 #include <QPushButton>
@@ -22,6 +24,8 @@
 #include <algorithm>
 
 namespace kachakacha::v2::selftest {
+QString OutputFixtureFolder(const QString& root);
+
 namespace {
 V2OutputTool* CurrentOutput(V2MainWindow& w) {
     for(auto* dialog:w.findChildren<QDialog*>())if(dialog->objectName()=="selectionOutput"&&dialog->isVisible())
@@ -63,7 +67,8 @@ V2OutputTool* OpenMerge(V2MainWindow& w,const QString& target) {
     w.SetPathChooser([target](bool){return target;});choose->click();return output;
 }
 bool SameFile(const QString& path,const std::string& bytes) {
-    const auto current=io::ReadWholeFile(path.toStdString());return current.HasValue()&&current.Value()==bytes;
+    QFile current(path);
+    return current.open(QIODevice::ReadOnly)&&current.readAll().toStdString()==bytes;
 }
 bool MakeIndependentTarget(const QString& path,io::DocumentFile& file,std::string& bytes) {
     V2MainWindow target;target.resize(1200,800);target.show();QApplication::processEvents();
@@ -163,18 +168,22 @@ bool MergeEntry(V2MainWindow& w) {
 }
 bool MergePreservesTarget(V2MainWindow& w) {
     QTemporaryDir dir;if(!dir.isValid()||!MakeSource(w))return false;
-    const auto sourcePath=dir.filePath("source.kcd2"),targetPath=dir.filePath("target.kcd2"),mergedPath=dir.filePath("merged.kcd2");
+    const auto outputFolder=OutputFixtureFolder(dir.path());if(outputFolder.isEmpty())return false;
+    const QDir outputDir(outputFolder);
+    const auto sourcePath=dir.filePath("source.kcd2"),seedPath=dir.filePath("target.kcd2");
+    const auto targetPath=outputDir.filePath(QStringLiteral("組み合わせ元.kcd2"));
+    const auto mergedPath=outputDir.filePath(QStringLiteral("組み合わせ結果.kcd2"));
     if(!SaveSource(w,sourcePath))return false;
     const auto source=io::ReadWholeFile(sourcePath.toStdString());if(!source.HasValue())return false;
-    io::DocumentFile original;std::string target;if(!MakeTarget(targetPath,original,target))return false;
+    io::DocumentFile original;std::string target;if(!MakeTarget(seedPath,original,target)||!QFile::copy(seedPath,targetPath))return false;
     const auto before=w.Session().GetDocument().Snapshot();const auto nativeCount=kernel::CachedShapeCount();
     auto* output=OpenMerge(w,targetPath);if(!output)return false;
     auto* confirm=output->findChild<QPushButton*>("outputConfirm");
     if(!Explain("valid existing document enables independent merge",confirm&&confirm->isEnabled()&&output->SaveTo(mergedPath)))return false;
     if(!Explain("merge leaves both original files and source history intact",SameFile(sourcePath,source.Value())&&SameFile(targetPath,target)
         &&w.Session().GetDocument().Revision()==before.revision&&w.Session().GetDocument().Snapshot().id==before.id))return false;
-    const auto bytes=io::ReadWholeFile(mergedPath.toStdString());if(!bytes.HasValue())return false;
-    const auto merged=io::LoadDocument(bytes.Value());if(!merged.HasValue())return false;
+    QFile mergedFile(mergedPath);if(!mergedFile.open(QIODevice::ReadOnly))return false;
+    const auto merged=io::LoadDocument(mergedFile.readAll().toStdString());mergedFile.close();if(!merged.HasValue())return false;
     auto oldPart=merged.Value();const auto& now=oldPart.snapshot;
     if(!Explain("fresh document adds exactly one independent solid",now.id!=before.id&&now.id!=original.snapshot.id
         &&now.entities.size()==original.snapshot.entities.size()+1&&now.features.size()==original.snapshot.features.size()+1))return false;

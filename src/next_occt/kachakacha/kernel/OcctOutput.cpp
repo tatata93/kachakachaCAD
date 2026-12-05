@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctCurveConversion.h"
 #include "kachakacha/kernel/OcctBoundaryCurves.h"
@@ -49,6 +50,7 @@
 #include <Interface_Static.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopExp.hxx>
+#include <TopLoc_Location.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -109,15 +111,17 @@ Result<std::vector<CurveSegment>> OutputEdges(KernelShapeHandle handle,double to
 namespace {
 template<class T> Result<T> Failed() {return Result<T>::Failure(base::MakeError("EXP-P001","出力形状を作れません。","入力形状または配置基準を確認してください。"));}
 using StlTriangle=std::array<Vector3,3>;
+Vector3 StlPoint(Vector3 p) {
+    return {static_cast<float>(p.x),static_cast<float>(p.y),static_cast<float>(p.z)};
+}
 bool Collapsed(const StlTriangle& t) {
     const double scale=std::max((t[1]-t[0]).LengthSquared(),(t[2]-t[0]).LengthSquared());
     return Cross(t[1]-t[0],t[2]-t[0]).LengthSquared()<=1e-24*scale*scale;
 }
 std::vector<StlTriangle> StlTriangles(const modeling::ShapeMesh& mesh) {
     std::vector<StlTriangle> result,splits;
-    const auto rounded=[](Vector3 p){return Vector3{static_cast<float>(p.x),static_cast<float>(p.y),static_cast<float>(p.z)};};
     for(const auto& t:mesh.triangles) {
-        StlTriangle p{rounded(t.points[0]),rounded(t.points[1]),rounded(t.points[2])};
+        StlTriangle p{StlPoint(t.points[0]),StlPoint(t.points[1]),StlPoint(t.points[2])};
         if(!Collapsed(p)){result.push_back(p);continue;}
         if(p[0]==p[1]||p[1]==p[2]||p[2]==p[0])continue;
         std::size_t longest=0;
@@ -175,6 +179,46 @@ std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles) {
     return {};
 }
 #ifdef KACHACAD_V2_WITH_OCCT
+std::vector<StlTriangle> RetryClosedStl(KernelShapeHandle handle, double deflection) {
+    auto triangles = StlTriangles(detail::BuildStlPlanarTipMesh(handle, deflection));
+    if (ClosedStlProblem(triangles).empty()) return triangles;
+    if (deflection > 0.) {
+        // A finer tessellation can use matching nodes along a trimmed edge.
+        const auto refined = BuildShapeMesh(handle, deflection * .8);
+        if (refined.HasValue()) {
+            triangles = StlTriangles(refined.Value());
+            if (ClosedStlProblem(triangles).empty()) return triangles;
+        }
+    }
+    return {};
+}
+
+std::vector<StlTriangle> ClosedStlFromLocalCoordinates(const TopoDS_Shape& shape, double deflection) {
+    if (shape.Location().IsIdentity()) return {};
+    const gp_Trsf transform = shape.Location().Transformation();
+    if (transform.IsNegative() || std::abs(transform.ScaleFactor() - 1.) > 1e-12) return {};
+
+    struct LocalShape {
+        KernelShapeHandle handle;
+        ~LocalShape() { ReleaseShape(handle); }
+    };
+    const LocalShape local{StoreShape(shape.Located(TopLoc_Location{}))};
+    const auto mesh = BuildShapeMesh(local.handle, deflection);
+    if (!mesh.HasValue()) return {};
+    auto triangles = StlTriangles(mesh.Value());
+    if (!ClosedStlProblem(triangles).empty()) triangles = RetryClosedStl(local.handle, deflection);
+    if (triangles.empty()) return {};
+
+    // Meshing in the assembly coordinates can change the nodes at a seam.
+    // Move a checked mesh rigidly and validate the coordinates as stored in STL.
+    for (auto& triangle : triangles) {
+        for (auto& point : triangle) point = StlPoint(FromPoint(ToPoint(point).Transformed(transform)));
+        if (Collapsed(triangle)) return {};
+    }
+    if (!ClosedStlProblem(triangles).empty()) return {};
+    return triangles;
+}
+
 bool ValidOutputShape(const TopoDS_Shape& shape)
 {
     const bool parallel = TopExp_Explorer(shape, TopAbs_SOLID).More();
@@ -552,25 +596,11 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
         auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
 #ifdef KACHACAD_V2_WITH_OCCT
         if(!problem.empty()) {
-            const auto retry=detail::BuildStlPlanarTipMesh(handle,deflection);
-            if(!retry.triangles.empty()) {
-                auto candidate=StlTriangles(retry);
-                if(ClosedStlProblem(candidate).empty()) {
-                    triangles=std::move(candidate);
-                    problem.clear();
-                }
-            }
-        }
-        if (!problem.empty() && deflection > 0.) {
-            // A different tessellation can use matching nodes along a trimmed edge.
-            // Keep the smaller deflection only after the same serialized closure check.
-            const auto refined = BuildShapeMesh(handle, deflection * .8);
-            if (refined.HasValue()) {
-                auto candidate = StlTriangles(refined.Value());
-                if (ClosedStlProblem(candidate).empty()) {
-                    triangles = std::move(candidate);
-                    problem.clear();
-                }
+            auto candidate = RetryClosedStl(handle, deflection);
+            if (candidate.empty()) candidate = ClosedStlFromLocalCoordinates(shape, deflection);
+            if (!candidate.empty()) {
+                triangles = std::move(candidate);
+                problem.clear();
             }
         }
 #endif

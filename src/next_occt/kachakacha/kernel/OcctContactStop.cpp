@@ -1,5 +1,6 @@
 #include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctContactStopDetail.h"
+#include "kachakacha/kernel/OcctCorrectedThicken.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
@@ -1234,6 +1235,41 @@ std::optional<std::vector<base::EntityId>> DisconnectedThicknessStart(
     });
 }
 
+std::optional<StoppedShape> TryCorrectedPlanarStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const gp_Vec& sweep, const std::vector<ContactStopTarget>& targets, double tolerance) try
+{
+    Bnd_Box range;
+    BRepBndLib::Add(stock,range,false);
+    std::vector<ContactStopTarget> sheets;
+    for (const auto& target : targets) {
+        TopoDS_Shape shape;
+        if (!LookupShape(target.shape,shape)) return {};
+        Bnd_Box bounds;
+        BRepBndLib::Add(shape,bounds,false);
+        if (range.IsOut(bounds)) continue;
+        if (target.face || shape.ShapeType()!=TopAbs_FACE) return {};
+
+        const BRepAdaptor_Surface surface(TopoDS::Face(shape));
+        if (surface.GetType()!=GeomAbs_Plane) return {};
+        const auto plane=surface.Plane();
+        const double advance=sweep.Dot(gp_Vec(plane.Axis().Direction()));
+        if (std::abs(advance)<=tolerance) return {};
+        gp_Trsf frame;
+        frame.SetTransformation(plane.Position());
+        const auto start=ContactBoundsInFrame(source,TopLoc_Location(frame));
+        if (start.IsOpen() || (advance>0 ? start.GetZMax()>=-tolerance : start.GetZMin()<=tolerance)) return {};
+        // With the whole start on the approach side, the finite plane's
+        // forward sweep removes just the material behind a real crossing.
+        sheets.push_back(target);
+    }
+    if (sheets.empty()) return {};
+    auto stopped=TrimAtContacts(stock,source,sweep,sheets,tolerance);
+    if (!stopped.HasValue() || !stopped.Value().changed) return {};
+    return std::move(stopped.Value());
+} catch (const Standard_Failure&) {
+    return {};
+}
+
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct,
@@ -1245,7 +1281,9 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         if (!start->owner.IsNil()) diagnostic.entityIds.push_back(start->owner);
         return Result::Failure(std::move(diagnostic));
     }
-    const auto nominal = ThickenSurface(sourceHandle, thickness, placement, tolerance, correct);
+    std::optional<geometry::Vector3> correctionSweep;
+    const auto nominal = detail::ThickenSurfaceWithCorrectionSweep(
+        sourceHandle,thickness,placement,tolerance,correct,correctionSweep);
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
     const ShapeGuard owned{nominal.Value().handle};
     correctionReport += CorrectionBeforeContact(nominal.Value(), placement);
@@ -1268,6 +1306,11 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
             return std::move(*early);
     }
     auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness);
+    if (!stopped.HasValue() && oneSided && correctionSweep) {
+        const auto [x,y,z] = *correctionSweep;
+        if (auto retry = TryCorrectedPlanarStops(shape,source,gp_Vec(x,y,z),targets,linear))
+            return Result::Success(std::move(*retry));
+    }
     if (!stopped.HasValue() && travel) {
         if (auto retry = TrimAfterRemovingOccupiedStart(shape, source, *travel, targets, linear, fallbackThickness))
             return std::move(*retry);

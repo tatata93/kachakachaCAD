@@ -39,6 +39,7 @@
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <gp_Pln.hxx>
@@ -665,6 +666,57 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
             }), "the contact preview reports the nominal correction measurements with the correct scope");
             kernel::ReleaseShape(withStop.Value().handle);
             kernel::ReleaseShape(distant);
+
+            BRepBuilderAPI_MakeFace nearStop(gp_Pln(gp_Pnt(0,0,.15),gp_Dir(0,0,1)), -.1,.3,-.2,1.6);
+            BRepBuilderAPI_MakePolygon stopOpening;
+            for (const auto& p : {gp_Pnt(.08,1.26,.15),gp_Pnt(.08,1.37,.15),
+                gp_Pnt(.14,1.37,.15),gp_Pnt(.14,1.26,.15)}) {
+                stopOpening.Add(p);
+            }
+            stopOpening.Close();
+            nearStop.Add(stopOpening.Wire());
+            const auto nearPlane = kernel::StoreShape(nearStop.Face());
+            const auto farPlane = kernel::StoreShape(BRepBuilderAPI_MakeFace(
+                gp_Pln(gp_Pnt(0,0,.20), gp_Dir(0,0,1)), -.1,.3,1.1,3.1).Face());
+            const auto nearBefore = kernel::CaptureOutputShape(nearPlane).Value();
+            const auto farBefore = kernel::CaptureOutputShape(farPlane).Value();
+            std::vector<kernel::ContactStopTarget> stops{{farPlane,{}},{nearPlane,{}}};
+            for (int order=0; order<2; ++order) {
+                const auto stopped = kernel::ThickenUntilContact(source,.30,side,stops,{},true);
+                Diagnose(stopped);
+                Require(stopped.HasValue(),"finite planes close only the contacted region of the corrected sweep");
+                Require(kernel::LookupShape(stopped.Value().handle,solid),"native contact result");
+                const auto quality=kernel::CheckSolidForExport(stopped.Value().handle,1e-6);
+                Require(quality.HasValue() && quality.Value().Ok(),"closed contact result");
+                IntCurvesFace_ShapeIntersector stoppedRay;
+                stoppedRay.Load(solid,1e-8);
+                for (const auto& [y,depth] : std::array{
+                    std::pair{.8,.15},std::pair{1.23,.15},std::pair{1.32,.20},
+                    std::pair{2.9,.20},std::pair{3.6,.30}}) {
+                    stoppedRay.Perform(gp_Lin(gp_Pnt(.11,y,0),gp_Dir(0,0,1)),-.01,.31);
+                    std::ostringstream section;
+                    section<<"retained material at y="<<y<<" has two boundaries. Intersections:";
+                    for(int p=1;p<=stoppedRay.NbPnt();++p) section<<' '<<stoppedRay.WParameter(p);
+                    Require(stoppedRay.NbPnt()==2,section.str());
+                    test::RequireNear(stoppedRay.WParameter(1),0,1e-7,"original skin retained under both partial stops");
+                    test::RequireNear(stoppedRay.WParameter(2),depth,1e-7,"first bounded plane or full requested sweep");
+                }
+                stoppedRay.Perform(gp_Lin(gp_Pnt(.11,2,0),gp_Dir(0,0,1)),-.01,.31);
+                Require(stoppedRay.NbPnt()==0,"partial stops leave the original opening clear");
+                kernel::ReleaseShape(stopped.Value().handle);
+                std::reverse(stops.begin(),stops.end());
+            }
+            Require(kernel::CaptureOutputShape(source).Value()==before.Value(),"the source is unchanged");
+            Require(kernel::CaptureOutputShape(nearPlane).Value()==nearBefore
+                && kernel::CaptureOutputShape(farPlane).Value()==farBefore,"the stops are unchanged");
+            kernel::ReleaseShape(nearPlane);
+            kernel::ReleaseShape(farPlane);
+
+            const auto crossing = kernel::StoreShape(BRepBuilderAPI_MakeFace(
+                gp_Pln(gp_Pnt(0,0,.015),gp_Dir(0,0,1)), -.1,.3,.4,1.2).Face());
+            const auto unverified = kernel::ThickenUntilContact(source,.30,side,{{crossing,{}}},{},true);
+            Require(!unverified.HasValue(),"a sheet crossing the original skin cannot use the planar sweep fallback");
+            kernel::ReleaseShape(crossing);
         }
         kernel::ReleaseShape(source);
     }

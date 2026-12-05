@@ -335,7 +335,8 @@ bool MeasureCorrection(const TopoDS_Face& face, const BRepAdaptor_Surface& surfa
 } // namespace
 
 std::optional<ThickenedSolid> DirectionalCorrectedThicken(modeling::KernelShapeHandle source,
-    double thickness, fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance)
+    double thickness, fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance,
+    std::optional<geometry::Vector3>* correctionSweep)
 {
     if (placement == fabrication::ThicknessPlacement::Centered || thickness <= tolerance.modelLinearMm) return {};
     try {
@@ -374,6 +375,8 @@ std::optional<ThickenedSolid> DirectionalCorrectedThicken(modeling::KernelShapeH
         if (edges.HasValue()) result.edges = edges.Value();
         result.handle = stored.handle;
         stored.handle = {};
+        if (correctionSweep)
+            *correctionSweep = geometry::Vector3{displacement.X(),displacement.Y(),displacement.Z()};
         return result;
     } catch (const Standard_Failure&) {
         return {};

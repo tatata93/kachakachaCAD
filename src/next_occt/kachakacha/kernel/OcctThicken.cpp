@@ -438,11 +438,12 @@ Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
 }
 } // namespace
 
-Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
+Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::KernelShapeHandle sourceShape,
     double thicknessMm, fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, std::optional<geometry::Vector3>& sweep)
 {
     using Out = Result<ThickenedSolid>;
+    sweep.reset();
     if (!(thicknessMm > 0.0) || !std::isfinite(thicknessMm)) {
         return Out::Failure(MakeError(kThickenBadThickness,
             "厚みが正の数ではありません。",
@@ -461,10 +462,18 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     if (exact.HasValue() || !correctOpposite) return exact;
     auto corrected = detail::CorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
     if (corrected.HasValue()) return corrected;
-    auto swept = detail::DirectionalCorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
+    auto swept = detail::DirectionalCorrectedThicken(sourceShape,thicknessMm,placement,tolerance,&sweep);
     if (swept) return Out::Success(std::move(*swept));
     auto fitted = detail::FitTrimmedCorrectedThicken(sourceShape, thicknessMm, placement, tolerance);
     return fitted ? Out::Success(std::move(*fitted)) : std::move(corrected);
+}
+
+Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
+    double thicknessMm, fabrication::ThicknessPlacement placement,
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+{
+    std::optional<geometry::Vector3> sweep;
+    return detail::ThickenSurfaceWithCorrectionSweep(sourceShape,thicknessMm,placement,tolerance,correctOpposite,sweep);
 }
 
 namespace {

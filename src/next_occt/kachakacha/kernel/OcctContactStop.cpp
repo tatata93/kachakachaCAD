@@ -1247,7 +1247,7 @@ std::optional<StoppedShape> TryCorrectedPlanarStops(const TopoDS_Shape& stock, c
         Bnd_Box bounds;
         BRepBndLib::Add(shape,bounds,false);
         if (range.IsOut(bounds)) continue;
-        if (target.face || shape.ShapeType()!=TopAbs_FACE) return {};
+        if (shape.ShapeType()!=TopAbs_FACE || (target.face && *target.face!=0)) return {};
 
         const BRepAdaptor_Surface surface(TopoDS::Face(shape));
         if (surface.GetType()!=GeomAbs_Plane) return {};
@@ -1260,7 +1260,7 @@ std::optional<StoppedShape> TryCorrectedPlanarStops(const TopoDS_Shape& stock, c
         if (start.IsOpen() || (advance>0 ? start.GetZMax()>=-tolerance : start.GetZMin()<=tolerance)) return {};
         // With the whole start on the approach side, the finite plane's
         // forward sweep removes just the material behind a real crossing.
-        sheets.push_back(target);
+        sheets.push_back({target.shape,{},target.owner});
     }
     if (sheets.empty()) return {};
     auto stopped=TrimAtContacts(stock,source,sweep,sheets,tolerance);

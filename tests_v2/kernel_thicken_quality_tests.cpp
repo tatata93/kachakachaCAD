@@ -681,7 +681,8 @@ KACHA_V2_TEST(thicken_quality, directional_correction_keeps_the_source_and_its_o
             const auto nearBefore = kernel::CaptureOutputShape(nearPlane).Value();
             const auto farBefore = kernel::CaptureOutputShape(farPlane).Value();
             std::vector<kernel::ContactStopTarget> stops{{farPlane,{}},{nearPlane,{}}};
-            for (int order=0; order<2; ++order) {
+            for (int route=0; route<3; ++route) {
+                if (route==2) for (auto& stop:stops) stop.face=0;
                 const auto stopped = kernel::ThickenUntilContact(source,.30,side,stops,{},true);
                 Diagnose(stopped);
                 Require(stopped.HasValue(),"finite planes close only the contacted region of the corrected sweep");

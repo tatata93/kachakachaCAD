@@ -530,6 +530,51 @@ bool CaseLoopFacesAlignsNearPlanarEnds(V2MainWindow& window)
     return Explain("nested outlines from separate planes cannot be flattened together", !corrected());
 }
 
+bool CaseLoopFacesAlignsClosedTiltedHole(V2MainWindow& window)
+{
+    constexpr double tilt = .00003;
+    const auto select = [&](double offset, bool includeSecondHalf) {
+        window.RunCommand("file.new");
+        const auto arc = [](double radius, double height, double angle, double first) {
+            return CurveSegment::MakeCircularArc({0,0,height}, {-std::sin(angle),0,std::cos(angle)},
+                {std::cos(angle),0,std::sin(angle)}, radius, first, std::acos(-1.)).Value();
+        };
+        const double half = std::acos(-1.);
+        app::SelectionSet selection;
+        for (const auto& curves : {std::vector{arc(5,0,0,0),arc(5,0,0,half)},
+                std::vector{arc(3,offset,tilt,0)},std::vector{arc(3,offset,tilt,half)}}) {
+            if (!includeSecondHalf && selection.entityIds.size() == 2) break;
+            const auto id = window.AddPlainWire(curves, "閉じた輪郭の試験", false);
+            if (id.IsNil()) return false;
+            selection.entityIds.push_back(id);
+        }
+        window.Viewport().SetSelection(std::move(selection));
+        window.RunCommand("surface.from_lines");
+        QApplication::processEvents();
+        return true;
+    };
+    const auto corrected = [&] {
+        const auto& plan = window.LoopFacesTool().Plan();
+        return plan && plan->faces.size() == 1 && plan->summaryJa.find("穴 1個") != std::string::npos
+            && plan->summaryJa.find("共通平面へ補正") != std::string::npos;
+    };
+    if (!select(0.,true) || !Explain("two closed contours align where the tilted hole crosses the outer plane", corrected()))
+        return false;
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    if (!Explain("the aligned hole is rebuilt from all three original wires",
+            CountOfKind(window, EntityKind::GuideSurface) == 1
+            && window.SaveAndReopen("tilted-closed-opening.kcd2")
+            && CountOfKind(window, EntityKind::Wire) == 3
+            && window.RebuildProblems().isEmpty())) return false;
+    if (!select(.001,true) || !Explain("a loop wholly above the reference plane keeps its depth", !corrected()))
+        return false;
+    if (!select(0.,false) || !Explain("an incomplete opening cannot confirm a filled face",
+            !window.LoopFacesTool().Dock()->ConfirmEnabled())) return false;
+    window.HandleToolKey(Qt::Key_Return, nullptr);
+    return Explain("refusal leaves the selected source wires intact",
+        CountOfKind(window, EntityKind::GuideSurface) == 0 && CountOfKind(window, EntityKind::Wire) == 2);
+}
+
 bool CaseLoopFacesWholeWires(V2MainWindow& w)
 {
     const std::string original=R"({"curve":[1,2],"uuid":"a"})";
@@ -730,6 +775,7 @@ std::vector<SelfTestCase> LoopFacesHrubberCases()
     std::vector<SelfTestCase> cases{{"HP-LF-OPEN-INNER 閉じていない窓を別の閉輪で埋めない",CaseLoopFacesOpenInner}};
     cases.push_back({"HP-LF-OPEN-INNER-SEPARATE 1枚の外周と閉じていない曲線",CaseLoopFacesSeparateOpenInner});
     cases.push_back({"HP-LF-NEAR-PLANAR-HOLE aligns closed projected ends and preserves true gaps",CaseLoopFacesAlignsNearPlanarEnds});
+    cases.push_back({"HP-LF-CLOSED-TILTED-HOLE aligns a closed tilted opening", CaseLoopFacesAlignsClosedTiltedHole});
     cases.push_back({"HP-LF-WHOLE-WIRES 部分区間から明示的に選択ワイヤー全体へ切り替える",CaseLoopFacesWholeWires});
     cases.push_back({"HP-LF-SPLINE-DIVIDER explorer preview confirm undo reopen",
         [](V2MainWindow& w){return CaseLoopFacesSplineDivider(w,false);}});

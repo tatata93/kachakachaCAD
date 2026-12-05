@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <utility>
 #include <QString>
 
@@ -255,6 +256,52 @@ bool NetworkOmissionsAllowed(const app::SurfaceNetworkPlan& network,const geomet
     for(const auto& selection:network.unusedSegments)
         discarded.insert(discarded.end(),selection.segments.begin(),selection.segments.end());
     return OmittedInputsAllowed(kept,discarded,tolerance,loops);
+}
+
+bool DiscardsEnclosingWire(const app::SurfaceNetworkPlan& network, const modeling::SnapScene& scene,
+    const geometry::GeometryTolerance& tolerance)
+{
+    if (network.unusedSegments.empty()) return false;
+    const auto boundaries = NetworkBoundaryLoops(network);
+    auto exact = tolerance;
+    exact.interactiveJoinMm = exact.modelLinearMm;
+    std::set<base::EntityId> inspected;
+    for (const auto& omitted : network.unusedSegments) {
+        if (!inspected.insert(omitted.sourceWireId).second) continue;
+        modeling::SnapScene source;
+        for (const auto& curve : scene.curves)
+            if (curve.entityId == omitted.sourceWireId) source.curves.push_back(curve);
+        if (source.curves.size() < 2 || !std::all_of(source.curves.begin(), source.curves.end(), [](const auto& curve) {
+                return WithinSamplingBudget(curve.segment);
+            })) continue;
+        const auto closed = app::DetectSpatialBoundaries(source, exact);
+        if (closed.size() != 1 || closed.front().segments.size() != source.curves.size()) continue;
+        auto outline = closed.front().sampled;
+        geometry::RemoveClosingDuplicate(outline, exact.modelLinearMm);
+        const auto fit = geometry::FitPlane(outline);
+        if (!fit.valid || fit.maximumDeviationMm > exact.modelLinearMm) continue;
+        const auto frame = geometry::MakeFrame(fit);
+        const auto polygon = geometry::ProjectToFrame(outline, frame);
+        if (geometry::HasSelfIntersection(polygon, exact.modelLinearMm)) continue;
+        for (const auto& boundary : boundaries) {
+            const auto points = geometry::SampleChain(boundary, tolerance.interactiveJoinMm * .125);
+            double low = 0, high = 0;
+            for (const auto point : points) {
+                const double height = geometry::Dot(point - fit.origin, fit.normal);
+                low = std::min(low, height);
+                high = std::max(high, height);
+            }
+            const double deviation = std::max(high, -low);
+            if (deviation > tolerance.interactiveJoinMm
+                || !(deviation <= exact.modelLinearMm
+                    || (low < -exact.modelLinearMm && high > exact.modelLinearMm))) continue;
+            const auto projected = geometry::ProjectToFrame(points, frame);
+            if (!projected.empty() && std::all_of(projected.begin(), projected.end(), [&](const auto point) {
+                    return geometry::ContainsPoint(polygon, point);
+                })) return true;
+        }
+    }
+    return false;
 }
 
 app::LoopFacePlan NetworkDisplayPlan(const std::vector<modeling::GuideTable>& tables,
@@ -663,7 +710,7 @@ bool HasOpenInnerBoundary(const std::vector<app::RoleWire>& prepared,
     return !OmittedInputsAllowed(kept, omitted, tolerance, loops);
 }
 
-app::SurfaceNetworkPlan PlanarHoleWithAlignedEnds(const std::vector<app::RoleWire>& wires,
+app::SurfaceNetworkPlan PlanarHoleWithAlignedBoundaries(const std::vector<app::RoleWire>& wires,
     const geometry::GeometryTolerance& tolerance, double& maximumMovement, bool& openInner)
 {
     std::vector<const geometry::CurveSegment*> curves;
@@ -672,13 +719,11 @@ app::SurfaceNetworkPlan PlanarHoleWithAlignedEnds(const std::vector<app::RoleWir
     for (const auto* reference : app::detail::PlanarBoundaryReferenceArcs(curves)) {
         auto alignment = app::detail::ProjectPlanarBoundaryEnds(curves, *reference, tolerance);
         if (!alignment) continue;
+        if (alignment->maximumMovementMm <= tolerance.modelLinearMm && !alignment->repairsGap) continue;
         auto prepared = wires;
-        std::vector<const geometry::CurveSegment*> anchoredArcs;
         std::size_t index = 0;
         for (auto& wire : prepared) for (auto& curve : wire.segments) {
-            curve = std::move(alignment->curves[index]);
-            if (alignment->anchoredArcs[index]) anchoredArcs.push_back(&curve);
-            ++index;
+            curve = alignment->curves[index++];
         }
         if (!alignment->closesAllEnds) {
             if (!openInner && alignment->maximumMovementMm > tolerance.modelLinearMm)
@@ -687,16 +732,21 @@ app::SurfaceNetworkPlan PlanarHoleWithAlignedEnds(const std::vector<app::RoleWir
         }
         auto plan = IndependentPlanarHoles(prepared, tolerance);
         if (plan.tables.size() != 1 || plan.tables.front().rows.size() < 2) continue;
-        // Each boundary needs a circular span already on this reference plane.
-        const auto anchored = [&](const auto& row) {
-            return std::any_of(row.segments.begin(), row.segments.end(), [&](const auto& curve) {
-                return std::any_of(anchoredArcs.begin(), anchoredArcs.end(), [&](const auto* arc) {
-                    return SameInterval(curve, *arc, tolerance.modelLinearMm, tolerance.modelLinearMm);
-                });
-            });
+        const auto canAlign = [&](const auto& row) {
+            app::detail::PlanarAlignmentLoop loop;
+            for (const auto& curve : row.segments) {
+                const auto match = std::find_if(alignment->curves.begin(), alignment->curves.end(),
+                    [&](const auto& aligned) {
+                        return SameInterval(curve, aligned, tolerance.modelLinearMm, tolerance.modelLinearMm);
+                    });
+                if (match == alignment->curves.end()) return false;
+                loop.Include(*alignment, std::distance(alignment->curves.begin(), match));
+            }
+            return loop.CanAlign(row.role == modeling::ChainRole::OuterBoundary,
+                alignment->repairsGap, tolerance.modelLinearMm);
         };
         const auto& rows = plan.tables.front().rows;
-        if (!std::all_of(rows.begin(), rows.end(), anchored)) continue;
+        if (!std::all_of(rows.begin(), rows.end(), canAlign)) continue;
         maximumMovement = alignment->maximumMovementMm;
         return plan;
     }
@@ -874,16 +924,18 @@ bool V2LoopFacesTool::TryNetworkPlan()
     auto network = IndependentPlanarHoles(wires,tolerance);
     double planarMovement = 0;
     bool openInner = false;
-    if (network.tables.empty() && closed.empty() && omitted == 0) {
+    if (network.tables.empty() && omitted == 0) {
         auto alignmentTolerance = tolerance;
         alignmentTolerance.interactiveJoinMm = std::min(tolerance.interactiveJoinMm,
             window_.Session().GetDocument().Snapshot().settings.tolerance.interactiveJoinMm);
-        network = PlanarHoleWithAlignedEnds(wires, alignmentTolerance, planarMovement, openInner);
+        network = PlanarHoleWithAlignedBoundaries(wires, alignmentTolerance, planarMovement, openInner);
     }
     bool missingOpeningBoundary = false;
-    const auto blockOpenInner = [&] {
+    const auto blockOpenInner = [&](bool incompleteOuter = false) {
         app::LoopFacePlan blocked;
-        blocked.summaryJa = missingOpeningBoundary
+        blocked.summaryJa = incompleteOuter
+            ? "外周の輪が閉じていません。内側を塞がないため、外周の残りの区間かワイヤー全体を選んでください"
+            : missingOpeningBoundary
             ? "開口の輪郭を面の境界につなげられません。開口を塞ぐため確定できません。分割線と開口の交点を確認してください"
             : "閉じた輪郭の内側に、輪に使えない選択線があります。穴を埋めないため面を作りません。内側の輪を閉じるか、不要な線の選択を解除してください";
         plan_=std::move(blocked);
@@ -913,6 +965,7 @@ bool V2LoopFacesTool::TryNetworkPlan()
         notch=!network.tables.empty();
     }
     if (network.tables.empty()) return false;
+    if (DiscardsEnclosingWire(network, window_.Session().Scene(), tolerance)) return blockOpenInner(true);
     // A bounded join can detect a possible loop, but must not silently close
     // an actual gap. Examine only the adopted outlines, excluding overlap
     // tails, then retain the existing explicit gap-repair UI when needed.

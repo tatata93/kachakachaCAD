@@ -99,15 +99,16 @@ bool MatchesPlanarHoleRows(const GuideTable& table, const detail::PlanarBoundary
     std::size_t start = 0;
     for (const auto& row : table.rows) {
         const auto end = start + row.segments.size();
-        bool anchored = false;
+        detail::PlanarAlignmentLoop loop;
         auto previous = alignment.curves[end - 1].EndPoint();
         for (auto index = start; index < end; ++index) {
             const auto& curve = alignment.curves[index];
             if (geometry::Distance(previous, curve.StartPoint()) > tolerance.modelLinearMm) return false;
             previous = curve.EndPoint();
-            anchored = anchored || alignment.anchoredArcs[index];
+            loop.Include(alignment, index);
         }
-        if (!anchored) return false;
+        if (!loop.CanAlign(row.role == ChainRole::OuterBoundary, alignment.repairsGap,
+                tolerance.modelLinearMm)) return false;
         start = end;
     }
     return true;
@@ -127,12 +128,17 @@ void RestorePlanarHoleAlignment(GuideTable& table, const geometry::GeometryToler
             curves.push_back(&curve);
         }
     }
-    if (!open || std::count_if(table.rows.begin(), table.rows.end(), [](const auto& row) {
+    if (std::count_if(table.rows.begin(), table.rows.end(), [](const auto& row) {
             return row.role == ChainRole::OuterBoundary;
         }) != 1) return;
 
     for (const auto* reference : detail::PlanarBoundaryReferenceArcs(curves)) {
+        if (!open && std::all_of(curves.begin(), curves.end(), [&](const auto* curve) {
+                return detail::BoundaryPlaneDeviation(*curve, *reference) <= tolerance.modelLinearMm;
+            })) return;
         auto alignment = detail::ProjectPlanarBoundaryEnds(curves, *reference, tolerance);
+        if (alignment && alignment->maximumMovementMm <= tolerance.modelLinearMm && !alignment->repairsGap)
+            return;
         if (!alignment || !alignment->closesAllEnds || !MatchesPlanarHoleRows(table, *alignment, tolerance)) continue;
         std::size_t index = 0;
         for (auto& row : table.rows) for (auto& curve : row.segments)

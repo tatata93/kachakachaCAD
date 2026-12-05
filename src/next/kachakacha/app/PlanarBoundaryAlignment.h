@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace kachakacha::v2::app::detail {
@@ -15,8 +16,36 @@ namespace kachakacha::v2::app::detail {
 struct PlanarBoundaryAlignment {
     std::vector<geometry::CurveSegment> curves;
     std::vector<bool> anchoredArcs;
+    std::vector<double> movementMm;
+    std::vector<std::pair<double, double>> endpointHeights;
     double maximumMovementMm = 0;
     bool closesAllEnds = false;
+    bool repairsGap = false;
+};
+
+struct PlanarAlignmentLoop {
+    bool anchoredArc = false;
+    double movementMm = 0;
+    double lowest = 0;
+    double highest = 0;
+
+    void Include(const PlanarBoundaryAlignment& alignment, std::size_t index)
+    {
+        anchoredArc = anchoredArc || alignment.anchoredArcs[index];
+        movementMm = std::max(movementMm, alignment.movementMm[index]);
+        const auto [low, high] = alignment.endpointHeights[index];
+        lowest = std::min(lowest, low);
+        highest = std::max(highest, high);
+    }
+
+    bool CanAlign(bool outer, bool repairsGap, double epsilon) const
+    {
+        if (repairsGap) return anchoredArc;
+        // Use the complete outer loop as the fixed datum. An inner loop on
+        // a separate, parallel plane must keep its original depth.
+        if (outer) return anchoredArc && movementMm <= epsilon;
+        return movementMm <= epsilon || (lowest < -epsilon && highest > epsilon);
+    }
 };
 
 inline base::Result<geometry::CurveSegment> BoundaryCurveOnPlane(const geometry::CurveSegment& curve,
@@ -43,6 +72,19 @@ inline double CurveMovementBound(const geometry::CurveSegment& source, const geo
     const auto newY = geometry::Cross(prepared.Normal(), newX);
     // The radius and angles are unchanged. Cauchy's inequality bounds movement over the entire arc.
     return Distance(source.Center(), prepared.Center()) + source.Radius() * std::hypot(Distance(oldX, newX), Distance(oldY, newY));
+}
+
+inline double BoundaryPlaneDeviation(const geometry::CurveSegment& curve, const geometry::CurveSegment& reference)
+{
+    const auto height = [&](const geometry::Vector3 point) {
+        return geometry::Dot(point - reference.Center(), reference.Normal());
+    };
+    if (curve.Kind() == geometry::CurveKind::Line)
+        return std::max(std::abs(height(curve.StartPoint())), std::abs(height(curve.EndPoint())));
+    const auto x = curve.ReferenceDirection();
+    const auto y = geometry::Cross(curve.Normal(), x);
+    return std::abs(height(curve.Center())) + curve.Radius() *
+        std::hypot(geometry::Dot(x, reference.Normal()), geometry::Dot(y, reference.Normal()));
 }
 
 inline std::vector<const geometry::CurveSegment*> PlanarBoundaryReferenceArcs(
@@ -90,6 +132,8 @@ inline std::optional<PlanarBoundaryAlignment> ProjectPlanarBoundaryEnds(
     bool validLinks = true;
     alignment.curves.reserve(curves.size());
     alignment.anchoredArcs.reserve(curves.size());
+    alignment.movementMm.reserve(curves.size());
+    alignment.endpointHeights.reserve(curves.size());
     for (const auto* curve : curves) {
         const auto result = BoundaryCurveOnPlane(*curve, plane, tolerance);
         if (!result.HasValue()) return std::nullopt;
@@ -100,10 +144,15 @@ inline std::optional<PlanarBoundaryAlignment> ProjectPlanarBoundaryEnds(
         if (!link(curve->EndPoint(), projected.EndPoint())) validLinks = false;
         alignment.curves.push_back(projected);
         alignment.anchoredArcs.push_back(curve->Kind() != K::Line && movement <= tolerance.modelLinearMm);
+        alignment.movementMm.push_back(movement);
+        const double first = geometry::Dot(curve->StartPoint() - plane.origin, plane.normal);
+        const double last = geometry::Dot(curve->EndPoint() - plane.origin, plane.normal);
+        alignment.endpointHeights.emplace_back(std::min(first, last), std::max(first, last));
         alignment.maximumMovementMm = std::max(alignment.maximumMovementMm, movement);
     }
-    alignment.closesAllEnds = validLinks && closesGap
+    alignment.closesAllEnds = validLinks
         && std::all_of(junctions.begin(), junctions.end(), [](const auto& join) { return join.uses == 2; });
+    alignment.repairsGap = closesGap;
     return alignment;
 }
 

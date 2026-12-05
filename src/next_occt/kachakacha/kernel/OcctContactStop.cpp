@@ -88,6 +88,9 @@ base::Diagnostic Failure(const char* detail)
 #ifdef KACHACAD_V2_WITH_OCCT
 using detail::AddContactOwner;
 using detail::Area;
+using detail::CutContactRelief;
+using detail::FindContactRelief;
+using detail::kContactJunctionReliefMm;
 using detail::ContactBoundsInFrame;
 using detail::FacesOf;
 using detail::OnlySolid;
@@ -463,123 +466,6 @@ base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vecto
 base::Diagnostic ContactFailure(const char* detail, const std::vector<base::EntityId>& owners)
 {
     return WithContactOwners(Failure(detail), owners);
-}
-
-constexpr double kContactJunctionReliefMm = 0.001;
-
-struct ContactEdgeUse {
-    int exterior = 0;
-    bool internalOnStart = false;
-};
-
-using ContactSegment = std::pair<gp_Pnt, gp_Pnt>;
-struct ContactRelief {
-    std::vector<ContactSegment> axes;
-    std::size_t uprightCount = 0;
-};
-
-bool IsStraightContactSegment(const BRepAdaptor_Curve& curve, const gp_Pnt& a, const gp_Pnt& b, double tolerance)
-{
-    if (curve.GetType() == GeomAbs_Line) return true;
-    if (curve.GetType() != GeomAbs_BSplineCurve || a.Distance(b) <= tolerance) return false;
-    // Intersections can store exact straight traces as a B-spline. Bound
-    // the trimmed curve by its control points before using a straight cut.
-    const auto spline = curve.BSpline();
-    spline->Segment(curve.FirstParameter(), curve.LastParameter());
-    const gp_Vec chord(a,b);
-    const auto direction = chord.Normalized();
-    const gp_Lin line(a,gp_Dir(direction));
-    for (int i = 1; i <= spline->NbPoles(); ++i) {
-        const auto& pole = spline->Pole(i);
-        const auto along = gp_Vec(a,pole).Dot(direction);
-        if (line.Distance(pole) > tolerance || along < -tolerance || along > chord.Magnitude()+tolerance) return false;
-    }
-    return true;
-}
-
-std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const TopoDS_Shape& source,
-    const gp_Vec& travel, double tolerance)
-{
-    if (travel.Magnitude() < 100 * kContactJunctionReliefMm) return {};
-    const BRepAdaptor_Surface sourceSurface(TopoDS::Face(source));
-    const auto start = sourceSurface.Plane();
-    const gp_Dir advance(travel);
-    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges;
-    TopExp::MapShapes(shape, TopAbs_EDGE, edges);
-    std::vector<ContactEdgeUse> counts(static_cast<std::size_t>(edges.Extent() + 1));
-    for (TopExp_Explorer f(shape, TopAbs_FACE); f.More(); f.Next()) {
-        const BRepAdaptor_Surface surface(TopoDS::Face(f.Current()));
-        const bool onStart = surface.GetType() == GeomAbs_Plane
-            && surface.Plane().Axis().Direction().IsParallel(start.Axis().Direction(), Precision::Angular())
-            && start.Distance(surface.Plane().Location()) <= tolerance;
-        for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More(); e.Next()) {
-            auto& use = counts[static_cast<std::size_t>(edges.FindIndex(e.Current()))];
-            if (e.Current().Orientation() == TopAbs_INTERNAL) use.internalOnStart |= onStart;
-            else ++use.exterior;
-        }
-    }
-
-    std::vector<ContactSegment> uprights;
-    std::vector<ContactSegment> atStart;
-    for (int i = 1; i <= edges.Extent(); ++i) {
-        const auto& use = counts[static_cast<std::size_t>(i)];
-        const auto edge = TopoDS::Edge(edges(i));
-        if (BRep_Tool::Degenerated(edge)) continue;
-        const bool onStart = use.exterior == 2 && use.internalOnStart;
-        if (!onStart && (use.exterior == 0 || use.exterior == 2)) continue;
-        if (!onStart && use.exterior != 4) return {};
-        const BRepAdaptor_Curve curve(edge);
-        const auto a = curve.Value(curve.FirstParameter());
-        const auto b = curve.Value(curve.LastParameter());
-        if (onStart) {
-            if (start.Distance(a) <= tolerance && start.Distance(b) <= tolerance
-                && IsStraightContactSegment(curve,a,b,tolerance)) atStart.emplace_back(a,b);
-        } else {
-            if (curve.GetType() != GeomAbs_Line
-                || !curve.Line().Direction().IsParallel(advance, Precision::Angular())) return {};
-            const auto upright = start.Distance(a) <= start.Distance(b) ? ContactSegment{a,b} : ContactSegment{b,a};
-            if (start.Distance(upright.first) > tolerance) return {};
-            uprights.push_back(upright);
-        }
-    }
-    if (uprights.empty()) return {};
-    auto axes = uprights;
-    std::vector<bool> used(atStart.size());
-    for (const auto& upright : uprights) {
-        const auto& foot = upright.first;
-        bool connected = false;
-        for (std::size_t i = 0; i < atStart.size(); ++i) {
-            const auto& [a,b] = atStart[i];
-            if (foot.Distance(a) > tolerance && foot.Distance(b) > tolerance) continue;
-            if (connected || used[i]) return {};
-            axes.push_back(atStart[i]);
-            connected = used[i] = true;
-        }
-    }
-    return ContactRelief{std::move(axes), uprights.size()};
-}
-
-std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::span<const ContactSegment> axes,
-    double tolerance, double seamAngle)
-{
-    // Two regions joined only at an edge do not bound a printable body.
-    // Clear each detected junction, including its endpoints, with a bounded cut.
-    constexpr double endMargin = 10 * kContactJunctionReliefMm;
-    auto relieved = shape;
-    for (const auto& [a,b] : axes) {
-        const gp_Vec axis(a,b);
-        if (axis.Magnitude() <= tolerance) return {};
-        const gp_Dir direction(axis);
-        gp_Ax2 frame(a.Translated(-endMargin * gp_Vec(direction)),direction);
-        frame.Rotate(frame.Axis(),seamAngle);
-        BRepPrimAPI_MakeCylinder cutter(frame,kContactJunctionReliefMm,axis.Magnitude()+2*endMargin);
-        BRepAlgoAPI_Cut cut;
-        if (!Perform(cut, relieved, cutter.Shape())) return {};
-        const auto solid = OnlySolid(cut.Shape());
-        if (!solid) return {};
-        relieved = *solid;
-    }
-    return relieved;
 }
 
 bool HasInjectiveProjection(const Geom_BezierSurface& surface, const gp_Vec& direction, double tolerance)
@@ -1267,10 +1153,77 @@ std::string CorrectionBeforeContact(const ThickenedSolid& stock, fabrication::Th
     return report.str();
 }
 
+base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape> stopped,
+    const TopoDS_Shape& contactStock, const TopoDS_Shape& source, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness)
+{
+    using Result = base::Result<StoppedShape>;
+    if (source.ShapeType() != TopAbs_FACE || !stopped.HasValue() || !stopped.Value().changed) return stopped;
+    const auto relief = FindContactRelief(stopped.Value().shape, source, travel, linear);
+    if (!relief) return stopped;
+    // Open multiple zero-width junctions in the valid stock before trimming
+    // it again. Cutting the non-manifold result can leave imprinted edges.
+    const bool cutStock = relief->uprightCount > 1;
+    const auto axes = std::span{relief->axes};
+    const auto cut = CutContactRelief(cutStock ? contactStock : stopped.Value().shape,
+        cutStock ? axes.first(relief->uprightCount) : axes,
+        linear, cutStock ? std::numbers::pi / 2 : 0);
+    if (!cut) return stopped;
+    auto candidate = *cut;
+    if (cutStock) {
+        const auto retry = TrimAtContacts(candidate, source, travel, targets, linear, fallbackThickness);
+        if (!retry.HasValue() || !retry.Value().changed) return stopped;
+        // Merge Boolean subdivisions before checking the complete boundary.
+        ShapeUpgrade_UnifySameDomain unify(retry.Value().shape, true, true, false);
+        unify.Build();
+        const auto solid = OnlySolid(unify.Shape());
+        if (!solid) return stopped;
+        const auto startRelief = CutContactRelief(*solid, axes.subspan(relief->uprightCount), linear, 0);
+        if (!startRelief) return stopped;
+        candidate = *startRelief;
+    }
+    const ShapeGuard guard{StoreShape(candidate)};
+    const auto check = CheckSolidForExport(guard.handle, linear);
+    if (!check.HasValue() || !check.Value().Ok()) return stopped;
+    return Result::Success({candidate, true, true, 0, std::nullopt, stopped.Value().contactOwners});
+}
+
+std::optional<base::Result<StoppedShape>> TrimAfterRemovingOccupiedStart(
+    const TopoDS_Shape& stock, const TopoDS_Shape& source, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness)
+{
+    const auto start = detail::TrimOccupiedPlanarStart(stock, source, travel, targets, linear);
+    if (!start) return {};
+    const auto retry = TrimAtContacts(start->shape, source, travel, targets, linear, fallbackThickness);
+    if (!retry.HasValue()) return {};
+    auto trimmed = retry.Value();
+    trimmed.changed = true;
+    for (const auto owner : start->contactOwners) AddContactOwner(trimmed.contactOwners, owner);
+    return RepairPlanarContactJunction(base::Result<StoppedShape>::Success(std::move(trimmed), retry.Diagnostics()),
+        start->shape, source, travel, targets, linear, fallbackThickness);
+}
+
+std::optional<base::Result<StoppedShape>> TryVerifiedPlanarStart(
+    const TopoDS_Shape& stock, const TopoDS_Shape& source, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness) try
+{
+    if (targets.size() != 1 || targets.front().face || source.ShapeType() != TopAbs_FACE) return {};
+    auto candidate = TrimAfterRemovingOccupiedStart(stock, source, travel, targets, linear, fallbackThickness);
+    if (!candidate) return {};
+    const ShapeGuard guard{StoreShape(candidate->Value().shape)};
+    const auto volume = StoppedVolume(guard.handle, linear, true);
+    if (!volume.HasValue()) return {};
+    auto verified = candidate->Value();
+    verified.verifiedVolumeMm3 = volume.Value();
+    return base::Result<StoppedShape>::Success(std::move(verified), candidate->Diagnostics());
+} catch (const Standard_Failure&) {
+    return {};
+}
+
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct,
-    std::string& correctionReport)
+    bool oneSided, std::string& correctionReport)
 {
     using Result = base::Result<StoppedShape>;
     if (const auto* start = FindOccupiedStart(source, placement, targets)) {
@@ -1288,53 +1241,19 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const auto sweep = ThicknessTravel(source, thickness, placement, tolerance.modelLinearMm);
     const double fallbackThickness = nominal.Value().corrected ? 0 :
         (placement == fabrication::ThicknessPlacement::Inside ? -thickness : thickness);
-    auto stopped = TrimAtContacts(shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness);
-    auto contactStock = shape;
+    const double linear = tolerance.modelLinearMm;
     const auto* travel = std::get_if<gp_Vec>(&sweep);
+    if (travel && oneSided && !correct) {
+        if (auto early = TryVerifiedPlanarStart(shape, source, *travel, targets, linear, fallbackThickness))
+            return std::move(*early);
+    }
+    auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness);
     if (!stopped.HasValue() && travel) {
-        if (const auto start = detail::TrimOccupiedPlanarStart(shape, source, *travel, targets, tolerance.modelLinearMm)) {
-            const auto retry = TrimAtContacts(start->shape, source, sweep, targets, tolerance.modelLinearMm, fallbackThickness);
-            if (retry.HasValue()) {
-                auto trimmed = retry.Value();
-                trimmed.changed = true;
-                for (auto owner : start->contactOwners) AddContactOwner(trimmed.contactOwners, owner);
-                stopped = Result::Success(std::move(trimmed), retry.Diagnostics());
-                contactStock = start->shape;
-            }
-        }
+        if (auto retry = TrimAfterRemovingOccupiedStart(shape, source, *travel, targets, linear, fallbackThickness))
+            return std::move(*retry);
     }
-    if (source.ShapeType() == TopAbs_FACE && travel && stopped.HasValue() && stopped.Value().changed) {
-        const double linear = tolerance.modelLinearMm;
-        const auto relief = FindContactRelief(stopped.Value().shape, source, *travel, linear);
-        if (!relief) return stopped;
-        // When several separate junctions exist, a cut applied to the already
-        // non-manifold solid can retain imprints along the cutter. Open the
-        // same gaps in the valid stock and repeat the original contact trim.
-        const bool cutStock = relief->uprightCount > 1;
-        const auto axes = std::span{relief->axes};
-        const auto cut = CutContactRelief(cutStock ? contactStock : stopped.Value().shape,
-            cutStock ? axes.first(relief->uprightCount) : axes,
-            linear, cutStock ? std::numbers::pi / 2 : 0);
-        if (!cut) return stopped;
-        auto candidate = *cut;
-        if (cutStock) {
-            const auto retry = TrimAtContacts(candidate, source, sweep, targets, linear, fallbackThickness);
-            if (!retry.HasValue() || !retry.Value().changed) return stopped;
-            // Merge Boolean subdivisions on the same support before testing
-            // the complete native boundary for closure and self-intersection.
-            ShapeUpgrade_UnifySameDomain unify(retry.Value().shape, true, true, false);
-            unify.Build();
-            const auto solid = OnlySolid(unify.Shape());
-            if (!solid) return stopped;
-            const auto startRelief = CutContactRelief(*solid, axes.subspan(relief->uprightCount), linear, 0);
-            if (!startRelief) return stopped;
-            candidate = *startRelief;
-        }
-        const ShapeGuard guard{StoreShape(candidate)};
-        const auto check = CheckSolidForExport(guard.handle, linear);
-        if (check.HasValue() && check.Value().Ok())
-            return Result::Success({candidate, true, true, 0, std::nullopt, stopped.Value().contactOwners});
-    }
+    if (travel) return RepairPlanarContactJunction(std::move(stopped), shape, source, *travel, targets, linear,
+        fallbackThickness);
     return stopped;
 }
 #endif
@@ -1426,7 +1345,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
         std::string correctionReport;
         const auto first = StopOneThickness(sourceHandle, source, centered ? thickness / 2 : thickness,
             centered ? fabrication::ThicknessPlacement::Outside : placement, targets, tolerance, correctOpposite,
-            correctionReport);
+            !centered, correctionReport);
         if (!first.HasValue()) return Result::Failure(first.Diagnostics());
         auto shape = first.Value().shape;
         bool shortened = first.Value().changed;
@@ -1435,7 +1354,7 @@ base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sou
         auto contactOwners = first.Value().contactOwners;
         if (centered) {
             const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
-                fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, correctionReport);
+                fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, false, correctionReport);
             if (!second.HasValue()) return Result::Failure(second.Diagnostics());
             for (const auto owner : second.Value().contactOwners) AddContactOwner(contactOwners, owner);
             BRepAlgoAPI_Fuse fuse;

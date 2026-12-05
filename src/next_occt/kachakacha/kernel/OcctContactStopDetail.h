@@ -11,9 +11,12 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace kachakacha::v2::kernel::detail {
@@ -45,6 +48,18 @@ struct StoppedShape {
     std::optional<double> verifiedVolumeMm3;
     std::vector<base::EntityId> contactOwners;
 };
+
+inline constexpr double kContactJunctionReliefMm = 0.001;
+using ContactSegment = std::pair<gp_Pnt, gp_Pnt>;
+struct ContactRelief {
+    std::vector<ContactSegment> axes;
+    std::size_t uprightCount = 0;
+};
+
+std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const TopoDS_Shape& source,
+    const gp_Vec& travel, double tolerance);
+std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::span<const ContactSegment> axes,
+    double tolerance, double seamAngle);
 
 double Area(const TopoDS_Shape& shape);
 TopoDS_Shape FacesOf(const TopoDS_Shape& shape);

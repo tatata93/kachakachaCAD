@@ -687,6 +687,50 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CuttingColumnsOnlyWhereThePlanarStartI
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, StartingInsideOnePartKeepsItsNotchInBothThicknessDirections)
+{
+    const auto face = TestFace(ShapeKind::Plane,0,10,0);
+    const auto source = kernel::StoreShape(face);
+    const auto block = BRepPrimAPI_MakeBox(gp_Pnt(2,1,-.1),4,8,.2).Shape();
+    const auto bore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(2,5,-.2),gp_Dir(0,0,1)),.5,.4).Shape();
+    BRepAlgoAPI_Cut cut(block,bore);
+    Require(cut.IsDone() && !cut.HasErrors(), "whole target with an open notch across the starting plane");
+    const auto target = kernel::StoreShape(cut.Shape());
+    const geometry::GeometryTolerance tolerance;
+    for (const auto placement : {fabrication::ThicknessPlacement::Outside, fabrication::ThicknessPlacement::Inside}) {
+        const auto result = kernel::ThickenUntilContact(source,.5,placement,{{target,{}}},tolerance,false);
+        Require(result.HasValue(),FailureOf(result));
+        RequireNear(result.Value().volumeMm3,.5*(68+std::numbers::pi*.125),1e-7,
+            "only occupied starting columns are removed");
+        TopoDS_Shape shape;
+        Require(kernel::LookupShape(result.Value().handle,shape),"retained native thickness exists");
+        BRepAlgoAPI_Common overlap(shape,cut.Shape());
+        Require(overlap.IsDone() && !overlap.HasErrors(),"overlap with input part can be checked");
+        GProp_GProps volume;
+        BRepGProp::VolumeProperties(overlap.Shape(),volume,true);
+        RequireNear(volume.Mass(),0.,1e-10,"retained thickness does not penetrate its target");
+        BRepClass3d_SolidClassifier material(shape);
+        const double z = placement == fabrication::ThicknessPlacement::Outside ? .25 : -.25;
+        for (const auto& point : {gp_Pnt(2.25,5,z),gp_Pnt(8,5,z)}) {
+            material.Perform(point,tolerance.modelLinearMm);
+            Require(material.State() == TopAbs_IN,"notch and uncovered ranges keep their thickness");
+        }
+        material.Perform(gp_Pnt(3,5,z),tolerance.modelLinearMm);
+        Require(material.State() == TopAbs_OUT,"material behind an occupied entry is clipped");
+        kernel::ReleaseShape(result.Value().handle);
+    }
+    const auto innerBore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(4,5,-.2),gp_Dir(0,0,1)),.5,.4).Shape();
+    BRepAlgoAPI_Cut surrounding(block,innerBore);
+    Require(surrounding.IsDone() && !surrounding.HasErrors(), "whole target with an enclosed hole");
+    const auto surroundingTarget = kernel::StoreShape(surrounding.Shape());
+    const auto split = kernel::ThickenUntilContact(source,.5,fabrication::ThicknessPlacement::Outside,
+        {{surroundingTarget,{}}},tolerance,false);
+    Require(!split.HasValue(),"isolated material inside the hole cannot be accepted as one closed part");
+    kernel::ReleaseShape(surroundingTarget);
+    kernel::ReleaseShape(target);
+    kernel::ReleaseShape(source);
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, WholeSolidVersusAFaceOfThatSolid)
 {
     BRepPrimAPI_MakeBox seed(gp_Pnt(0,0,-.3),gp_Pnt(10,10,0));

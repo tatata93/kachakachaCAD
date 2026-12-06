@@ -1238,8 +1238,10 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         return Result::Failure(std::move(diagnostic));
     }
     std::optional<geometry::Vector3> correctionSweep;
+    detail::CorrectedFitBoundary fit;
+    const bool checkOccupiedFit = correct && oneSided && targets.size() == 1 && !targets.front().face;
     const auto nominal = detail::ThickenSurfaceWithCorrectionSweep(
-        sourceHandle,thickness,placement,tolerance,correct,correctionSweep);
+        sourceHandle,thickness,placement,tolerance,correct,correctionSweep,checkOccupiedFit ? &fit : nullptr);
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
     const ShapeGuard owned{nominal.Value().handle};
     correctionReport += CorrectionBeforeContact(nominal.Value(), placement);
@@ -1250,6 +1252,17 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const double fallbackThickness = nominal.Value().corrected ? 0 :
         (placement == fabrication::ThicknessPlacement::Inside ? -thickness : thickness);
     const double linear = tolerance.modelLinearMm;
+    if (!fit.source.IsNull()) {
+        const auto& target = targets.front();
+        TopoDS_Shape obstacle;
+        if (LookupShape(target.shape, obstacle) && obstacle.ShapeType() == TopAbs_SOLID) {
+            if (const auto retained = detail::TrimOccupiedFittedStart(fit, TopoDS::Solid(obstacle), linear)) {
+                StoppedShape stopped{*retained, true};
+                AddContactOwner(stopped.contactOwners, target.owner);
+                return Result::Success(std::move(stopped));
+            }
+        }
+    }
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (travel && oneSided && !correct) {
         if (auto owners = DisconnectedThicknessStart(source,*travel,targets,linear)) {

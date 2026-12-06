@@ -7,6 +7,8 @@
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
 #include "kachakacha/kernel/OcctMassProperties.h"
+#include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -19,6 +21,7 @@
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepClass_FaceExplorer.hxx>
 #include <BRepFill.hxx>
+#include <BRepGProp.hxx>
 #include <BRepLib.hxx>
 #include <BRepTools.hxx>
 #include <BRepTools_WireExplorer.hxx>
@@ -31,6 +34,7 @@
 #include <GProp_GProps.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
+#include <NCollection_List.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -321,6 +325,39 @@ std::optional<TopoDS_Face> TrimmedSkin(const TopoDS_Face& source,const Surface& 
     if(!made.IsDone()||!BRepCheck_Analyzer(made.Face()).IsValid())return std::nullopt;
     return made.Face();
 }
+
+bool AddTrimmedSkin(BRepBuilderAPI_Sewing& sewing, const TopoDS_Face& source, const Surface& opposite,
+    double tolerance)
+{
+    std::vector<TopoDS_Face> walls;
+    const auto cap = TrimmedSkin(source, opposite, tolerance, walls);
+    if (!cap) return false;
+    sewing.Add(*cap);
+    for (const auto& wall : walls) sewing.Add(wall);
+    return true;
+}
+
+template<class Operation>
+bool DivideAtObstacle(Operation& op, const TopoDS_Shape& shape, const TopoDS_Solid& obstacle, double fuzzy = 0.)
+{
+    NCollection_List<TopoDS_Shape> arguments, tools;
+    arguments.Append(shape);
+    tools.Append(obstacle);
+    op.SetArguments(arguments);
+    op.SetTools(tools);
+    op.SetNonDestructive(true);
+    op.SetRunParallel(true);
+    op.SetFuzzyValue(fuzzy);
+    op.Build();
+    return op.IsDone() && !op.HasErrors() && !op.HasWarnings() && !op.Shape().IsNull();
+}
+
+double FaceArea(const TopoDS_Shape& shape)
+{
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(shape, props, 1e-9);
+    return props.Mass();
+}
 // Sample the retained patch and every trim, including the edges of holes.
 std::vector<OppositeSkinSample> SampleTrimmedFace(const TopoDS_Face& face, const Surface& base,
     const Domain& domain, NormalField& field, bool exactKnots = false)
@@ -442,7 +479,8 @@ Surface CompactFittingSupport(const Surface& source, const Domain& domain, doubl
 }
 }
 static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thickness,
-    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance, bool fitTrimmed)
+    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance, bool fitTrimmed,
+    CorrectedFitBoundary* fit = nullptr)
 {
     try {
         if(!std::isfinite(thickness)||thickness<=tolerance.modelLinearMm)return Refused("厚みが許容値以下です。");
@@ -504,11 +542,8 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
             // One-sided thickness keeps the exact input face in the shell.
             sew.Add(a==0 ? face : BRepBuilderAPI_MakeFace(first,sewing).Face());
             if (fitTrimmed) {
-                std::vector<TopoDS_Face> sideFaces;
-                const auto opposite = TrimmedSkin(face,skin,sewing,sideFaces);
-                if (!opposite) return Refused("反対面の外周と開口の縁を閉じられませんでした。");
-                sew.Add(*opposite);
-                for (const auto& side : sideFaces) sew.Add(side);
+                if (!AddTrimmedSkin(sew, face, skin, sewing))
+                    return Refused("反対面の外周と開口の縁を閉じられませんでした。");
             } else {
                 sew.Add(BRepBuilderAPI_MakeFace(skin,sewing).Face());
                 for (int side=0; side<4; ++side) sew.Add(Cap(first,skin,d,side,sewing));
@@ -531,6 +566,7 @@ static Out BuildCorrectedThicken(modeling::KernelShapeHandle source, double thic
             result.volumeMm3 = check.Value().volumeMm3;
             const auto edges = OutputEdges(result.handle,tolerance.modelLinearMm);
             if (edges.HasValue()) result.edges = edges.Value();
+            if (fit && fitTrimmed && a == 0) *fit = {face, skin};
             return Out::Success(std::move(result));
         };
         auto result = last.IsNull() ? Refused("元の面に沿う安全な反対面を近似できませんでした。") : formWall(last);
@@ -580,11 +616,80 @@ Out CorrectedThicken(modeling::KernelShapeHandle source, double thickness,
 }
 
 std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHandle source, double thickness,
-    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance)
+    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance, CorrectedFitBoundary* fit)
 {
-    auto result = BuildCorrectedThicken(source, thickness, placement, tolerance, true);
+    auto result = BuildCorrectedThicken(source, thickness, placement, tolerance, true, fit);
     if (!result.HasValue()) return {};
     return std::move(result.Value());
+}
+
+std::optional<TopoDS_Solid> TrimOccupiedFittedStart(const CorrectedFitBoundary& fit,
+    const TopoDS_Solid& obstacle, double tolerance)
+try {
+    if (fit.source.IsNull() || fit.opposite.IsNull()) return {};
+
+    const double sourceArea = FaceArea(fit.source);
+    if (!(sourceArea > 0.) || !std::isfinite(sourceArea)) return {};
+    const double areaTolerance = tolerance * std::sqrt(sourceArea);
+    TopLoc_Location sourceLocation;
+    const auto sourceSupport = BRep_Tool::Surface(fit.source, sourceLocation);
+    for (const double sewing : {std::max(1e-7, tolerance), 1e-5}) {
+        if (sewing < tolerance) continue;
+        BRepAlgoAPI_Splitter split;
+        if (!DivideAtObstacle(split, fit.source, obstacle, sewing)) continue;
+
+        TopoDS_Face retained;
+        double area = 0., removed = 0.;
+        for (TopExp_Explorer it(split.Shape(), TopAbs_FACE); it.More(); it.Next()) {
+            const auto face = TopoDS::Face(it.Current());
+            if (!BRepCheck_Analyzer(face).IsValid()) return {};
+            TopLoc_Location faceLocation;
+            if (BRep_Tool::Surface(face, faceLocation) != sourceSupport || faceLocation != sourceLocation) return {};
+            const double patchArea = FaceArea(face);
+            if (!(patchArea > 0.) || !std::isfinite(patchArea)) return {};
+            BRepAlgoAPI_Common common;
+            if (!DivideAtObstacle(common, face, obstacle)) return {};
+            if (!TopExp_Explorer(common.Shape(), TopAbs_FACE).More()) {
+                if (!retained.IsNull()) return {};
+                retained = face;
+            } else {
+                const auto commonArea = FaceArea(common.Shape());
+                if (!std::isfinite(commonArea) || std::abs(commonArea - patchArea) > tolerance * std::sqrt(patchArea))
+                    return {};
+                removed += patchArea;
+            }
+            area += patchArea;
+        }
+        if (retained.IsNull() || removed <= areaTolerance || std::abs(area - sourceArea) > areaTolerance) continue;
+
+        // Keep both fitted supports. The new wall follows the same UV curve on
+        // each skin, removing all material behind the occupied start.
+        BRepBuilderAPI_Sewing shell(sewing);
+        shell.SetMaxTolerance(sewing);
+        shell.Add(retained);
+        if (!AddTrimmedSkin(shell, retained, fit.opposite, sewing)) continue;
+        shell.Perform();
+        const auto& stitched = shell.SewedShape();
+        if (stitched.IsNull() || stitched.ShapeType() != TopAbs_SHELL || shell.NbFreeEdges()
+            || shell.NbMultipleEdges()) continue;
+        auto solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(stitched)).Solid();
+        GProp_GProps mass;
+        VolumeProperties(solid, mass);
+        if (mass.Mass() < 0.) solid.Reverse();
+
+        // This fallback only applies when erasing the occupied start clears the
+        // entire obstacle. Other intersections still need the regular stop path.
+        BRepAlgoAPI_Common overlap;
+        if (!DivideAtObstacle(overlap, solid, obstacle) || TopExp_Explorer(overlap.Shape(), TopAbs_SOLID).More())
+            continue;
+        const auto handle = StoreShape(solid);
+        const auto check = CheckSolidForExport(handle, tolerance);
+        ReleaseShape(handle);
+        if (check.HasValue() && check.Value().Ok()) return solid;
+    }
+    return {};
+} catch (const Standard_Failure&) {
+    return {};
 }
 }
 #else
@@ -593,7 +698,7 @@ base::Result<ThickenedSolid> CorrectedThicken(modeling::KernelShapeHandle,double
     return base::Result<ThickenedSolid>::Failure(base::MakeError(kThickenFailed,"幾何カーネルがありません。"));
 }
 std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHandle, double,
-    fabrication::ThicknessPlacement, const geometry::GeometryTolerance&)
+    fabrication::ThicknessPlacement, const geometry::GeometryTolerance&, CorrectedFitBoundary*)
 {
     return {};
 }

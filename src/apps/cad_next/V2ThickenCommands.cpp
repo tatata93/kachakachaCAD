@@ -38,9 +38,11 @@
 #include <QDialog>
 #include <QFileDialog>
 #include <QLabel>
+#include <QObject>
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QVBoxLayout>
+#include <QWidget>
 #include "kachakacha/app/ExplorerModel.h"
 #include "kachakacha/document/Commands.h"
 #include <QScopedValueRollback>

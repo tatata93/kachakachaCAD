@@ -897,8 +897,7 @@ private:
     void ApplyThickenThicknessMm(double value);
     void EndThicken(bool keepTool = false);
     void ConfirmThicken();
-    [[nodiscard]] kachakacha::v2::domain::CreateFabricationModelDefinition
-    ApproxBaseDefinition() const;
+    [[nodiscard]] kachakacha::v2::domain::CreateFabricationModelDefinition ApproxBaseDefinition() const;
     void EvaluateApproxCandidates();
     void ShowApproxPreview();
     void RefreshApproxDock();

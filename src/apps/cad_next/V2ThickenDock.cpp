@@ -125,19 +125,7 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     independent->setObjectName(QStringLiteral("thickenIndependent"));
     independent->setToolTip(QStringLiteral("作成時点の形状を固定します。元の面を変更・削除しても追従しません。境界ワイヤーは常に独立です。"));
     layout->addWidget(independent);
-    layout->addWidget(MakePanelSectionTitle(body, QStringLiteral("状態")));
-    status_ = new ThickenStatusLabel(body);
-    status_->setObjectName(QStringLiteral("thickenStatus"));
-    status_->setWordWrap(true);
-    status_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
-    layout->addWidget(status_);
-    inspect_ = new QPushButton(QStringLiteral("拒否された形状を診断…"), body);
-    inspect_->setObjectName(QStringLiteral("thickenInspectRefusal"));
-    inspect_->hide();
-    QObject::connect(inspect_, &QPushButton::clicked, this, [this] {
-        if (inspectRefusal) inspectRefusal();
-    });
-    layout->addWidget(inspect_);
+    BuildStatusControls(layout,body);
     layout->addStretch(1);
 
     auto* actions = new QHBoxLayout();
@@ -192,6 +180,23 @@ void V2ThickenDock::SetExtrusionMode(bool active, bool reversed)
 void V2ThickenDock::SetInspectionAvailable(bool available)
 {
     inspect_->setVisible(available);
+}
+
+void V2ThickenDock::BuildStatusControls(QVBoxLayout* layout, QWidget* parent)
+{
+    layout->addWidget(MakePanelSectionTitle(parent, QStringLiteral("状態")));
+    status_ = new ThickenStatusLabel(parent);
+    status_->setObjectName(QStringLiteral("thickenStatus"));
+    status_->setWordWrap(true);
+    status_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
+    layout->addWidget(status_);
+    inspect_ = new QPushButton(QStringLiteral("拒否された形状を診断…"),parent);
+    inspect_->setObjectName(QStringLiteral("thickenInspectRefusal"));
+    inspect_->hide();
+    QObject::connect(inspect_, &QPushButton::clicked, this, [this] {
+        if (inspectRefusal) inspectRefusal();
+    });
+    layout->addWidget(inspect_);
 }
 
 void V2ThickenDock::BuildPlacementCards(QVBoxLayout* layout)

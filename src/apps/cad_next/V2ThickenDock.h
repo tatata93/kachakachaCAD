@@ -100,6 +100,7 @@ private:
     void BuildPlacementCards(QVBoxLayout* layout);
     void BuildCorrectionCards(QVBoxLayout* layout);
     void BuildDirectionControls(QVBoxLayout* layout);
+    void BuildStatusControls(QVBoxLayout* layout, QWidget* parent);
 
     V2RoleInput* surfaceRole_ = nullptr;
     V2RoleInput* stopRole_ = nullptr;

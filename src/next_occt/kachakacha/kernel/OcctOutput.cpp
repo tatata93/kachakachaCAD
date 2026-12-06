@@ -234,6 +234,7 @@ bool ValidOutputShape(const TopoDS_Shape& shape)
 
 struct StepSolidFacts {
     int count=0;
+    int firstInvalidSolid=0;
     double volume=0;
     mutable Bnd_Box bounds;
     std::vector<TopoDS_Shape> solids;
@@ -245,7 +246,12 @@ struct StepSolidFacts {
             ++count;
             // A broken imported pcurve can make integration take minutes.
             // Reject invalid topology before attempting any mass/extrema work.
-            if(!checked&&!ValidOutputShape(e.Current())) { valid=false; return; }
+            if(!checked&&!ValidOutputShape(e.Current())) {
+                valid=false;
+                firstInvalidSolid=count;
+                for(e.Next();e.More();e.Next()) ++count;
+                return;
+            }
             solids.push_back(e.Current());
         }
         if(checked) { volume+=checked->volumeMm3; valid=valid&&checked->Ok(); return; }
@@ -382,8 +388,12 @@ bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
     };
     StepSolidFacts restored;
     restored.Add(reader.OneShape(), nullptr, recoverVolume);
-    reason="valid="+std::to_string(restored.valid)+" solids="+std::to_string(source.count)+"/"+std::to_string(restored.count)
-        +" volume="+std::to_string(source.volume)+"/"+std::to_string(restored.volume);
+    reason="valid="+std::to_string(restored.valid)+" solids="+std::to_string(source.count)+"/"+std::to_string(restored.count);
+    if (restored.firstInvalidSolid) {
+        reason+=" 再読込した"+std::to_string(restored.firstInvalidSolid)+"番目の立体が形状検査を通りません。";
+        return false;
+    }
+    reason+=" volume="+std::to_string(source.volume)+"/"+std::to_string(restored.volume);
     return restored.valid && restored.count==source.count && StepVolumesAgree(source.volume,restored.volume)
         && StepBoundsAgree(source,restored,reason)
         && (precision==StepRealPrecision::Default || StepComponentsAgree(source,restored,reason));

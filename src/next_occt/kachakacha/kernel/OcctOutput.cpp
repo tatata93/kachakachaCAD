@@ -125,9 +125,11 @@ bool Collapsed(const StlTriangle& t) {
     const double scale=std::max((t[1]-t[0]).LengthSquared(),(t[2]-t[0]).LengthSquared());
     return Cross(t[1]-t[0],t[2]-t[0]).LengthSquared()<=1e-24*scale*scale;
 }
-std::vector<StlTriangle> StlTriangles(const modeling::ShapeMesh& mesh) {
+std::vector<StlTriangle> StlTriangles(const modeling::ShapeMesh& mesh,
+    const std::vector<std::size_t>& internalFaces) {
     std::vector<StlTriangle> result,splits;
     for(const auto& t:mesh.triangles) {
+        if (std::binary_search(internalFaces.begin(), internalFaces.end(), t.faceIndex)) continue;
         StlTriangle p{StlPoint(t.points[0]),StlPoint(t.points[1]),StlPoint(t.points[2])};
         if(!Collapsed(p)){result.push_back(p);continue;}
         if(p[0]==p[1]||p[1]==p[2]||p[2]==p[0])continue;
@@ -186,21 +188,40 @@ std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles) {
     return {};
 }
 #ifdef KACHACAD_V2_WITH_OCCT
-std::vector<StlTriangle> RetryClosedStl(KernelShapeHandle handle, double deflection) {
-    auto triangles = StlTriangles(detail::BuildStlPlanarTipMesh(handle, deflection));
+std::vector<std::size_t> StlInternalFaces(const TopoDS_Shape& shape)
+{
+    // Use the same face order as CollectTriangles. Internal splitter faces
+    // are part of the native topology but do not bound any material.
+    std::vector<std::size_t> indices;
+    std::size_t index = 0;
+    for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next(), ++index) {
+        const auto orientation = faces.Current().Orientation();
+        if (orientation == TopAbs_INTERNAL || orientation == TopAbs_EXTERNAL) indices.push_back(index);
+    }
+    return indices;
+}
+
+std::vector<StlTriangle> RetryClosedStl(KernelShapeHandle handle, double deflection,
+    const std::vector<std::size_t>& internalFaces) {
+    auto triangles = StlTriangles(detail::BuildStlPlanarTipMesh(handle, deflection), internalFaces);
     if (ClosedStlProblem(triangles).empty()) return triangles;
-    if (deflection > 0.) {
-        // A finer tessellation can use matching nodes along a trimmed edge.
-        const auto refined = BuildShapeMesh(handle, deflection * .8);
+    if (deflection <= 0.) return {};
+    // A finer tessellation can use matching nodes along a trimmed edge.
+    // A split with an internal face can leave short, nearly tangent edges.
+    const std::array factors{.8, .4};
+    const auto attempts = internalFaces.empty() ? 1U : factors.size();
+    for (std::size_t index = 0; index < attempts; ++index) {
+        const auto refined = BuildShapeMesh(handle, deflection * factors[index]);
         if (refined.HasValue()) {
-            triangles = StlTriangles(refined.Value());
+            triangles = StlTriangles(refined.Value(), internalFaces);
             if (ClosedStlProblem(triangles).empty()) return triangles;
         }
     }
     return {};
 }
 
-std::vector<StlTriangle> ClosedStlFromLocalCoordinates(const TopoDS_Shape& shape, double deflection) {
+std::vector<StlTriangle> ClosedStlFromLocalCoordinates(const TopoDS_Shape& shape, double deflection,
+    const std::vector<std::size_t>& internalFaces) {
     if (shape.Location().IsIdentity()) return {};
     const gp_Trsf transform = shape.Location().Transformation();
     if (transform.IsNegative() || std::abs(transform.ScaleFactor() - 1.) > 1e-12) return {};
@@ -212,8 +233,8 @@ std::vector<StlTriangle> ClosedStlFromLocalCoordinates(const TopoDS_Shape& shape
     const LocalShape local{StoreShape(shape.Located(TopLoc_Location{}))};
     const auto mesh = BuildShapeMesh(local.handle, deflection);
     if (!mesh.HasValue()) return {};
-    auto triangles = StlTriangles(mesh.Value());
-    if (!ClosedStlProblem(triangles).empty()) triangles = RetryClosedStl(local.handle, deflection);
+    auto triangles = StlTriangles(mesh.Value(), internalFaces);
+    if (!ClosedStlProblem(triangles).empty()) triangles = RetryClosedStl(local.handle, deflection, internalFaces);
     if (triangles.empty()) return {};
 
     // Meshing in the assembly coordinates can change the nodes at a seam.
@@ -651,6 +672,7 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
     for(const auto handle:handles) {
         ++outputIndex;
         bool requireClosed=false;
+        std::vector<std::size_t> internalFaces;
 #ifdef KACHACAD_V2_WITH_OCCT
         TopoDS_Shape shape;
         if(!LookupShape(handle,shape))return Failed<std::string>();
@@ -663,17 +685,18 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
                     + " / closed="+std::to_string(check.Value().closed)
                     + " / intersectionFree="+std::to_string(check.Value().selfIntersectionFree) : ""),
                 "閉鎖性・内外の向き・自己交差を確認してください。"));
+            internalFaces = StlInternalFaces(shape);
         }
 #endif
         const auto mesh=BuildShapeMesh(handle,deflection);
         if(!mesh.HasValue())return Result<std::string>::Failure(mesh.Diagnostics());
         if(mesh.Value().triangles.empty())return Result<std::string>::Failure(base::MakeError("EXP-P002","線や点はSTLにできません。","STEPかKCDを選ぶか、対象を外してください。"));
-        auto triangles=StlTriangles(mesh.Value());
+        auto triangles=StlTriangles(mesh.Value(), internalFaces);
         auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
 #ifdef KACHACAD_V2_WITH_OCCT
         if(!problem.empty()) {
-            auto candidate = RetryClosedStl(handle, deflection);
-            if (candidate.empty()) candidate = ClosedStlFromLocalCoordinates(shape, deflection);
+            auto candidate = RetryClosedStl(handle, deflection, internalFaces);
+            if (candidate.empty()) candidate = ClosedStlFromLocalCoordinates(shape, deflection, internalFaces);
             if (!candidate.empty()) {
                 triangles = std::move(candidate);
                 problem.clear();

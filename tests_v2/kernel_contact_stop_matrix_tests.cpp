@@ -1,6 +1,7 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctContactStopDetail.h"
+#include "kachakacha/kernel/OcctCorrectedThicken.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
@@ -12,6 +13,7 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -28,6 +30,8 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
+#include <BRep_Tool.hxx>
+#include <GeomConvert.hxx>
 #include <Geom_BezierSurface.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
@@ -1043,6 +1047,43 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedThicknessAtJoinedSolidEntrances)
             FailureOf(thinOnly));
     }
     kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, FittedThicknessRemovesTheFullOccupiedStart)
+{
+    const auto source = GeomConvert::SurfaceToBSplineSurface(BRep_Tool::Surface(TestFace(ShapeKind::Curved, 0, 10, 0)));
+    const auto face = BRepBuilderAPI_MakeFace(source, 0, 1, 0, 1, 1e-7).Face();
+    const auto obstacle = BRepPrimAPI_MakeBox(gp_Pnt(-1, -1, -.2), gp_Pnt(4, 11, .25)).Solid();
+    for (const double direction : {-1., 1.}) {
+        const auto opposite = occ::handle<Geom_BSplineSurface>::DownCast(source->Translated(gp_Vec(0, 0, direction)));
+        const kernel::detail::CorrectedFitBoundary fit{face, opposite};
+        const auto cropped = kernel::detail::TrimOccupiedFittedStart(fit, obstacle, 1e-6);
+        Require(cropped.has_value(), "a closed wall remains beside the occupied part");
+        GProp_GProps mass;
+        BRepGProp::VolumeProperties(*cropped, mass);
+        RequireNear(mass.Mass(), 60., 1e-5, "the untouched columns retain the entire wall thickness");
+
+        BRepClass3d_SolidClassifier material(*cropped);
+        for (const double depth : {.1, .8}) {
+            const gp_Vec advance(0, 0, direction * depth);
+            material.Perform(source->Value(.2, .5).Translated(advance), 1e-7);
+            Require(material.State() == TopAbs_OUT, "the occupied column stops at its start");
+            material.Perform(source->Value(.7, .5).Translated(advance), 1e-7);
+            Require(material.State() == TopAbs_IN, "the neighboring column is intact");
+        }
+    }
+
+    const auto opposite = occ::handle<Geom_BSplineSurface>::DownCast(source->Translated(gp_Vec(0, 0, 1)));
+    const kernel::detail::CorrectedFitBoundary fit{face, opposite};
+    const auto across = BRepPrimAPI_MakeBox(gp_Pnt(4, -1, -.2), gp_Pnt(6, 11, .25)).Solid();
+    Require(!kernel::detail::TrimOccupiedFittedStart(fit, across, 1e-6),
+        "the remaining disconnected columns cannot become one part");
+    const auto extension = BRepPrimAPI_MakeBox(gp_Pnt(3, -1, .2), gp_Pnt(6, 11, .55)).Solid();
+    BRepAlgoAPI_Fuse fuse(obstacle, extension);
+    const auto overhang = fuse.IsDone() ? kernel::detail::OnlySolid(fuse.Shape()) : std::nullopt;
+    Require(overhang.has_value(), "the obstacle has an overhang past the occupied start");
+    Require(!kernel::detail::TrimOccupiedFittedStart(fit, *overhang, 1e-6),
+        "an obstacle that still intersects the rest of the wall must use the regular stop path");
 }
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, RefusedContactsIdentifyTheRelevantTarget)

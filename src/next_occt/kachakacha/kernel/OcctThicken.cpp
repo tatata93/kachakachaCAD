@@ -477,7 +477,8 @@ Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
 
 Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::KernelShapeHandle sourceShape,
     double thicknessMm, fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite, std::optional<geometry::Vector3>& sweep)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, std::optional<geometry::Vector3>& sweep,
+    CorrectedFitBoundary* fit)
 {
     using Out = Result<ThickenedSolid>;
     sweep.reset();
@@ -504,7 +505,7 @@ Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::Kerne
     if (corrected.HasValue()) return corrected;
     auto swept = detail::DirectionalCorrectedThicken(sourceShape,thicknessMm,placement,tolerance,&sweep);
     if (swept) return Out::Success(std::move(*swept));
-    auto fitted = detail::FitTrimmedCorrectedThicken(sourceShape, thicknessMm, placement, tolerance);
+    auto fitted = detail::FitTrimmedCorrectedThicken(sourceShape, thicknessMm, placement, tolerance, fit);
     return fitted ? Out::Success(std::move(*fitted)) : std::move(corrected);
 }
 

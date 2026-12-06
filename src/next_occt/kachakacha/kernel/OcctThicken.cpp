@@ -1,5 +1,6 @@
 #include "kachakacha/kernel/OcctThicken.h"
 #include "kachakacha/kernel/OcctCorrectedThicken.h"
+#include "kachakacha/kernel/OcctThickenInspection.h"
 
 #include <cmath>
 #include <string>
@@ -18,10 +19,12 @@
 #include "kachakacha/kernel/OcctPlanarSheetThicken.h"
 #include "kachakacha/kernel/OcctRevolvedThicken.h"
 #include "kachakacha/kernel/OcctSpanThicken.h"
+#include "kachakacha/kernel/OcctTessellate.h"
 #include "kachakacha/kernel/OcctThickenSource.h"
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
+#include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -474,6 +477,78 @@ Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
 {
     std::optional<geometry::Vector3> sweep;
     return detail::ThickenSurfaceWithCorrectionSweep(sourceShape,thicknessMm,placement,tolerance,correctOpposite,sweep);
+}
+
+base::Result<detail::ThickenInspection> detail::InspectThickenAppearance(
+    modeling::KernelShapeHandle source, double thicknessMm,
+    fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance)
+{
+    using Out = base::Result<ThickenInspection>;
+#ifdef KACHACAD_V2_WITH_OCCT
+    try {
+        TopoDS_Shape original;
+        if (!(thicknessMm > 0) || !std::isfinite(thicknessMm) || !LookupShape(source, original))
+            return Out::Failure(MakeError(kThickenFailed, "診断する厚みと元の面を指定してください。"));
+
+        ThickenInspection inspection;
+        const double start = placement==fabrication::ThicknessPlacement::Centered ? -thicknessMm*.5 : 0.;
+        const double travel = placement==fabrication::ThicknessPlacement::Inside ? -thicknessMm : thicknessMm;
+        if (const auto focal = FindOffsetFocalPoint(original, start, start+travel))
+            inspection.foldOnSource = geometry::Vector3{focal->position.X(), focal->position.Y(), focal->position.Z()};
+        else if (const auto fold = FindSourceSurfaceFold(original))
+            inspection.foldOnSource = geometry::Vector3{fold->X(), fold->Y(), fold->Z()};
+
+        // This preview deliberately shows the requested, uncorrected normal offset.
+        // Its topology stays private even if it happens to pass the intersection test.
+        const auto copy = BRepBuilderAPI_Copy(original, true, false).Shape();
+        if (copy.IsNull()) return Out::Failure(MakeError(kThickenFailed, "診断用の面を複製できません。"));
+        const auto base = start == 0 ? Result<TopoDS_Shape>::Success(copy) : OffsetSurface(copy, start, tolerance);
+        if (!base.HasValue()) return Out::Failure(base.Diagnostics());
+        const auto raw = ThickSolid(base.Value(), travel, tolerance);
+        if (!raw.HasValue()) return Out::Failure(raw.Diagnostics());
+        const auto handle = StoreShape(raw.Value());
+        const auto mesh = BuildShapeMesh(handle);
+        ReleaseShape(handle);
+        if (mesh.HasValue()) inspection.mesh = mesh.Value();
+
+        BOPAlgo_ArgumentAnalyzer analyzer;
+        analyzer.SetShape1(raw.Value());
+        analyzer.SelfInterMode() = true;
+        analyzer.SetRunParallel(true);
+        analyzer.Perform();
+        inspection.intersectionTestCompleted = !analyzer.HasErrors();
+        for (const auto& fault : analyzer.GetCheckResult()) {
+            if (fault.GetCheckStatus() == BOPAlgo_OperationAborted) inspection.intersectionTestCompleted = false;
+            if (fault.GetCheckStatus() != BOPAlgo_SelfIntersect) continue;
+            inspection.selfIntersects = true;
+            for (const auto& affected : fault.GetFaultyShapes1()) {
+                if (affected.ShapeType() == TopAbs_VERTEX) {
+                    const auto p = BRep_Tool::Pnt(TopoDS::Vertex(affected));
+                    inspection.intersectingVertices.push_back({p.X(),p.Y(),p.Z()});
+                } else if (affected.ShapeType() == TopAbs_EDGE) {
+                    const auto edgeHandle = StoreShape(affected);
+                    const auto edge = BuildShapeMesh(edgeHandle);
+                    ReleaseShape(edgeHandle);
+                    if (edge.HasValue()) for (const auto& line : edge.Value().edges)
+                        inspection.intersectingEdges.push_back(line);
+                } else if (affected.ShapeType() == TopAbs_FACE) {
+                    std::size_t index = 0;
+                    for (TopExp_Explorer faces(raw.Value(),TopAbs_FACE); faces.More(); faces.Next(),++index)
+                        if (faces.Current().IsSame(affected)) inspection.intersectingFaces.push_back(index);
+                }
+            }
+        }
+        std::ranges::sort(inspection.intersectingFaces);
+        const auto duplicates = std::ranges::unique(inspection.intersectingFaces);
+        inspection.intersectingFaces.erase(duplicates.begin(), duplicates.end());
+        return Out::Success(std::move(inspection));
+    } catch (const Standard_Failure& failure) {
+        return Out::Failure(MakeError(kThickenFailed, "厚みの診断用形状を表示できません。", failure.what()));
+    }
+#else
+    (void)source; (void)thicknessMm; (void)placement; (void)tolerance;
+    return Out::Failure(MakeError(kThickenFailed, "厚みを診断する幾何カーネルがありません。"));
+#endif
 }
 
 namespace {

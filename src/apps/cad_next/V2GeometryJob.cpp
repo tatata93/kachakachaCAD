@@ -274,6 +274,7 @@ int Worker(const QString& directory) {
         }
         modeling::KernelShapeHandle result;double volume=0,thickness=0,previous=0;
         kernel::ThickenedSolid wall;
+        std::vector<base::Diagnostic> buildNotes;
         if(response.isEmpty()&&!shapes.empty()) {
             const auto operation=request.value("operation").toString();
             if(operation=="thicken") {
@@ -286,7 +287,8 @@ int Worker(const QString& directory) {
                     ? kernel::ThickenSurfaceToPlane(shapes.front(),Point(request.value("origin")),Point(request.value("normal")),tolerance)
                     : kernel::ThickenSurface(shapes.front(),request.value("thickness").toDouble(),static_cast<fabrication::ThicknessPlacement>(request.value("placement").toInt()),tolerance,request.value("correctOpposite").toBool());
                 if(!built.HasValue())response=Diagnostic(built.FirstDiagnostic());
-                else {result=built.Value().handle;volume=built.Value().volumeMm3;thickness=built.Value().thicknessMm;wall=built.Value();}
+                else {result=built.Value().handle;volume=built.Value().volumeMm3;thickness=built.Value().thicknessMm;
+                    wall=built.Value();buildNotes=built.Diagnostics();}
             } else if(operation=="boolean"&&shapes.size()>1) {
                 Phase("部品の結合・切取りと安全検査を行っています…");
                 const auto built=kernel::BuildBooleans(static_cast<kernel::BooleanOperation>(request.value("kind").toInt()),shapes.front(),{shapes.begin()+1,shapes.end()},request.value("linear").toDouble());
@@ -307,8 +309,9 @@ int Worker(const QString& directory) {
                 V2PreparedDocument prepared;prepared.parts["result"]=captured.Value();
                 const auto wires=kernel::OutputBoundaryWires(result,request.value("linear").toDouble());
                 QJsonArray notes;
-                const auto diagnostics=wires.HasValue()?wires.Diagnostics():std::vector<base::Diagnostic>{
+                auto diagnostics=wires.HasValue()?wires.Diagnostics():std::vector<base::Diagnostic>{
                     base::MakeWarning("EXP-W002","境界ワイヤーを取り出せませんでした。",wires.FirstSummaryJa())};
+                diagnostics.insert(diagnostics.begin(),buildNotes.begin(),buildNotes.end());
                 for(const auto& note:diagnostics)notes.append(QJsonObject{{"code",QString::fromStdString(note.code)},
                     {"severity",static_cast<int>(note.severity)},{"summary",QString::fromStdString(note.summaryJa)},
                     {"details",QString::fromStdString(note.detailsJa)}});

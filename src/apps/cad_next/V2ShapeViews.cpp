@@ -17,6 +17,7 @@
 #include "V2ImageTool.h"
 #include "V2FabricationDock.h"
 #include "V2SurfaceAnalysisTool.h"
+#include "V2SweptMaterialNote.h"
 
 #include "kachakacha/app/GroupTree.h"
 
@@ -25,6 +26,7 @@
 #include "kachakacha/kernel/OcctTessellate.h"
 
 #include <QStringList>
+#include <QString>
 
 #include <algorithm>
 #include <map>
@@ -173,5 +175,8 @@ void V2MainWindow::RefreshPartDock(const kachakacha::v2::app::SelectionFacts* sh
     if (facts.workPlanes > 0) {
         parts << QStringLiteral("作図面 %1").arg(facts.workPlanes);
     }
-    partDock_->SetSelectionText(QStringLiteral("選択: %1").arg(parts.join(QStringLiteral(" / "))));
+    auto text=QStringLiteral("選択: %1").arg(parts.join(QStringLiteral(" / ")));
+    const auto notes=v2ui::StoredSweptMaterialNotes(session_->GetDocument(),viewport_->Selection().entityIds);
+    if(!notes.empty())text+=QStringLiteral("\n")+QString::fromStdString(notes);
+    partDock_->SetSelectionText(text);
 }

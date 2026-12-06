@@ -902,18 +902,20 @@ void V2MainWindow::ApplyMaterialToSelection(const QString& material, int layers)
         SetStatus(QStringLiteral("材料: 部品か形状ガイドか近似モデルを選んでから当ててください。"));
         return;
     }
-    kachakacha::v2::domain::ManufacturingProperties properties;
-    properties.materialName = material.toStdString();
-    properties.nominalThicknessMm = ExtrudeDistanceMm();
-    properties.layerCount = layers;
-    const auto changed = session_->GetDocument().Run(
-        kachakacha::v2::document::SetManufacturingCommand(targets, properties));
-    if (!changed.committed) {
-        ReportDiagnostics(changed.diagnostics);
-        return;
+    auto& document=session_->GetDocument();
+    kachakacha::v2::document::Document::Transaction transaction(document,"材料を付ける");
+    for(const auto id:targets) {
+        auto properties=document.FindEntity(id)->manufacturing.value_or(kachakacha::v2::domain::ManufacturingProperties{});
+        properties.materialName=material.toStdString();
+        properties.nominalThicknessMm=ExtrudeDistanceMm();
+        properties.layerCount=layers;
+        const auto changed=document.Run(kachakacha::v2::document::SetManufacturingCommand({id},properties));
+        if(!changed.committed){ReportDiagnostics(changed.diagnostics);return;}
     }
+    if(!transaction.Commit())return;
     RefreshEntityList();
     RefreshFabricationDock();
+    RefreshPartDock();
     SetStatus(QStringLiteral("材料「%1」× %2 枚を %3 個に付けました(板厚 %4 mm)。")
             .arg(material)
             .arg(layers)

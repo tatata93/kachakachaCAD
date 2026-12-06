@@ -4,6 +4,7 @@
 //! 迫ったので、形と説明をここへ分けた(窓の中では同じ名前で使える: using で結んである)。
 
 #include "kachakacha/app/ExtrudeOptions.h"
+#include "kachakacha/base/Diagnostic.h"
 #include "kachakacha/app/ExtrudePlan.h"
 #include "kachakacha/fabrication/BandPartition.h"
 #include "kachakacha/geometry/Vector3.h"
@@ -51,6 +52,7 @@ struct V2ExtrudeSnapshot {
     bool facePushPull = false;
     std::shared_ptr<kachakacha::v2::kernel::ExtrudeBuildResult> nativePreview;
     std::string nativePreviewKey;
+    std::vector<kachakacha::v2::base::Diagnostic> nativePreviewNotes;
     std::map<std::uint64_t, kachakacha::v2::modeling::ShapeMesh> nativePreviewMeshes;
 };
 

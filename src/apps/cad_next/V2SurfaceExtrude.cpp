@@ -1,5 +1,6 @@
 #include "V2ExtrudeReferenceState.h"
 #include "V2ExtrudeWirePreview.h"
+#include "V2SweptMaterialNote.h"
 #include "V2Calculation.h"
 #include "V2MainWindow.h"
 #include "V2ExtrudeDock.h"
@@ -25,6 +26,22 @@ std::pair<double, double> Offsets(int mode, double distance, double second)
     if (extent == ExtrudeExtentMode::SymmetricDistance) return {-distance * 0.5, distance * 0.5};
     if (extent == ExtrudeExtentMode::TwoDistances) return {-second, distance};
     return {0.0, distance};
+}
+
+std::vector<QString> BuiltStatus(double volume,const std::vector<kachakacha::v2::base::Diagnostic>& notes)
+{
+    std::vector<QString> status{QStringLiteral("指定した終端で押し出します。体積 %1 mm3").arg(volume,0,'f',3)};
+    for(const auto& d:notes)status.push_back(QString::fromStdString(
+        (d.severity==kachakacha::v2::base::Severity::Warning?"警告: ":"")+d.summaryJa+" "+d.detailsJa));
+    return status;
+}
+
+void UnavailablePreview(V2Viewport& viewport,V2ExtrudeDock& dock,
+    const kachakacha::v2::app::ExtrudeHandle& handle,const QString& reason)
+{
+    viewport.ShowExtrudeHandle(handle,{});
+    viewport.SetExtrudePreviewFaces({});
+    dock.ShowStatusLines({reason},false);
 }
 
 kachakacha::v2::app::ExtrudeChoice ReadSurfaceChoice(V2ExtrudeDock& dock,
@@ -107,22 +124,16 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
     handle.direction = ExtrudeDirectionNow();
     handle.distanceMm = extrudeDock_->DistanceMm();
     if (!extrudeDock_->DirectionReady()) {
-        viewport_->ShowExtrudeHandle(handle, {});
-        viewport_->SetExtrudePreviewFaces({});
-        extrudeDock_->ShowStatusLines({QStringLiteral("方向に使う直線、または0ではない方向を指定してください。")}, false);
+        UnavailablePreview(*viewport_,*extrudeDock_,handle,QStringLiteral("方向に使う直線、または0ではない方向を指定してください。"));
         return true;
     }
     const auto outputs = extrudeDock_->Outputs();
     if (!outputs.body && !outputs.startWire && !outputs.endWire && !outputs.sideWires) {
-        viewport_->ShowExtrudeHandle(handle, {});
-        viewport_->SetExtrudePreviewFaces({});
-        extrudeDock_->ShowStatusLines({QStringLiteral("作るものを1つ以上選んでください。")}, false);
+        UnavailablePreview(*viewport_,*extrudeDock_,handle,QStringLiteral("作るものを1つ以上選んでください。"));
         return true;
     }
     if (extrudeDock_->ExtentMode() == ExtrudeExtentMode::ThroughAll) {
-        viewport_->ShowExtrudeHandle(handle, {});
-        viewport_->SetExtrudePreviewFaces({});
-        extrudeDock_->ShowStatusLines({QStringLiteral("曲面の押し出しは現在、距離・対称・両方向の距離を指定してください。")}, false);
+        UnavailablePreview(*viewport_,*extrudeDock_,handle,QStringLiteral("曲面の押し出しは現在、距離・対称・両方向の距離を指定してください。"));
         return true;
     }
     const auto offsets = Offsets(static_cast<int>(extrudeDock_->ExtentMode()),
@@ -130,15 +141,12 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
     const auto choice = ReadSurfaceChoice(*extrudeDock_, extrudeChoice_, handle.direction);
     const auto built = SurfaceExtrudePreview(choice, found->second, offsets.first, offsets.second);
     if (!built.HasValue()) {
-        viewport_->ShowExtrudeHandle(handle, {});
-        viewport_->SetExtrudePreviewFaces({});
-        extrudeDock_->ShowStatusLines({QString::fromStdString(built.FirstSummaryJa())}, false);
+        UnavailablePreview(*viewport_,*extrudeDock_,handle,QString::fromStdString(built.FirstSummaryJa()));
         return true;
     }
     if (!ShowBuilt(*viewport_, *extrudeDock_, built.Value(), handle, extrudeSnapshot_->nativePreviewMeshes,
             outputs.body, outputs.startWire, outputs.endWire, outputs.sideWires)) return true;
-    extrudeDock_->ShowStatusLines({QStringLiteral("指定した終端で押し出します。体積 %1 mm3")
-        .arg(built.Value().totalVolumeMm3, 0, 'f', 3)}, true);
+    extrudeDock_->ShowStatusLines(BuiltStatus(built.Value().totalVolumeMm3,built.Diagnostics()),true);
     if (!confirm) return true;
     // Keep the shown result alive during document adoption.
     const auto committedPreview = extrudeSnapshot_->nativePreview;
@@ -163,7 +171,8 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
             StoreExtrudeReference(definition, choice);
             auto inputs = plan.profiles;
             if (definition.extentTarget) inputs.push_back(*definition.extentTarget);
-            kept = AdoptExtrudeResult(choice, definition, built.Value(), {}, inputs) && transaction.Commit();
+            kept = AdoptExtrudeResult(choice, definition, built.Value(), {}, inputs)
+                &&v2ui::SaveSweptMaterialNotes(session_->GetDocument(),adoptedExtrudeParts_,built.Diagnostics())&&transaction.Commit();
         }
     }
     if (kept && outputs.body) committedPreview->parts.clear(); // Document owns adopted handles.
@@ -175,6 +184,7 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
         SetStatus(QStringLiteral("押し出しを確定できなかったため、変更を戻しました。"));
     }
     EndExtrudePreview(true);
+    if(kept&&!built.Diagnostics().empty())ReportDiagnostics(built.Diagnostics());
     return true;
 }
 

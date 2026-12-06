@@ -185,6 +185,7 @@ std::vector<SelfTestCase> DimensionCases();
 
 //! 「厚み」の人の道(HP-TH、指示書 matrix P-10)。道具 → 3D で面 → 作り方 → Enter。
 [[nodiscard]] std::vector<SelfTestCase> ThickenCases();
+[[nodiscard]] std::vector<SelfTestCase> SweptMaterialCases();
 
 //! 「面の編集」の人の道(HP-SE)。道具 → 3D で面・縁 → 下見 → Enter。
 [[nodiscard]] std::vector<SelfTestCase> SurfaceEditCases();

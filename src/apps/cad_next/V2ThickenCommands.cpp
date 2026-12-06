@@ -18,6 +18,7 @@
 #include "V2GeneratedBoundaryOutput.h"
 #include "V2GeneratedBoundaryLinks.h"
 #include "V2OutputPreview.h"
+#include "V2SweptMaterialNote.h"
 
 #include "V2ThickenDock.h"
 #include "V2Viewport.h"
@@ -89,10 +90,21 @@ ThicknessPlacement EffectivePlacement(ThicknessPlacement placement, bool reverse
     return placement == ThicknessPlacement::Outside ? ThicknessPlacement::Inside : ThicknessPlacement::Outside;
 }
 
+QString ConfirmationText(const char* label,std::size_t count,const kachakacha::v2::app::ThickenPreviewOutcome& outcome)
+{
+    if(outcome.corrected)return QStringLiteral("厚み: 反対面を補正しました。法線厚み（対応点・標本）%1〜%2 mm、位置ずれ最大 %3 mm / RMS（最大部材）%4 mm。")
+        .arg(outcome.normalThicknessMinMm,0,'f',3).arg(outcome.normalThicknessMaxMm,0,'f',3)
+        .arg(outcome.maxOffsetDeviationMm,0,'f',3).arg(outcome.rmsOffsetDeviationMm,0,'f',3);
+    if(count>1)return QStringLiteral("%1: %2 枚の面から部品を %2 個作りました(体積の合計 %3 mm3)。")
+        .arg(QString::fromUtf8(label)).arg(static_cast<int>(count)).arg(outcome.volumeMm3,0,'f',3);
+    return QStringLiteral("%1: 厚み %2 mm、体積 %3 mm3 の部品を作りました。")
+        .arg(QString::fromUtf8(label)).arg(outcome.thicknessMm,0,'f',3).arg(outcome.volumeMm3,0,'f',3);
+}
+
 void ReleaseThickenPreview(V2ThickenPreviewState& state)
 {
     for(const auto handle:state.built)kachakacha::v2::kernel::ReleaseShape(handle);
-    state.built.clear();state.builtMeshes.clear();state.builtWires.clear();
+    state.built.clear();state.builtMeshes.clear();state.builtWires.clear();state.materialWarnings.clear();
 }
 
 void AppendThickenPreviewMesh(V2ThickenPreviewState& state, KernelShapeHandle handle,
@@ -401,7 +413,9 @@ void V2MainWindow::RefreshThickenPreview()
             thicken_->builtThickness.clear();
             return;
         }
-        for(const auto& note:built.Diagnostics())thicken_->outcome.boundaryNotesJa.push_back(note.summaryJa);
+        for(const auto& note:built.Diagnostics())thicken_->outcome.boundaryNotesJa.push_back(
+            (note.code=="THK-010"?"警告: ":"")+note.summaryJa+(note.code=="THK-010"?" "+note.detailsJa:std::string{}));
+        thicken_->materialWarnings[built.Value().handle.value]=v2ui::SweptMaterialWarnings(built.Diagnostics());
         AddThickenMeasurements(thicken_->outcome,built.Value(),thicken_->built.empty());
         thicken_->built.push_back(built.Value().handle);
         thicken_->builtEdges.push_back(built.Value().edges);
@@ -713,6 +727,7 @@ void V2MainWindow::ConfirmThicken()
     const auto built = thicken_->built;
     const auto edges = thicken_->builtEdges;
     const auto thickness = thicken_->builtThickness;
+    const auto warnings=thicken_->materialWarnings;
     const auto outputMode = thickenDock_->OutputMode();
     const auto* choice=findChild<QCheckBox*>(QStringLiteral("thickenIndependent"));
     const bool independent=stopped || (choice&&choice->isChecked());
@@ -756,7 +771,11 @@ void V2MainWindow::ConfirmThicken()
                 PartSceneUpdate::AfterCommit);
             if (part.IsNil()) return;
         }
-        if(makeSolid)stagedParts.push_back(part.ToString());
+        if(makeSolid) {
+            stagedParts.push_back(part.ToString());
+            if(const auto found=warnings.find(built[index].value);found!=warnings.end())
+                if(!v2ui::SaveSweptMaterialNote(session_->GetDocument(),part,found->second))return;
+        }
         if(!boundaries.Attach(session_->GetDocument(),part))return;
     }
     if (!transaction.Commit()) {
@@ -777,18 +796,8 @@ void V2MainWindow::ConfirmThicken()
     if(outputMode==kachakacha::v2::app::SolidOutputMode::WiresOnly) {
         SetStatus(QStringLiteral("厚み: 出来上がりの境界ワイヤーを生成しました。"));return;
     }
-    SetStatus(surfaces.size() > 1
-            ? QStringLiteral("%1: %2 枚の面から部品を %2 個作りました(体積の合計 %3 mm3)。")
-                  .arg(QString::fromUtf8(label))
-                  .arg(static_cast<int>(surfaces.size()))
-                  .arg(outcome.volumeMm3, 0, 'f', 3)
-            : QStringLiteral("%1: 厚み %2 mm、体積 %3 mm3 の部品を作りました。")
-                  .arg(QString::fromUtf8(label))
-                  .arg(outcome.thicknessMm, 0, 'f', 3)
-                  .arg(outcome.volumeMm3, 0, 'f', 3));
-    if(outcome.corrected)SetStatus(QStringLiteral("厚み: 反対面を補正しました。法線厚み（対応点・標本）%1〜%2 mm、位置ずれ最大 %3 mm / RMS（最大部材）%4 mm。")
-        .arg(outcome.normalThicknessMinMm,0,'f',3).arg(outcome.normalThicknessMaxMm,0,'f',3)
-        .arg(outcome.maxOffsetDeviationMm,0,'f',3).arg(outcome.rmsOffsetDeviationMm,0,'f',3));
+    SetStatus(ConfirmationText(label,surfaces.size(),outcome));
+    for(const auto& [handle,notes]:warnings)if(!notes.empty())ReportDiagnostics(notes);
 }
 
 bool V2MainWindow::ThickenShelfShown() const noexcept { return thicken_->shelfShown; }

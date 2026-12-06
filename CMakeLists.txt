@@ -1227,6 +1227,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2ExtrudeHandle.cpp
         src/apps/cad_next/V2ExtrudeInteractive.cpp
         src/apps/cad_next/V2SurfaceExtrude.cpp
+        src/apps/cad_next/V2SweptMaterialNote.cpp
+        src/apps/cad_next/V2SelfTestSweptMaterial.cpp
         src/apps/cad_next/V2SurfaceExtrudeSource.cpp
         src/apps/cad_next/V2ExtrudeReferences.cpp
         src/apps/cad_next/V2ContactStopInput.cpp

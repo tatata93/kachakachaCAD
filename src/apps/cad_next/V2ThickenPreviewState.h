@@ -82,6 +82,7 @@ struct V2ThickenPreviewState {
     kachakacha::v2::modeling::ShapeMesh builtMesh;
     std::map<std::uint64_t,kachakacha::v2::modeling::ShapeMesh> builtMeshes;
     std::map<std::uint64_t,std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>>> builtWires;
+    std::map<std::uint64_t,std::vector<kachakacha::v2::base::Diagnostic>> materialWarnings;
     // 3D選択に映した面の写し。差分を読むための前回値。
     std::vector<kachakacha::v2::base::EntityId> mirror;
     bool mirroring = false;

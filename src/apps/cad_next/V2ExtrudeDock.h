@@ -228,6 +228,7 @@ private:
     V2RoleInput* profileRole_ = nullptr;
     QPushButton* reselectProfile_ = nullptr;
     QLabel* result_ = nullptr;
+    QLabel* warning_ = nullptr;
     QPushButton* details_ = nullptr;
     QPushButton* confirm_ = nullptr;
     QPushButton* cancel_ = nullptr;

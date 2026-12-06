@@ -782,6 +782,11 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctSurfaceAnalysis.cpp
     src/next_occt/kachakacha/kernel/OcctExtrude.cpp
     src/next_occt/kachakacha/kernel/OcctSurfaceExtrude.cpp
+    src/next_occt/kachakacha/kernel/OcctSweptMaterial.cpp
+    src/next_occt/kachakacha/kernel/OcctSweepPartition.cpp
+    src/next_occt/kachakacha/kernel/OcctCylindricalMaterial.cpp
+    src/next_occt/kachakacha/kernel/OcctRadialMaterial.cpp
+    src/next_occt/kachakacha/kernel/OcctNormalMaterial.cpp
     src/next_occt/kachakacha/kernel/OcctSurfaceRegion.cpp
     src/next_occt/kachakacha/kernel/OcctCurvedEmboss.cpp
     src/next_occt/kachakacha/kernel/OcctExtrudeToFace.cpp
@@ -1120,6 +1125,7 @@ kachakacha_add_v2_test(sub_document_tests tests_v2/sub_document_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_place_tests tests_v2/kernel_place_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_solid_tests tests_v2/kernel_solid_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_thicken_quality_tests tests_v2/kernel_thicken_quality_tests.cpp)
+    kachakacha_add_v2_kernel_test(kernel_swept_material_tests tests_v2/kernel_swept_material_tests.cpp)
     target_compile_definitions(kachakacha_v2_kernel_thicken_quality_tests PRIVATE
         KACHACAD_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests_v2/fixtures")
     kachakacha_add_v2_kernel_test(kernel_warped_thicken_tests tests_v2/kernel_warped_thicken_tests.cpp)
@@ -1222,6 +1228,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2ExtrudeHandle.cpp
         src/apps/cad_next/V2ExtrudeInteractive.cpp
         src/apps/cad_next/V2SurfaceExtrude.cpp
+        src/apps/cad_next/V2SweptMaterialNote.cpp
+        src/apps/cad_next/V2SelfTestSweptMaterial.cpp
         src/apps/cad_next/V2SurfaceExtrudeSource.cpp
         src/apps/cad_next/V2ExtrudeReferences.cpp
         src/apps/cad_next/V2ContactStopInput.cpp

@@ -242,6 +242,13 @@ V2ExtrudeDock::V2ExtrudeDock(QWidget* parent)
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidget(content);
     rootLayout->addWidget(scroll, 1);
+    warning_=new QLabel(body_);
+    warning_->setObjectName(QStringLiteral("extrudeMaterialWarning"));
+    warning_->setWordWrap(true);
+    warning_->setTextFormat(Qt::PlainText);
+    warning_->setStyleSheet(QStringLiteral("QLabel { background:#fff3cd; color:#533f00; padding:5px; }"));
+    warning_->hide();
+    rootLayout->addWidget(warning_);
 
     // 並びは正本のとおり: キャンセル / 再プレビュー / 確定。
     auto* buttons = new QHBoxLayout();
@@ -433,6 +440,7 @@ void V2ExtrudeDock::ApplyRows()
     // ここで書くと、通った道を出したあとに一言で上書きしてしまう。
     if (!ready) {
         result_->setText(QString());
+        warning_->clear();warning_->hide();
     }
 }
 
@@ -788,6 +796,10 @@ void V2ExtrudeDock::SyncOutputRows(bool fromPreset)
 
 void V2ExtrudeDock::ShowStatusLines(const std::vector<QString>& lines, bool canConfirm)
 {
+    QStringList warnings;
+    for(const auto& line:lines)if(line.startsWith(QStringLiteral("警告: ")))warnings.push_back(line);
+    warning_->setText(warnings.join(QStringLiteral("\n")));
+    warning_->setVisible(!warnings.empty());
     if (result_ != nullptr) {
         QString text;
         for (const QString& line : lines) {

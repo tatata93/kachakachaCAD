@@ -119,6 +119,7 @@ QStringList caseMessages;
     cases.insert(cases.end(), humanPathApprox.begin(), humanPathApprox.end());
     const auto output=WithSuite(OutputCases(), "Output");cases.insert(cases.end(),output.begin(),output.end());
     const auto faceExtrude=WithSuite(FaceExtrudeCases(), "FaceExtrude");cases.insert(cases.end(),faceExtrude.begin(),faceExtrude.end());
+    const auto material=WithSuite(SweptMaterialCases(), "SweptMaterial");cases.insert(cases.end(),material.begin(),material.end());
     const auto projection=WithSuite(ProjectionCases(), "Projection");cases.insert(cases.end(),projection.begin(),projection.end());
     const auto navigation=WithSuite(NavigationCases(), "Navigation");cases.insert(cases.end(),navigation.begin(),navigation.end());
     const std::vector<SelfTestCase> humanPathBoolean = WithSuite(HumanPathBooleanCases(), "HumanPathBoolean");

@@ -146,8 +146,9 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> V2MainW
         << tolerance.modelLinearMm << ':' << tolerance.modelAngularRad << ':' << tolerance.numericEpsilon;
     auto& snapshot = *extrudeSnapshot_;
     const auto key = encoded.str();
-    if (snapshot.nativePreview && snapshot.nativePreviewKey == key) return Out::Success(*snapshot.nativePreview);
+    if (snapshot.nativePreview && snapshot.nativePreviewKey == key) return Out::Success(*snapshot.nativePreview,snapshot.nativePreviewNotes);
     snapshot.nativePreview.reset(); snapshot.nativePreviewKey.clear();
+    snapshot.nativePreviewNotes.clear();
     snapshot.nativePreviewMeshes.clear();
     auto built = (choice.extent == modeling::ExtrudeExtentMode::ToTarget || choice.endCap.Planar())
         ? BuildToTarget(choice, snapshot.profiles, source)
@@ -156,6 +157,7 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> V2MainW
             source, choice.customDirection, start, end, tolerance);
     if (!built.HasValue()) return built;
     snapshot.nativePreviewKey = key;
+    snapshot.nativePreviewNotes=built.Diagnostics();
     snapshot.nativePreview = std::shared_ptr<kernel::ExtrudeBuildResult>(new kernel::ExtrudeBuildResult(built.Value()),
         [](auto* result) { for (const auto& part : result->parts) kernel::ReleaseShape(part.handle); delete result; });
     return built;

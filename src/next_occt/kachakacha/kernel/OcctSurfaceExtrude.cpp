@@ -8,6 +8,7 @@
 #include "kachakacha/kernel/OcctCurveConversion.h"
 #include "kachakacha/kernel/OcctExtrudeWires.h"
 #include "kachakacha/kernel/OcctThickenSource.h"
+#include "kachakacha/kernel/OcctSweptMaterial.h"
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -29,6 +30,56 @@ using modeling::KernelShapeHandle;
 using geometry::Vector3;
 using geometry::GeometryTolerance;
 
+#ifdef KACHACAD_V2_WITH_OCCT
+namespace {
+Result<ExtrudeBuildResult> CheckedParts(const TopoDS_Shape& combined,
+    const TopTools_MapOfShape& starts,const TopTools_MapOfShape& ends,
+    const GeometryTolerance& tolerance,bool regularized)
+{
+    using Out=Result<ExtrudeBuildResult>;
+    struct PendingParts {
+        ExtrudeBuildResult result;
+        ~PendingParts() {
+            for (const auto& part : result.parts) ReleaseShape(part.handle);
+        }
+    } pending;
+    auto& result = pending.result;
+    for (TopExp_Explorer solids(combined, TopAbs_SOLID); solids.More(); solids.Next()) {
+        auto solid = TopoDS::Solid(solids.Current());
+        if (!BRepLib::OrientClosedSolid(solid)) {
+            return Out::Failure(MakeError("EXT-008", "押し出し結果が閉じていません。", {}));
+        }
+        auto& part = result.parts.emplace_back();
+        part.handle = StoreShape(solid);
+        const auto checked = CheckSolidForExport(part.handle, tolerance.modelLinearMm);
+        if (!checked.HasValue()) {
+            return Out::Failure(checked.Diagnostics());
+        }
+        const auto& facts = checked.Value();
+        if (!facts.closed || !facts.selfIntersectionFree) {
+            return Out::Failure(MakeError("EXT-008", "この方向では安全な立体を作れません。",
+                "押し出した面の接続または自己交差の検査に失敗しました。元の面の折返しと押し出し方向を確認してください。"));
+        }
+        if (!facts.positiveVolume) {
+            return Out::Failure(MakeError("EXT-007", "この方向では正の体積を持つ立体を作れません。", {}));
+        }
+        // Curved faces can fold back even when OCCT can close and orient
+        // their prism. Boundary wires refer only to a checked solid.
+        const auto wires = detail::ExtrudeWires(solid, starts, ends, tolerance.modelLinearMm, part, result);
+        if (!wires.HasValue()) return Out::Failure(wires.Diagnostics());
+        part.volumeMm3 = facts.volumeMm3;
+        for (TopExp_Explorer face(solid, TopAbs_FACE); face.More(); face.Next()) ++part.faceCount;
+        result.totalVolumeMm3 += part.volumeMm3;
+        result.totalFaceCount += part.faceCount;
+    }
+    if (result.parts.empty()) return Out::Failure(MakeError("EXT-008", "立体を作れませんでした。", {}));
+    std::vector<base::Diagnostic> notes;
+    if(regularized)notes.push_back(detail::SweptMaterialWarning());
+    return Out::Success(std::exchange(result, ExtrudeBuildResult{}),std::move(notes));
+}
+}
+#endif
+
 Result<ExtrudeBuildResult> BuildSurfaceExtrude(KernelShapeHandle source,
     const Vector3& direction, double startMm, double endMm, const GeometryTolerance& tolerance)
 {
@@ -46,16 +97,22 @@ Result<ExtrudeBuildResult> BuildSurfaceExtrude(KernelShapeHandle source,
     try {
         // A fold within one cap can escape intersection checks that compare
         // distinct faces of the resulting solid.
-        if (detail::FindSourceSurfaceFold(shape)) {
-            return Out::Failure(MakeError("EXT-008", "元の面が折り返しているため、押し出せません。",
-                "面の内部で法線が反転します。折り返さない面を指定してください。"));
-        }
         const Vector3 unit = geometry::Normalized(direction, 1.0e-12);
+        const auto travel=ToVector(unit*(endMm-startMm));
+        const bool fold=detail::FindSourceSurfaceFold(shape).has_value()
+            ||detail::SurfaceSweepNeedsPartition(shape,travel);
         gp_Trsf shift;
         shift.SetTranslation(ToVector(unit * startMm));
+        std::optional<detail::SurfaceSweepMaterial> material;
+        if(fold)material=detail::PartitionSurfaceSweep(BRepBuilderAPI_Transform(shape,shift,true).Shape(),travel,tolerance.modelLinearMm);
+        if (fold&&!material) {
+            return Out::Failure(MakeError("EXT-008", "元の面が折り返しているため、押し出せません。",
+                "交差後の材料外形を閉じた立体として再構成できませんでした。元の面とワイヤーは保持しています。"));
+        }
         TopoDS_Shape combined;
         TopTools_MapOfShape starts, ends;
-        for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next()) {
+        if(material){combined=material->shape;starts=material->starts;ends=material->ends;}
+        for (TopExp_Explorer faces(material?TopoDS_Shape():shape, TopAbs_FACE); faces.More(); faces.Next()) {
             const TopoDS_Shape first = BRepBuilderAPI_Transform(faces.Current(), shift, true).Shape();
             BRepPrimAPI_MakePrism prism(first, ToVector(unit * (endMm - startMm)), true, true);
             if (!prism.IsDone()) return Out::Failure(MakeError("EXT-008", "面を押し出せませんでした。", {}));
@@ -74,43 +131,7 @@ Result<ExtrudeBuildResult> BuildSurfaceExtrude(KernelShapeHandle source,
             return Out::Failure(MakeError("EXT-008", "この方向では閉じた立体を作れません。",
                 "面と押し出した面が交差する場合は、向きまたは距離を変更してください。"));
         }
-        struct PendingParts {
-            ExtrudeBuildResult result;
-            ~PendingParts() {
-                for (const auto& part : result.parts) ReleaseShape(part.handle);
-            }
-        } pending;
-        auto& result = pending.result;
-        for (TopExp_Explorer solids(combined, TopAbs_SOLID); solids.More(); solids.Next()) {
-            auto solid = TopoDS::Solid(solids.Current());
-            if (!BRepLib::OrientClosedSolid(solid)) {
-                return Out::Failure(MakeError("EXT-008", "押し出し結果が閉じていません。", {}));
-            }
-            auto& part = result.parts.emplace_back();
-            part.handle = StoreShape(solid);
-            const auto checked = CheckSolidForExport(part.handle, tolerance.modelLinearMm);
-            if (!checked.HasValue()) {
-                return Out::Failure(checked.Diagnostics());
-            }
-            const auto& facts = checked.Value();
-            if (!facts.closed || !facts.selfIntersectionFree) {
-                return Out::Failure(MakeError("EXT-008", "この方向では安全な立体を作れません。",
-                    "押し出した面の接続または自己交差の検査に失敗しました。元の面の折返しと押し出し方向を確認してください。"));
-            }
-            if (!facts.positiveVolume) {
-                return Out::Failure(MakeError("EXT-007", "この方向では正の体積を持つ立体を作れません。", {}));
-            }
-            // Curved faces can fold back even when OCCT can close and orient
-            // their prism. Boundary wires refer only to a checked solid.
-            const auto wires = detail::ExtrudeWires(solid, starts, ends, tolerance.modelLinearMm, part, result);
-            if (!wires.HasValue()) return Out::Failure(wires.Diagnostics());
-            part.volumeMm3 = facts.volumeMm3;
-            for (TopExp_Explorer face(solid, TopAbs_FACE); face.More(); face.Next()) ++part.faceCount;
-            result.totalVolumeMm3 += part.volumeMm3;
-            result.totalFaceCount += part.faceCount;
-        }
-        if (result.parts.empty()) return Out::Failure(MakeError("EXT-008", "立体を作れませんでした。", {}));
-        return Out::Success(std::exchange(result, ExtrudeBuildResult{}));
+        return CheckedParts(combined,starts,ends,tolerance,material.has_value());
     } catch (const Standard_Failure& error) {
         return Out::Failure(MakeError("EXT-008", "面の押し出しに失敗しました。", error.GetMessageString()));
     } catch (...) {

@@ -81,17 +81,23 @@ if (Test-Path $Offscreen) {
 
 $vcpkgLine = Get-Content -LiteralPath $cacheFile | Where-Object { $_ -match '^VCPKG_INSTALLED_DIR:[^=]+=' } | Select-Object -First 1
 $installed = if ($vcpkgLine) { ($vcpkgLine -split '=', 2)[1] } elseif ($env:VCPKG_ROOT) { Join-Path $env:VCPKG_ROOT "installed" } else { "" }
-$VcpkgRuntime = if ($installed) { Join-Path $installed "x64-windows\bin" } else { "" }
-if (-not $VcpkgRuntime -or -not (Test-Path -LiteralPath (Join-Path $VcpkgRuntime "TKernel.dll"))) {
-    # CI builds OCCT directly and places its runtime directory on PATH.
-    $VcpkgRuntime = $env:PATH.Split(';') | Where-Object {
-        $_ -and (Test-Path -LiteralPath (Join-Path $_ "TKernel.dll"))
-    } | Select-Object -First 1
+$OcctRuntime = if ($installed) { Join-Path $installed "x64-windows\bin" } else { "" }
+if (-not $OcctRuntime -or -not (Test-Path -LiteralPath (Join-Path $OcctRuntime "TKernel.dll"))) {
+    # CMake deploys the linked OCCT runtime next to the compiled executable.
+    $BuiltRuntime = Split-Path -Parent $BuiltExe
+    if (Test-Path -LiteralPath (Join-Path $BuiltRuntime "TKernel.dll") -PathType Leaf) {
+        $OcctRuntime = $BuiltRuntime
+    } else {
+        # Preserve support for CI installations that put the runtime on PATH.
+        $OcctRuntime = $env:PATH.Split(';') | Where-Object {
+            $_ -and (Test-Path -LiteralPath (Join-Path $_ "TKernel.dll"))
+        } | Select-Object -First 1
+    }
 }
-if ($VcpkgRuntime -and (Test-Path -LiteralPath $VcpkgRuntime)) {
+if ($OcctRuntime -and (Test-Path -LiteralPath $OcctRuntime)) {
     $Collector = Join-Path $PSScriptRoot "collect-runtime-dependencies.cmake"
     cmake "-DKACHACAD_EXECUTABLE=$Deployed" "-DKACHACAD_OUTPUT_DIRECTORY=$Output" `
-        "-DKACHACAD_VCPKG_RUNTIME=$VcpkgRuntime" `
+        "-DKACHACAD_VCPKG_RUNTIME=$OcctRuntime" `
         "-DKACHACAD_QT_RUNTIME=$(Join-Path $QtPrefix 'bin')" -P $Collector
     if ($LASTEXITCODE -ne 0) { throw "Runtime dependency collection failed" }
 }

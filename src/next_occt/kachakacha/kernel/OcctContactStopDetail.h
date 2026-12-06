@@ -6,11 +6,15 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 
 #include <Bnd_Box.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <NCollection_Array2.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
@@ -68,6 +72,28 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);
 
+// Bounds the tangent of the angle from the geometric normal to the axis.
+// An empty result means the entire supported surface could not be certified.
+std::optional<double> ContactNormalConeSlope(const TopoDS_Face& face, const gp_Vec& axis);
+std::optional<NCollection_Array2<gp_Pnt>> SinglePatchPoles(const BRepAdaptor_Surface& surface);
+std::optional<double> NormalConeSlope(const NCollection_Array2<gp_Pnt>& poles, const gp_Vec& axis);
+bool NormalsFace(const TopoDS_Face& source, const gp_Vec& axis);
+
+using ContactShapeSet = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
+
+struct SolidContactSet {
+    ContactShapeSet obstacles;
+    ContactShapeSet allowedFaces;
+    bool usesFaceFilter = false;
+    bool touchesSheet = false;
+};
+
+enum class EntranceCheck { Planar, Certified };
+
+std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+    const SolidContactSet& contacts, double signedThickness, double tolerance,
+    EntranceCheck check, const gp_Vec* travel = nullptr);
+
 std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance);
 
@@ -90,6 +116,9 @@ std::optional<std::vector<base::EntityId>> FindDisconnectedPlanarStart(
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
     double tolerance);
+
+std::optional<StoppedShape> TryLinearSolidEntrances(const TopoDS_Shape& stock, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double tolerance);
 
 } // namespace kachakacha::v2::kernel::detail
 #endif

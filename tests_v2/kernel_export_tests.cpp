@@ -231,6 +231,31 @@ KACHA_V2_TEST(kernel_export, stl_refuses_edge_touching_solids_but_keeps_independ
     ReleaseShape(joined);ReleaseShape(first);ReleaseShape(second);
 }
 
+KACHA_V2_TEST(kernel_export, stl_omits_internal_splitter_from_closed_material)
+{
+    using namespace kachakacha::v2::kernel;
+    const auto box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
+    auto marked = BRepBuilderAPI_Copy(box, true, false).Shape();
+    const auto core = BRepPrimAPI_MakeSphere(gp_Pnt(5., 5., 5.), 2.).Shape();
+    const auto splitter = TopExp_Explorer(core, TopAbs_SHELL).Current();
+    BRep_Builder builder;
+    marked.Free(true);
+    builder.Add(marked, splitter.Oriented(TopAbs_INTERNAL));
+
+    const auto plainHandle = StoreShape(box), markedHandle = StoreShape(marked);
+    const auto source = CaptureOutputShape(markedHandle);
+    const auto checked = CheckSolidForExport(markedHandle, 1e-6);
+    Require(source.HasValue() && checked.HasValue() && checked.Value().Ok(), "splitter fixture is a valid solid");
+    const auto plainStl = BuildBinaryStl(plainHandle, 0.02);
+    const auto markedStl = BuildBinaryStl(markedHandle, 0.02);
+    Require(plainStl.HasValue() && markedStl.HasValue() && markedStl.Value() == plainStl.Value(),
+        "the internal face adds no triangles to the material boundary");
+    const auto after = CaptureOutputShape(markedHandle);
+    Require(after.HasValue() && after.Value() == source.Value(), "STL preserves the native splitter face");
+    ReleaseShape(markedHandle);
+    ReleaseShape(plainHandle);
+}
+
 // =====================================================================
 //  AT-EXP-010 STEP と STL が同じ形になる
 // =====================================================================

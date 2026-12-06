@@ -30,6 +30,7 @@ constexpr double Infinity = std::numeric_limits<double>::infinity();
 
 Interval Enclose(double low, double high)
 {
+    if (!std::isfinite(low) || !std::isfinite(high)) return {-Infinity, Infinity};
     return {std::nextafter(low, -Infinity), std::nextafter(high, Infinity)};
 }
 
@@ -52,6 +53,8 @@ Interval operator*(Interval left, Interval right)
     if (left.IsZero() || right.IsZero()) return {};
     const std::array products{left.low * right.low, left.low * right.high,
         left.high * right.low, left.high * right.high};
+    if (std::any_of(products.begin(), products.end(), [](double value) { return !std::isfinite(value); }))
+        return {-Infinity, Infinity};
     const auto [minimum, maximum] = std::minmax_element(products.begin(), products.end());
     return Enclose(*minimum, *maximum);
 }

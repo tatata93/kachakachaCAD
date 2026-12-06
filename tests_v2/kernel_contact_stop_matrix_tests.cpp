@@ -36,11 +36,13 @@
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Cylinder.hxx>
 #include <gp_Lin.hxx>
@@ -231,7 +233,7 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, OwnerBooleanFirstContactVolumes)
         return kernel::ContactStopTarget{kernel::StoreShape(shape),{},{}};
     };
     auto farFace = target(body);
-    TopTools_IndexedMapOfShape faces;
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
     TopExp::MapShapes(body,TopAbs_FACE,faces);
     for (int i = 1; i <= faces.Extent(); ++i) {
         const BRepAdaptor_Surface surface(TopoDS::Face(faces(i)));

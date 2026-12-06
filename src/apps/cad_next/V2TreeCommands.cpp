@@ -114,6 +114,7 @@ void V2MainWindow::ApplyEntityTreeFilter()
     for (int index = 0; index < entityTree_->topLevelItemCount(); ++index) {
         (void)ApplyFilterToItem(entityTree_->topLevelItem(index), term, false, expandMatches);
     }
+    entityTree_->RefreshAccessibleLayout();
 }
 
 void V2MainWindow::SetEntityFilterText(const QString& text)

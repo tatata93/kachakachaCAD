@@ -45,6 +45,8 @@
 #include <QMenu>
 #include <QPoint>
 #include <QSignalBlocker>
+#include <QItemSelectionModel>
+#include <QItemSelection>
 #include <QString>
 #include <QStringList>
 #include <QTreeWidget>
@@ -391,16 +393,17 @@ void V2MainWindow::HighlightTreeForSelection()
     const auto& selected = viewport_->Selection().entityIds;
     syncingSelection_ = true;
     const bool blocked = entityTree_->blockSignals(true);
-    entityTree_->clearSelection();
+    QItemSelection rows;
     QTreeWidgetItem* last = nullptr;
     for (const auto& [item, id] : entityItems_) {
         const bool wanted = std::any_of(selected.begin(), selected.end(),
             [&id](const kachakacha::v2::base::EntityId& picked) { return picked == id; });
         if (wanted && item != nullptr) {
-            item->setSelected(true);
+            const auto index=entityTree_->indexFromItem(item);rows.select(index,index);
             last = item;
         }
     }
+    entityTree_->selectionModel()->select(rows,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     if (last != nullptr && V2EntityTree::AncestorsExpanded(last)) {
         // 最後に選んだものが見えるところまで送る。選んだのに画面外では気づけない。
         entityTree_->scrollToItem(last);

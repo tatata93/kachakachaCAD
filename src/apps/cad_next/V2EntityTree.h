@@ -39,6 +39,8 @@ public:
     void BeginRebuild(const QString& documentId);
     void EndRebuild();
     void RegisterAppendedRow(QTreeWidgetItem* item);
+    // Call after changing row structure/visibility, outside accessibility queries.
+    void RefreshAccessibleLayout();
     bool BeginFilter(const QString& term);
     static bool AncestorsExpanded(const QTreeWidgetItem* item);
     QTreeWidgetItem* FindKey(const QString& key) const;

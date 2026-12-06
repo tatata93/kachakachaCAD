@@ -74,6 +74,7 @@
 | AT-EXT-006 | 済 | tests_v2/extrude_tests.cpp(5方式と到達判定)+ tests_v2/kernel_extrude_tests.cpp(平面・傾いた平面・円筒・球まで厳密に切る。トーラスは拒否) |
 | AT-EXT-007 | 済 | tests_v2/extrude_tests.cpp(相手未選択を拒否)+ tests_v2/kernel_extrude_tests.cpp(足す・穴を引く・2つへ分離する引き。非連結は EXT-005 で拒否) |
 | AT-EXT-008 | 済 | tests_v2/feature_reevaluation_tests.cpp(輪郭の寸法・移動距離・点の位置を変えても、出力の EntityId と安定キーは変わらず形だけが変わる。25回続けて編集してもIDは動かない。上流を変えれば下流へ伝わり、計算し直す順番は上流から。途中を変えたら上流は計算し直さない。種類の違う定義への差し替えは DOC-C006 で断る。core で形を作れない立体は「核が要る」と印をつけて返し、作ったふりをしない) |
+| AT-EXT-009 | 進行中 | tests_v2/kernel_swept_material_tests.cpp（材料の和・折返し・穴・曲率限界・反転・剛体変換とSTEP/STL）。画面の警告・保存とER1・全体配布検証は未完了。 |
 | AT-SOL-001 | 済 | tests_v2/solid_input_tests.cpp(輪郭の読み方は押し出しと同じ、軸が平面外 SOL-003・輪郭を横切る SOL-004・角度 SOL-005、Pappus の予測)+ tests_v2/solid_input_state_tests.cpp(閉じた線 → 輪郭、直線 → 軸、押し直すと外れる、足す・引くの相手、カードの表)+ tests_v2/document_file_tests.cpp(CreateSolid の往復)+ tests_v2/kernel_solid_tests.cpp(OCCT: 全回転 π·300·30、対称 90°)+ 自己試験 HP-SO-01/04。**PC で通過(c2a7b28: ctest 172/172、自己試験 332/332)** |
 | AT-SOL-002 | 済 | tests_v2/solid_input_tests.cpp(断面 1 つ・開いた断面・端の断面が平らでない・重なりを断る)+ tests_v2/kernel_solid_tests.cpp(OCCT: 角錐台 4360 mm3 に 1% で合う)+ 自己試験 HP-SO-03(ガイド付き・中心線付きは押せない形)。**PC で通過(c2a7b28: ctest 172/172、自己試験 332/332)** |
 | AT-SOL-003 | 済 | tests_v2/solid_input_tests.cpp(経路が切れている SOL-006、輪郭の平面から始まらない・面に沿う SOL-008)+ tests_v2/kernel_solid_tests.cpp(OCCT: まっすぐな経路で円柱 π·25·40)+ 自己試験 HP-SO-02。**PC で通過(c2a7b28: ctest 172/172、自己試験 332/332)** |

@@ -17,7 +17,7 @@
 | PRD-010 | 1 Part=1 connected closed solid | 07 | AT-GEO-010,013 |
 | PRD-011 | 穴/空洞を同一Partに保持 | 07 | AT-EXT-004,007 |
 | PRD-012 | 非連結結果は複数Part | 07 | AT-GEO-013, AT-EXT-005,007 |
-| PRD-013 | 無効立体を登録せず、掃引の交差は材料の和を再構築して警告 | 07 | AT-GEO-011, AT-EXP-011, AT-EXT-REG001 |
+| PRD-013 | 無効立体を登録せず、掃引の交差は材料の和を再構築して警告 | 07 | AT-GEO-011, AT-EXP-011, AT-EXT-009 |
 | PRD-014 | 完成品/製作/治具はPart role | 03,07,09 | AT-EXP-001, AT-FAB-011 |
 | PRD-015 | 材料等は属性であり型を増やさない | 03,09 | AT-EXP-001, AT-FAB-011 |
 | PRD-020 | Wire入力を3D/一覧から指定 | 08,10 | AT-UIX-001,007 |

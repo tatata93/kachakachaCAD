@@ -50,7 +50,6 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS.hxx>
 #include <BRep_Tool.hxx>
-#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <STEPControl_Reader.hxx>
@@ -236,14 +235,12 @@ KACHA_V2_TEST(kernel_export, stl_omits_internal_splitter_from_closed_material)
 {
     using namespace kachakacha::v2::kernel;
     const auto box = BRepPrimAPI_MakeBox(10.0, 10.0, 10.0).Shape();
-    const auto marked = BRepBuilderAPI_Copy(box, true, false).Shape();
-    auto shell = TopoDS::Shell(TopExp_Explorer(marked, TopAbs_SHELL).Current());
-    const auto splitter = BRepBuilderAPI_MakeFace(
-        gp_Pln(gp_Pnt(5., 5., 5.), gp_Dir(0., 0., 1.)), -2., 2., -2., 2.).Face();
+    auto marked = BRepBuilderAPI_Copy(box, true, false).Shape();
+    const auto core = BRepPrimAPI_MakeSphere(gp_Pnt(5., 5., 5.), 2.).Shape();
+    const auto splitter = TopExp_Explorer(core, TopAbs_SHELL).Current();
     BRep_Builder builder;
-    shell.Free(true);
-    builder.Add(shell, splitter.Oriented(TopAbs_INTERNAL));
-    shell.Free(false);
+    marked.Free(true);
+    builder.Add(marked, splitter.Oriented(TopAbs_INTERNAL));
 
     const auto plainHandle = StoreShape(box), markedHandle = StoreShape(marked);
     const auto source = CaptureOutputShape(markedHandle);

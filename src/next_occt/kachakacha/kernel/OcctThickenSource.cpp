@@ -161,6 +161,12 @@ bool CompleteRectangle(const TopoDS_Face& face, const Domain& d)
 
 }
 
+bool IsCompleteRectangularFace(const TopoDS_Face& face)
+{
+    Domain d;BRepTools::UVBounds(face,d.u0,d.u1,d.v0,d.v1);
+    return std::isfinite(d.u0+d.u1+d.v0+d.v1)&&d.u1>d.u0&&d.v1>d.v0&&CompleteRectangle(face,d);
+}
+
 std::optional<TopoDS_Shape> CanonicalRectangularThickenFace(const TopoDS_Shape& source,
     double tolerance)
 {

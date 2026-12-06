@@ -21,6 +21,7 @@
 #include "kachakacha/kernel/OcctSpanThicken.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 #include "kachakacha/kernel/OcctThickenSource.h"
+#include "kachakacha/kernel/OcctSweptMaterial.h"
 
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
@@ -292,6 +293,32 @@ std::optional<base::Diagnostic> SourceFoldFailure(const TopoDS_Shape& source)
     return {};
 }
 
+std::optional<ThickenedSolid> MaterialThickness(const TopoDS_Shape& source,double thickness,
+    fabrication::ThicknessPlacement placement,const geometry::GeometryTolerance& tolerance)
+{
+    try {
+    const double first=placement==fabrication::ThicknessPlacement::Centered?-thickness*.5:0;
+    const double last=placement==fabrication::ThicknessPlacement::Inside?-thickness:
+        placement==fabrication::ThicknessPlacement::Centered?thickness*.5:thickness;
+    // A focal envelope can bound material even if neither end skin contains
+    // it (e.g. crossing a cylinder axis). A shell-only reconstruction cannot
+    // invent that missing boundary. Use a proved radial construction there.
+    const bool focal=FindOffsetFocalPoint(source,first,last).has_value();
+    const auto solid=focal?detail::CylindricalNormalMaterial(source,first,last,tolerance.modelLinearMm)
+        :detail::NativeNormalMaterial(source,first,last,tolerance.modelLinearMm);
+    if(!solid)return {};
+    int components=0;for(TopExp_Explorer s(*solid,TopAbs_SOLID);s.More();s.Next())++components;
+    if(components!=1)return {}; // The single-part API cannot silently store disconnected bodies.
+    ThickenedSolid made;made.handle=StoreShape(*solid);
+    const auto checked=CheckSolidForExport(made.handle,tolerance.modelLinearMm);
+    if(!checked.HasValue()||!checked.Value().Ok()){ReleaseShape(made.handle);return {};}
+    made.volumeMm3=checked.Value().volumeMm3;made.thicknessMm=thickness;
+    made.edges=EdgesOf(*solid,tolerance);
+    // The requested normal travel is NOT a measured uniform wall thickness.
+    return made;
+    }catch(const Standard_Failure&){return {};}
+}
+
 Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
     double thicknessMm, fabrication::ThicknessPlacement placement,
     const geometry::GeometryTolerance& tolerance)
@@ -461,8 +488,11 @@ Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::Kerne
     // A folded source has no single inside even before normal offsetting.
     // Adjusting its opposite skin cannot regularize the retained source.
     if (auto error = SourceFoldFailure(face)) return Out::Failure(std::move(*error));
-    auto exact = BuildExactThickness(std::move(face),thicknessMm,placement,tolerance);
-    if (exact.HasValue() || !correctOpposite) return exact;
+    auto exact = BuildExactThickness(face,thicknessMm,placement,tolerance);
+    if (exact.HasValue()) return exact;
+    if(auto material=MaterialThickness(face,thicknessMm,placement,tolerance))
+        return Out::Success(std::move(*material),{detail::SweptMaterialWarning()});
+    if(!correctOpposite)return exact;
     auto corrected = detail::CorrectedThicken(sourceShape,thicknessMm,placement,tolerance);
     if (corrected.HasValue()) return corrected;
     auto swept = detail::DirectionalCorrectedThicken(sourceShape,thicknessMm,placement,tolerance,&sweep);

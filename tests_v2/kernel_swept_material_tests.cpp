@@ -341,6 +341,20 @@ KACHA_V2_TEST(swept_material, sub_tolerance_radial_cavities_are_refused_instead_
         Require(!kernel::detail::RadialNormalMaterial(face,0,-(2-5e-7),1e-6),"unresolved radial cavity cannot be erased");
     Require(!kernel::detail::RadialNormalMaterial(c,0,-(1-5e-7),1e-6),"unresolved toroidal cavity cannot be erased");
 }
+KACHA_V2_TEST(swept_material, unsupported_single_warped_panel_preserves_its_original_refusal_and_source)
+{
+    static const char* brep=
+#include "fixtures/warped-panel-source.inc"
+    ;
+    TopoDS_Shape shape;BRep_Builder builder;std::istringstream input(brep);BRepTools::Read(shape,input,builder);
+    Require(BRepCheck_Analyzer(shape).IsValid(),"saved warped source is a valid guide face");
+    std::ostringstream before,after;BRepTools::Write(shape,before);
+    const auto source=kernel::StoreShape(shape);
+    const auto made=kernel::ThickenSurface(source,.8,fabrication::ThicknessPlacement::Inside,{});
+    Require(!made.HasValue(),"single C0 warped support has no proven finite material-cell boundary");
+    kernel::ReleaseShape(source);
+    BRepTools::Write(shape,after);Require(before.str()==after.str(),"unsupported recovery leaves the source unchanged");
+}
 #else
 KACHA_V2_TEST(swept_material, unavailable_kernel_does_not_create_a_solid)
 {

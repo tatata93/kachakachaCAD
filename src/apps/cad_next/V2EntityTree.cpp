@@ -1,5 +1,6 @@
 #include "V2EntityTree.h"
 #include <QPoint>
+#include <QAccessible>
 
 #include <QAbstractItemView>
 #include <QContextMenuEvent>
@@ -32,6 +33,16 @@ bool HasExpansionState(const QTreeWidgetItem* item) {
     const auto key=V2EntityTree::KeyOf(item);
     return item->childCount()>0||key.contains("/section:")||key.startsWith("group:")||key=="document";
 }
+void InvalidateAccessibleRows(QTreeWidget& tree) {
+    // Qt's tree accessibility cache is keyed by flattened row number. Clients
+    // can query it while accessibility is inactive; Qt then skips its normal
+    // model notifications. Never leave old row/index pairs live after a change.
+    if(auto* accessible=QAccessible::queryAccessibleInterface(&tree))
+        if(auto* table=accessible->tableInterface()) {
+            QAccessibleTableModelChangeEvent reset(&tree,QAccessibleTableModelChangeEvent::ModelReset);
+            table->modelChange(&reset);
+        }
+}
 }
 
 V2EntityTree::V2EntityTree(QWidget* parent) : QTreeWidget(parent)
@@ -43,6 +54,16 @@ V2EntityTree::V2EntityTree(QWidget* parent) : QTreeWidget(parent)
     setDragDropMode(QAbstractItemView::InternalMove);
     setExpandsOnDoubleClick(false);setAutoExpandDelay(650);
     setEditTriggers(QAbstractItemView::EditKeyPressed);
+    const auto rowsChanged=[this]{InvalidateAccessibleRows(*this);};
+    QObject::connect(this,&QTreeWidget::expanded,this,rowsChanged);
+    QObject::connect(this,&QTreeWidget::collapsed,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::modelAboutToBeReset,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::modelReset,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::rowsAboutToBeRemoved,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::rowsRemoved,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::rowsInserted,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::rowsMoved,this,rowsChanged);
+    QObject::connect(model(),&QAbstractItemModel::layoutChanged,this,rowsChanged);
     QObject::connect(this,&QTreeWidget::itemChanged,this,[this](auto* item,int column){
         if(column!=0||!item)return;const auto key=KeyOf(item);if(key.isEmpty())return;
         changes_.insert_or_assign(key,Change{item->text(0),item->checkState(0)});
@@ -87,6 +108,7 @@ QString V2EntityTree::KeyOf(const QTreeWidgetItem* item) {
     return item ? item->data(0, Qt::UserRole + 23).toString() : QString();
 }
 void V2EntityTree::BeginRebuild(const QString& documentId) {
+    InvalidateAccessibleRows(*this);
     if(documentId_ != documentId) {
         expanded_.clear(); beforeFilter_.clear(); filter_.clear(); documentId_=documentId;
         currentKey_.clear();selectedKeys_.clear();rows_.clear();changes_.clear();scroll_=0; return;
@@ -100,14 +122,24 @@ void V2EntityTree::BeginRebuild(const QString& documentId) {
     for(auto* item:selectedItems())selectedKeys_.insert(KeyOf(item));rows_.clear();
 }
 void V2EntityTree::EndRebuild() {
+    QItemSelection selected;
     for(QTreeWidgetItemIterator it(this); *it; ++it) {
         const auto key=KeyOf(*it);const auto found=expanded_.find(key);
         (*it)->setExpanded(found==expanded_.end() || found->second);
         rows_.insert_or_assign(key,QPersistentModelIndex(indexFromItem(*it)));
-        if(selectedKeys_.contains(key))(*it)->setSelected(true);
+        if(selectedKeys_.contains(key)) {
+            const auto index=indexFromItem(*it);selected.select(index,index);
+        }
     }
+    selectionModel()->select(selected,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     if(auto* item=FindKey(currentKey_))setCurrentItem(item,0,QItemSelectionModel::NoUpdate);
     verticalScrollBar()->setValue(scroll_);
+    InvalidateAccessibleRows(*this);
+}
+void V2EntityTree::doItemsLayout() {
+    InvalidateAccessibleRows(*this);
+    QTreeWidget::doItemsLayout();
+    InvalidateAccessibleRows(*this);
 }
 bool V2EntityTree::BeginFilter(const QString& term) {
     if(term==filter_)return false;

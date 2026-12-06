@@ -39,6 +39,7 @@ public:
     void BeginRebuild(const QString& documentId);
     void EndRebuild();
     void RegisterAppendedRow(QTreeWidgetItem* item);
+    void doItemsLayout() override;
     bool BeginFilter(const QString& term);
     static bool AncestorsExpanded(const QTreeWidgetItem* item);
     QTreeWidgetItem* FindKey(const QString& key) const;

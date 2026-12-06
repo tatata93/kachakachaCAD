@@ -11,6 +11,8 @@
 #include "kachakacha/geometry/CurveFit.h"
 #include "kachakacha/geometry/WireEdit.h"
 #include <QApplication>
+#include <QAccessible>
+#include <QItemSelectionModel>
 #include <QPushButton>
 #include <QTreeWidgetItem>
 #include <QMouseEvent>
@@ -46,6 +48,107 @@
 
 namespace kachakacha::v2::selftest {
 namespace {
+bool AccessibleTreeRows(V2MainWindow& window) {
+    V2EntityTree tree(&window);tree.resize(230,700);tree.setColumnCount(2);tree.setColumnHidden(1,true);
+    auto* root=new QTreeWidgetItem(&tree,{QStringLiteral("文書")});
+    auto* a=new QTreeWidgetItem(root,{QStringLiteral("左側面外")});
+    auto* b=new QTreeWidgetItem(root,{QStringLiteral("子グループ")});
+    for(int i=0;i<2190;++i){auto* row=new QTreeWidgetItem(i<2000?a:b,{QString::number(i),QStringLiteral("ワイヤー")});
+        row->setFlags(row->flags()|Qt::ItemIsUserCheckable);row->setCheckState(0,Qt::Checked);}
+    tree.expandAll();tree.show();tree.doItemsLayout();
+    const auto check=[&](const char* phase) {
+        auto* accessible=QAccessible::queryAccessibleInterface(&tree);
+        if(!Explain(phase,accessible&&accessible->tableInterface()))return false;
+        // Queries can populate Qt's ordinal cache even while no accessibility
+        // client is marked active. Every child must still map back to its row.
+        for(int row=0;row<accessible->childCount();++row) {
+            auto* child=accessible->child(row);
+            if(!Explain(phase,child&&child->isValid()&&accessible->indexOfChild(child)==row))return false;
+        }
+        return true;
+    };
+    if(!check("initial live accessible rows"))return false;
+    a->setExpanded(false);if(!check("collapsed tree never reuses hidden row ordinals"))return false;
+    a->setExpanded(true);if(!check("expanded tree retains matching accessible rows"))return false;
+    a->setHidden(true);tree.doItemsLayout();if(!check("hidden group drops its old accessible row identities"))return false;
+    a->setHidden(false);tree.doItemsLayout();if(!check("showing a group recreates matching accessible rows"))return false;
+    for(int i=0;i<72;++i)b->addChild(a->takeChild(0));tree.doItemsLayout();
+    if(!check("moving many rows drops invalid accessible model indexes"))return false;
+    for(int i=0;i<a->childCount();++i)a->child(i)->setCheckState(0,Qt::Unchecked);
+    return check("bulk check-state changes preserve live accessible rows");
+}
+
+bool BulkSelectionRestore(V2MainWindow& window) {
+    V2EntityTree tree(&window);tree.setColumnCount(2);tree.setColumnHidden(1,true);
+    tree.setSelectionMode(QAbstractItemView::ExtendedSelection);
+    auto* root=new QTreeWidgetItem(&tree,{QStringLiteral("文書")});V2EntityTree::Key(root,"document");
+    std::vector<QTreeWidgetItem*> rows;
+    for(int i=0;i<72;++i){auto* row=new QTreeWidgetItem(root,{QString::number(i)});
+        V2EntityTree::Key(row,QStringLiteral("wire:%1").arg(i));rows.push_back(row);row->setSelected(true);}
+    tree.setCurrentItem(rows.back(),0,QItemSelectionModel::NoUpdate);tree.expandAll();
+    tree.BeginRebuild("bulk-selection-test"); // Initializes the document identity.
+    tree.BeginRebuild("bulk-selection-test"); // Captures its selected/current keys.
+    {const QSignalBlocker block(&tree);tree.clearSelection();}
+    int changed=0;
+    const auto connection=QObject::connect(tree.selectionModel(),&QItemSelectionModel::selectionChanged,&tree,
+        [&](const auto&,const auto&){++changed;});
+    tree.EndRebuild();QObject::disconnect(connection);
+    return Explain("bulk restoration emits one model selection update",changed==1)
+        &&Explain("bulk restoration preserves every selected row",tree.selectedItems().size()==72)
+        &&Explain("bulk restoration preserves the current row",tree.currentItem()==rows.back());
+}
+
+bool BulkWireGroupMove(V2MainWindow& w) {
+    w.RunCommand("file.new");
+    std::vector<base::EntityId> wires;std::vector<base::SegmentId> segments;
+    for(int i=0;i<72;++i) {
+        const auto line=geometry::CurveSegment::MakeLine({0,double(i),0},{10,double(i),0});
+        if(!line.HasValue())return false;
+        const auto id=w.AddPlainWire({line.Value()},"ビード線",false);if(id.IsNil())return false;
+        wires.push_back(id);
+        const auto* entity=w.Session().GetDocument().FindEntity(id);
+        const auto* feature=w.Session().GetDocument().FindFeature(entity->createdBy);
+        segments.push_back(std::get<domain::CreateWireDefinition>(feature->definition).segmentIds.front());
+    }
+    w.RunCommand("edit.undo");w.RunCommand("edit.redo");
+    auto* tree=w.EntityTree();int changed=0;
+    const auto revision=w.Session().GetDocument().Revision();
+    const auto connection=QObject::connect(tree->selectionModel(),&QItemSelectionModel::selectionChanged,tree,
+        [&](const auto&,const auto&){++changed;});
+    app::SelectionSet selection;selection.entityIds=wires;w.Viewport().SetSelection(selection);
+    QObject::disconnect(connection);
+    if(!Explain("viewport multi-selection is mirrored with one model selection update",changed==1)
+        ||!Explain("selecting many wires leaves document and every row intact",
+            tree->selectedItems().size()==72&&w.Session().GetDocument().Revision()==revision))return false;
+    w.RunCommand("group.create");
+    const auto parent=w.Session().GetDocument().Snapshot().groups.back().id;
+    w.RunCommand("group.create");
+    const auto child=w.Session().GetDocument().Snapshot().groups.back().id;
+    if(!Explain("a selected folder creates a child folder",child!=parent))return false;
+    QTreeWidgetItem* target=nullptr;
+    for(const auto& row:w.GroupItems())if(row.second==child)target=row.first;
+    std::vector<QTreeWidgetItem*> rows;for(const auto id:wires)rows.push_back(w.ItemOfEntity(id));
+    if(!target||std::any_of(rows.begin(),rows.end(),[](auto* row){return !row;}))return false;
+    w.DropTreeItemsOnto(rows,target);
+    const auto preserved=[&](base::GroupId group) {
+        for(size_t i=0;i<wires.size();++i) {
+            const auto* entity=w.Session().GetDocument().FindEntity(wires[i]);
+            if(!entity||entity->groupId!=group)return false;
+            const auto* feature=w.Session().GetDocument().FindFeature(entity->createdBy);
+            const auto* wire=feature?std::get_if<domain::CreateWireDefinition>(&feature->definition):nullptr;
+            if(!wire||wire->segmentIds!=std::vector{segments[i]}||wire->segments.size()!=1
+                ||wire->segments.front().Evaluate(0)!=geometry::Vector3{0,double(i),0}
+                ||wire->segments.front().Evaluate(1)!=geometry::Vector3{10,double(i),0})return false;
+        }
+        return true;
+    };
+    if(!Explain("bulk folder move retains all wire IDs segments and geometry",preserved(child)))return false;
+    w.RunCommand("edit.undo");if(!Explain("one undo restores every moved wire",preserved(parent)))return false;
+    w.RunCommand("edit.redo");
+    return Explain("bulk move and exact wire geometry survive save and reload",
+        preserved(child)&&w.SaveAndReopen("bulk-bead-wire-folder.kcd2")&&preserved(child));
+}
+
 bool Categories(V2MainWindow& w) {
     w.RunCommand("file.new");
     if(!DrawRectangleByHand(w))return false;
@@ -623,6 +726,9 @@ bool FolderMenuStable(V2MainWindow& w){
 }
 
 std::vector<SelfTestCase> ExplorerUpdateCases(){return {{"HP-PERF-04 mesh display cycles retain exact surface image",MeshDisplayCycle},
+    {"HP-XP-A11Y bulk tree changes preserve accessible row identities",AccessibleTreeRows},
+    {"HP-XP-BULK selection restoration is batched and keeps all rows",BulkSelectionRestore},
+    {"HP-XP-BEADS bulk wire selection and child folder move preserve geometry",BulkWireGroupMove},
     {"HP-XP-GENERATED type folders preserve other outputs Undo and reload",GeneratedCategories},
     {"HP-XP-06 bulk categories preserve selection and Undo",Categories},
     {"HP-UX-TREE selected checkbox and small pointer motion preserve selection",SelectedVisibilityClicks},

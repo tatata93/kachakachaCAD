@@ -141,8 +141,9 @@ bool BulkWireGroupMove(V2MainWindow& w) {
     w.RunCommand("group.create");
     const auto parent=w.Session().GetDocument().Snapshot().groups.back().id;
     w.RunCommand("group.create");
-    const auto child=w.Session().GetDocument().Snapshot().groups.back().id;
-    if(!Explain("a selected folder creates a child folder",child!=parent))return false;
+    const auto childGroup=w.Session().GetDocument().Snapshot().groups.back();
+    const auto child=childGroup.id;
+    if(!Explain("a selected folder creates a child folder",child!=parent&&childGroup.parentId==parent))return false;
     QTreeWidgetItem* target=nullptr;
     for(const auto& row:w.GroupItems())if(row.second==child)target=row.first;
     std::vector<QTreeWidgetItem*> rows;for(const auto id:wires)rows.push_back(w.ItemOfEntity(id));

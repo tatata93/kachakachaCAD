@@ -553,12 +553,16 @@ KACHA_V2_TEST(kernel_export, 1つも選ばなければ出さずに断る)
 
 KACHA_V2_TEST(kernel_export, 同じ部材を2度選んだら断る)
 {
+    using kachakacha::v2::kernel::BuildBinaryStlForSelection;
     using kachakacha::v2::kernel::BuildStepForSelection;
     ClearShapeCache();
     const KernelShapeHandle box = MakeBox(10.0, 10.0, 10.0);
     const auto refused = BuildStepForSelection({box, box}, Tolerance().modelLinearMm);
     Require(!refused.HasValue(), "断る");
     RequireEqual(FirstCode(refused.Diagnostics()), "EXP-013", "2度選んだ");
+    const auto stl = BuildBinaryStlForSelection({box, box}, 0.05);
+    Require(!stl.HasValue(), "STLも同じ部材の重複を拒否する");
+    RequireEqual(FirstCode(stl.Diagnostics()), "EXP-013", "STLの重複選択");
 }
 
 KACHA_V2_TEST(kernel_export, 表にない部材を選んだら断る)

@@ -475,8 +475,7 @@ namespace {
 
 //! 選んだ形を1つの集まりへまとめる。数はここで数える。
 [[nodiscard]] Result<TopoDS_Compound> GatherSelection(
-    const std::vector<KernelShapeHandle>& selected, std::size_t& componentCount,
-    double& totalVolume,bool measureVolume=true)
+    const std::vector<KernelShapeHandle>& selected, std::size_t& componentCount)
 {
     using Out = Result<TopoDS_Compound>;
     if (selected.empty()) {
@@ -487,7 +486,6 @@ namespace {
     BRep_Builder builder;
     builder.MakeCompound(compound);
     componentCount = 0;
-    totalVolume = 0.0;
     std::vector<std::uint64_t> seen;
     for (const KernelShapeHandle& handle : selected) {
         // 同じ形を2度選んでいたら、2つに数えない。
@@ -503,10 +501,6 @@ namespace {
         }
         // 選ばれていないものを混ぜない。渡された形だけを足す。
         builder.Add(compound, shape);
-        if(measureVolume) {
-            GProp_GProps properties;detail::VolumeProperties(shape, properties);
-            totalVolume += std::abs(properties.Mass());
-        }
         ++componentCount;
     }
     return Out::Success(compound);
@@ -517,8 +511,7 @@ namespace {
 Result<std::size_t> CountSolidComponents(const std::vector<KernelShapeHandle>& selected)
 {
     std::size_t count = 0;
-    double volume = 0.0;
-    const auto gathered = GatherSelection(selected, count, volume,false);
+    const auto gathered = GatherSelection(selected, count);
     if (!gathered.HasValue()) {
         return Result<std::size_t>::Failure(gathered.Diagnostics());
     }
@@ -557,12 +550,11 @@ Result<SelectedExport> BuildBinaryStlForSelection(
 {
     using Out = Result<SelectedExport>;
     SelectedExport result;
-    const auto gathered = GatherSelection(selected, result.componentCount,
-        result.totalVolumeMm3);
+    const auto gathered = GatherSelection(selected, result.componentCount);
     if (!gathered.HasValue()) {
         return Out::Failure(gathered.Diagnostics());
     }
-    const auto stl = OutputStl(selected, deflectionMm);
+    const auto stl = detail::OutputStlWithVolume(selected, deflectionMm, result.totalVolumeMm3);
     if (!stl.HasValue()) {
         return Out::Failure(stl.Diagnostics());
     }

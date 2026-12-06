@@ -22,4 +22,10 @@ namespace kachakacha::v2::kernel {
     modeling::KernelShapeHandle shape, double tolerance);
 [[nodiscard]] base::Result<std::string> OutputStep(const std::vector<modeling::KernelShapeHandle>& shapes);
 [[nodiscard]] base::Result<std::string> OutputStl(const std::vector<modeling::KernelShapeHandle>& shapes,double deflection);
+
+namespace detail {
+// Computes the selection's volume in the same pass as the STL export checks.
+[[nodiscard]] base::Result<std::string> OutputStlWithVolume(
+    const std::vector<modeling::KernelShapeHandle>& shapes, double deflection, double& volumeMm3);
+}
 }

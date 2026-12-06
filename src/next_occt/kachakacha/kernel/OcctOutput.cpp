@@ -664,11 +664,14 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
     (void)handles;return Failed<std::string>();
 #endif
 }
-Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,double deflection) {
+namespace {
+Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, double deflection,
+    double* volumeMm3) {
     if(handles.empty())return Failed<std::string>();
     std::string bytes(84,'\0');std::uint32_t count=0;
     const auto append=[&](float f){std::uint32_t bits;std::memcpy(&bits,&f,4);for(int i=0;i<4;++i)bytes.push_back(static_cast<char>(bits>>(8*i)));};
     std::size_t outputIndex=0;
+    double volume=0.0;
     for(const auto handle:handles) {
         ++outputIndex;
         bool requireClosed=false;
@@ -685,7 +688,12 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
                     + " / closed="+std::to_string(check.Value().closed)
                     + " / intersectionFree="+std::to_string(check.Value().selfIntersectionFree) : ""),
                 "閉鎖性・内外の向き・自己交差を確認してください。"));
+            if (volumeMm3) volume += std::abs(check.Value().volumeMm3);
             internalFaces = StlInternalFaces(shape);
+        } else if (volumeMm3) {
+            GProp_GProps properties;
+            detail::VolumeProperties(shape, properties);
+            volume += std::abs(properties.Mass());
         }
 #endif
         const auto mesh=BuildShapeMesh(handle,deflection);
@@ -713,6 +721,17 @@ Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles,doub
     }
     if(count==0)return Failed<std::string>();
     for(int i=0;i<4;++i)bytes[80+i]=static_cast<char>(count>>(8*i));
+    if (volumeMm3) *volumeMm3=volume;
     return Result<std::string>::Success(std::move(bytes));
+}
+}
+
+Result<std::string> OutputStl(const std::vector<KernelShapeHandle>& handles, double deflection) {
+    return WriteStl(handles, deflection, nullptr);
+}
+
+Result<std::string> detail::OutputStlWithVolume(
+    const std::vector<KernelShapeHandle>& handles, double deflection, double& volumeMm3) {
+    return WriteStl(handles, deflection, &volumeMm3);
 }
 }

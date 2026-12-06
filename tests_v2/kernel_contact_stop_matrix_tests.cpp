@@ -327,6 +327,62 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, OwnerBooleanOverlappingSolidStarts)
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, FiniteCylinderCrossingTheStartUsesTheFirstForwardHit)
+{
+    constexpr double radius = 2.;
+    constexpr double cylinderHeight = .5;
+    constexpr double requested = 4.;
+    const auto source = BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), -3, 3, 0, 5).Face();
+    const auto tube = BRepBuilderAPI_MakeFace(
+        gp_Cylinder(gp_Ax3(gp_Pnt(0, 1, cylinderHeight), gp_Dir(0, 1, 0)), radius),
+        0., 2. * std::numbers::pi, 0., 3.).Face();
+    const auto rear = BRepBuilderAPI_MakeFace(
+        gp_Pln(gp_Pnt(0, 0, 3.5), gp_Dir(0, 0, 1)), -3, 3, 0, 5).Face();
+    const kernel::detail::ShapeGuard sourceId{kernel::StoreShape(source)};
+    const kernel::detail::ShapeGuard tubeId{kernel::StoreShape(tube)};
+    const kernel::detail::ShapeGuard rearId{kernel::StoreShape(rear)};
+    const kernel::ContactStopTarget curved{tubeId.handle, {}, {}};
+    const kernel::ContactStopTarget planar{rearId.handle, {}, {}};
+    const std::vector<std::vector<kernel::ContactStopTarget>> plans{{curved}, {curved, planar}, {planar, curved}};
+
+    const auto switchX = std::sqrt(radius * radius - cylinderHeight * cylinderHeight);
+    const auto integralToSwitch = .5 * (switchX * cylinderHeight
+        + radius * radius * std::asin(switchX / radius));
+    // The closer root is behind the start for |x| < switchX.
+    const auto tubeVolume = 3. * (4. * cylinderHeight + 4. * integralToSwitch
+        - .5 * std::numbers::pi * radius * radius);
+    for (const auto& stops : plans) {
+        const double freeEnd = stops.size() == 1 ? requested : 3.5;
+        for (const auto operation : {Operation::Extrusion, Operation::Thickness}) {
+            const auto built = Run(operation, sourceId.handle, stops, requested);
+            Require(built.HasValue(), FailureOf(built));
+            const kernel::detail::ShapeGuard result{built.Value()};
+            const auto check = kernel::CheckSolidForExport(result.handle, 1e-6);
+            Require(check.HasValue() && check.Value().Ok(), "closed native part around the finite cylinder");
+            RequireNear(check.Value().volumeMm3, 18. * freeEnd + tubeVolume, 1e-6,
+                "material ends at the first forward cylindrical root");
+
+            TopoDS_Shape solid;
+            Require(kernel::LookupShape(result.handle, solid), "read the contact result");
+            BRepClass3d_SolidClassifier material(solid);
+            for (double x : {-2.5, -2.05, -1.98, -1.935, -1.7, -.3, 0., .6, 1.79, 1.933, 1.978, 2.04, 2.4}) {
+                for (double y : {.5, 1.4, 2.5, 3.6, 4.5}) {
+                    double end = freeEnd;
+                    if (y > 1. && y < 4. && std::abs(x) < radius) {
+                        const double span = std::sqrt(radius * radius - x * x);
+                        end = cylinderHeight + (std::abs(x) < switchX ? span : -span);
+                    }
+                    material.Perform(gp_Pnt(x, y, end * .75), 1e-7);
+                    Require(material.State() == TopAbs_IN, "keep material before the stop and outside the finite ends");
+                    material.Perform(gp_Pnt(x, y, (end + requested + 1e-5) * .5), 1e-7);
+                    Require(material.State() == TopAbs_OUT, "remove all material past the first forward stop");
+                }
+            }
+        }
+    }
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, CertifiedBooleanCutRejectsRearMaterial)
 {
     const auto source = TestFace(ShapeKind::Plane,0,10,0);

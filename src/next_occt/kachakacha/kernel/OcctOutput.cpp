@@ -9,8 +9,9 @@
 #include <algorithm>
 #include <cmath>
 #include <array>
+#include <functional>
 #include <iomanip>
-#include <map>
+#include <unordered_map>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -21,7 +22,6 @@
 #include "kachakacha/kernel/OcctBoundaryCurves.h"
 #include "kachakacha/kernel/OcctStlPlanarTips.h"
 #include "kachakacha/kernel/OcctStepRoundTrip.h"
-#include <functional>
 #include <set>
 #include <BRepTools.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -154,12 +154,26 @@ std::vector<StlTriangle> StlTriangles(const modeling::ShapeMesh& mesh,
     }
     return result;
 }
+struct StlKeyHash {
+    template<class Value, std::size_t Size>
+    std::size_t operator()(const std::array<Value, Size>& key) const
+    {
+        std::size_t hash = 0;
+        for (const auto value : key)
+            hash ^= std::hash<Value>{}(value) + static_cast<std::size_t>(0x9e3779b97f4a7c15ULL)
+                + (hash << 6) + (hash >> 2);
+        return hash;
+    }
+};
+
 std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles) {
     // Check the exact float coordinates that will be serialized, per input part.
     // B-Rep validity alone can miss a boundary pinched along a coincident edge.
-    std::map<std::array<double,3>,std::size_t> vertices;
+    std::unordered_map<std::array<double,3>,std::size_t,StlKeyHash> vertices;
+    vertices.reserve(triangles.size()/2);
     struct Use {int count=0;int orientation=0;};
-    std::map<std::array<std::size_t,2>,Use> edges;
+    std::unordered_map<std::array<std::size_t,2>,Use,StlKeyHash> edges;
+    edges.reserve(triangles.size()+triangles.size()/2);
     double volume=0;
     for(const auto& triangle:triangles) {
         std::array<std::size_t,3> ids;

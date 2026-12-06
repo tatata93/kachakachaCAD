@@ -55,7 +55,7 @@ bool AccessibleTreeRows(V2MainWindow& window) {
     auto* b=new QTreeWidgetItem(root,{QStringLiteral("子グループ")});
     for(int i=0;i<2190;++i){auto* row=new QTreeWidgetItem(i<2000?a:b,{QString::number(i),QStringLiteral("ワイヤー")});
         row->setFlags(row->flags()|Qt::ItemIsUserCheckable);row->setCheckState(0,Qt::Checked);}
-    tree.expandAll();tree.show();tree.doItemsLayout();
+    tree.expandAll();tree.show();tree.RefreshAccessibleLayout();
     const auto check=[&](const char* phase) {
         auto* accessible=QAccessible::queryAccessibleInterface(&tree);
         if(!Explain(phase,accessible&&accessible->tableInterface()))return false;
@@ -70,12 +70,30 @@ bool AccessibleTreeRows(V2MainWindow& window) {
     if(!check("initial live accessible rows"))return false;
     a->setExpanded(false);if(!check("collapsed tree never reuses hidden row ordinals"))return false;
     a->setExpanded(true);if(!check("expanded tree retains matching accessible rows"))return false;
-    a->setHidden(true);tree.doItemsLayout();if(!check("hidden group drops its old accessible row identities"))return false;
-    a->setHidden(false);tree.doItemsLayout();if(!check("showing a group recreates matching accessible rows"))return false;
-    for(int i=0;i<72;++i)b->addChild(a->takeChild(0));tree.doItemsLayout();
+    a->setHidden(true);tree.RefreshAccessibleLayout();if(!check("hidden group drops its old accessible row identities"))return false;
+    a->setHidden(false);tree.RefreshAccessibleLayout();if(!check("showing a group recreates matching accessible rows"))return false;
+    for(int i=0;i<72;++i)b->addChild(a->takeChild(0));tree.RefreshAccessibleLayout();
     if(!check("moving many rows drops invalid accessible model indexes"))return false;
     for(int i=0;i<a->childCount();++i)a->child(i)->setCheckState(0,Qt::Unchecked);
     return check("bulk check-state changes preserve live accessible rows");
+}
+
+bool AccessibleCellDuringLayout(V2MainWindow& window) {
+    V2EntityTree tree(&window);tree.setColumnCount(2);tree.setColumnHidden(1,true);
+    auto* root=new QTreeWidgetItem(&tree,{QStringLiteral("文書")});
+    auto* group=new QTreeWidgetItem(root,{QStringLiteral("左側面外")});
+    for(int i=0;i<72;++i)new QTreeWidgetItem(group,{QString::number(i)});
+    tree.expandAll();tree.show();tree.RefreshAccessibleLayout();
+    auto* accessible=QAccessible::queryAccessibleInterface(&tree);
+    auto* cell=accessible?accessible->child(2):nullptr;if(!cell)return false;
+    const auto id=QAccessible::uniqueId(cell);
+    group->setHidden(true); // Queues a layout, just before an external cell query.
+    (void)cell->rect();
+    if(!Explain("a pending layout cannot delete the cell during its own rectangle query",
+        QAccessible::accessibleInterface(id)==cell))return false;
+    (void)cell->state();tree.RefreshAccessibleLayout();
+    return Explain("explicit visibility refresh leaves a valid current accessible cell",
+        accessible->child(2)&&accessible->child(2)->isValid());
 }
 
 bool BulkSelectionRestore(V2MainWindow& window) {
@@ -727,6 +745,7 @@ bool FolderMenuStable(V2MainWindow& w){
 
 std::vector<SelfTestCase> ExplorerUpdateCases(){return {{"HP-PERF-04 mesh display cycles retain exact surface image",MeshDisplayCycle},
     {"HP-XP-A11Y bulk tree changes preserve accessible row identities",AccessibleTreeRows},
+    {"HP-XP-LAYOUT accessible cell queries cannot dispose themselves",AccessibleCellDuringLayout},
     {"HP-XP-BULK selection restoration is batched and keeps all rows",BulkSelectionRestore},
     {"HP-XP-BEADS bulk wire selection and child folder move preserve geometry",BulkWireGroupMove},
     {"HP-XP-GENERATED type folders preserve other outputs Undo and reload",GeneratedCategories},

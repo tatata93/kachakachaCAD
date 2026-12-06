@@ -133,10 +133,13 @@ void V2EntityTree::EndRebuild() {
     }
     selectionModel()->select(selected,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     if(auto* item=FindKey(currentKey_))setCurrentItem(item,0,QItemSelectionModel::NoUpdate);
+    RefreshAccessibleLayout();
     verticalScrollBar()->setValue(scroll_);
-    InvalidateAccessibleRows(*this);
 }
-void V2EntityTree::doItemsLayout() {
+void V2EntityTree::RefreshAccessibleLayout() {
+    // Do not override doItemsLayout: a cell's rect()/state() can invoke it.
+    // Resetting the cache there would delete that cell during its own query.
+    // Finish this explicit mutation before a client can fetch new cell objects.
     InvalidateAccessibleRows(*this);
     QTreeWidget::doItemsLayout();
     InvalidateAccessibleRows(*this);

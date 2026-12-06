@@ -69,6 +69,7 @@ struct MeshMeasure {
 struct SelectedExport {
     //! 中身の塊の数。選んだ数と一致していなければならない。
     std::size_t componentCount = 0;
+    //! 出力した閉ソリッドの合計体積。面だけの出力では 0。
     double totalVolumeMm3 = 0.0;
     //! 出力の中身。
     std::string content;

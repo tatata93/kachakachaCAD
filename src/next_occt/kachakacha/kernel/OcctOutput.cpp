@@ -704,10 +704,6 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
                 "閉鎖性・内外の向き・自己交差を確認してください。"));
             if (volumeMm3) volume += std::abs(check.Value().volumeMm3);
             internalFaces = StlInternalFaces(shape);
-        } else if (volumeMm3) {
-            GProp_GProps properties;
-            detail::VolumeProperties(shape, properties);
-            volume += std::abs(properties.Mass());
         }
 #endif
         const auto mesh=BuildShapeMesh(handle,deflection);

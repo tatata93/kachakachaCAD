@@ -50,6 +50,7 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS.hxx>
 #include <BRep_Tool.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <STEPControl_Reader.hxx>
@@ -537,6 +538,31 @@ KACHA_V2_TEST(kernel_export, 選んだ部材だけをSTLへ出す)
     Require(exported.Value().content.size() > 84, "中身がある");
     const double expected = 10.0 * 10.0 * 10.0 + 13.0 * 10.0 * 10.0;
     RequireNear(exported.Value().totalVolumeMm3, expected, 1e-6, "選んだ2つぶん");
+}
+
+KACHA_V2_TEST(kernel_export, stl_selection_measures_only_solids)
+{
+    using kachakacha::v2::kernel::BuildBinaryStlForSelection;
+    using kachakacha::v2::kernel::OutputStl;
+    using kachakacha::v2::kernel::StoreShape;
+    ClearShapeCache();
+    const gp_Ax2 axis(gp_Pnt(0.0, 0.0, 20.0), gp_Dir(0.0, 0.0, 1.0));
+    BRepPrimAPI_MakeCylinder cylinder(axis, 6.0, 8.0);
+    const auto face = StoreShape(cylinder.Face());
+    const auto box = MakeBox(10.0, 10.0, 10.0);
+    const auto preview = BuildBinaryStlForSelection({face}, 0.05);
+    const auto faceMesh = OutputStl({face}, 0.05);
+    Require(preview.HasValue() && faceMesh.HasValue(), "an open face can still be exported");
+    RequireEqual(preview.Value().content, faceMesh.Value(), "the face mesh bytes are identical");
+    Require(preview.Value().componentCount == 1, "the face is counted");
+    RequireNear(preview.Value().totalVolumeMm3, 0.0, 1e-10, "an open face encloses no volume");
+
+    const auto mixed = BuildBinaryStlForSelection({face, box}, 0.05);
+    const auto raw = OutputStl({face, box}, 0.05);
+    Require(mixed.HasValue() && raw.HasValue(), "the selected face and solid are both written");
+    Require(mixed.Value().componentCount == 2, "both shapes are counted");
+    RequireEqual(mixed.Value().content, raw.Value(), "the mesh bytes are identical");
+    RequireNear(mixed.Value().totalVolumeMm3, 1000.0, 1e-8, "only the solid adds volume");
 }
 
 KACHA_V2_TEST(kernel_export, 1つも選ばなければ出さずに断る)

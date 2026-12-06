@@ -24,7 +24,7 @@ namespace kachakacha::v2::kernel {
 [[nodiscard]] base::Result<std::string> OutputStl(const std::vector<modeling::KernelShapeHandle>& shapes,double deflection);
 
 namespace detail {
-// Computes the selection's volume in the same pass as the STL export checks.
+// Totals the validated solid volumes in the same pass as the STL export checks.
 [[nodiscard]] base::Result<std::string> OutputStlWithVolume(
     const std::vector<modeling::KernelShapeHandle>& shapes, double deflection, double& volumeMm3);
 }

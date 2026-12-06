@@ -41,7 +41,7 @@ std::string StoredSweptMaterialNotes(const kachakacha::v2::document::Document& d
         const auto* entity=document.FindEntity(id);
         if(!entity||!entity->manufacturing||entity->manufacturing->note.find("THK-010")==std::string::npos)continue;
         if(!notes.empty())notes+='\n';
-        notes+=entity->displayName+" 警告: "+entity->manufacturing->note;
+        notes+=entity->displayName+" 作成時の警告: "+entity->manufacturing->note;
     }
     return notes;
 }

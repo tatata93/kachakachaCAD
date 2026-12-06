@@ -16,6 +16,12 @@
 #include <QLabel>
 #include <QPixmap>
 #include <QString>
+#include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
+#include <QPoint>
+#include <QRect>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <cmath>
 
 namespace kachakacha::v2::selftest {
@@ -57,6 +63,13 @@ bool Capture(V2MainWindow& w,const char* name)
     QApplication::processEvents();
     return dir.mkpath(".")&&w.grab().save(dir.filePath(QString::fromUtf8(name)+".png"));
 }
+bool SavedWarningTooltip(V2MainWindow& w)
+{
+    for(auto* tree:w.findChildren<QTreeWidget*>())for(QTreeWidgetItemIterator row(tree);*row;++row)
+        if((*row)->toolTip(0).contains(QStringLiteral("THK-010"))
+            &&(*row)->toolTip(0).contains(QStringLiteral("均一")))return true;
+    return false;
+}
 bool CheckHistoryAndSave(V2MainWindow& w,const char* file)
 {
     const auto id=MaterialPart(w);if(!Explain("warning saved on the created material part",!id.IsNil()))return false;
@@ -74,7 +87,8 @@ bool CheckHistoryAndSave(V2MainWindow& w,const char* file)
         &&MaterialPart(w)==id&&w.RebuildProblems().isEmpty()))return false;
     w.Viewport().SetSelection(selection);w.RefreshPartDock();
     return Explain("selecting the saved part shows its warning",w.PartDock().SelectionText().contains(QStringLiteral("THK-010"))
-        &&w.PartDock().SelectionText().contains(QStringLiteral("均一")))&&Capture(w,file);
+        &&w.PartDock().SelectionText().contains(QStringLiteral("均一")))
+        &&Explain("saved part warning is also readable from the model tree",SavedWarningTooltip(w))&&Capture(w,file);
 }
 bool CaseThicken(V2MainWindow& w,bool independent)
 {
@@ -89,6 +103,12 @@ bool CaseThicken(V2MainWindow& w,bool independent)
     QApplication::processEvents();
     if(!Explain("preview warns about crossing the focal axis",w.ThickenDock().StatusTextJa().contains(QStringLiteral("自己交差"))
         &&w.ThickenDock().StatusTextJa().contains(QStringLiteral("均一"))))return false;
+    amount->setValue(.5);QApplication::processEvents();
+    if(!Explain("ordinary thickness does not retain an old crossing warning",
+        !w.ThickenDock().StatusTextJa().contains(QStringLiteral("自己交差"))))return false;
+    amount->setValue(2.5);QApplication::processEvents();
+    if(!Explain("retained thickening preview restores its warning",
+        w.ThickenDock().StatusTextJa().contains(QStringLiteral("自己交差"))))return false;
     if(!Capture(w,independent?"thicken-independent-preview":"thicken-dependent-preview"))return false;
     if(!Explain("confirm uses the same preview",w.ThickenDock().ClickConfirm()))return false;
     if(!Explain("confirmation keeps the warning visible",w.StatusText().contains(QStringLiteral("THK-010"))))return false;
@@ -106,6 +126,17 @@ bool CaseExtrude(V2MainWindow& w)
     if(!Explain("crossing sweep preview warns",result&&result->text().contains(QStringLiteral("自己交差"))))return false;
     w.ApplyExtrudeChoice(choice); // Reuses the retained native preview.
     if(!Explain("cached preview keeps its warning",result->text().contains(QStringLiteral("自己交差"))))return false;
+    auto* warning=w.findChild<QLabel*>("extrudeMaterialWarning");
+    auto* scroll=w.findChild<QScrollArea*>("extrudeSettingsScroll");
+    if(!Explain("crossing warning is visible before confirmation",warning&&warning->isVisible()
+        &&warning->text().contains(QStringLiteral("均一"))
+        &&w.rect().contains(QRect(warning->mapTo(&w,QPoint(0,0)),warning->size()))))return false;
+    if(!scroll)return false;
+    const auto position=warning->mapTo(&w,QPoint(0,0));
+    scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());QApplication::processEvents();
+    if(!Explain("warning stays visible when the settings are scrolled",warning->isVisible()
+        &&warning->mapTo(&w,QPoint(0,0))==position))return false;
+    scroll->verticalScrollBar()->setValue(0);QApplication::processEvents();
     if(!Capture(w,"extrude-cached-warning-preview"))return false;
     w.ExtrudeDock().PressConfirm();
     return CheckHistoryAndSave(w,"swept-material-extrude.kcd2");

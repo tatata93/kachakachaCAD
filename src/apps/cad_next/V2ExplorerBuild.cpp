@@ -13,6 +13,7 @@
 #include "V2DocumentTiming.h"
 #include "V2EntityTree.h"
 #include "V2TreeIcons.h"
+#include "V2SweptMaterialNote.h"
 
 #include "kachakacha/app/ExplorerModel.h"
 #include "kachakacha/app/OriginPlanes.h"
@@ -245,6 +246,8 @@ QTreeWidgetItem* V2MainWindow::AddEntityRow(QTreeWidgetItem* parent,
     const QString name = entity.displayName.empty() ? QStringLiteral("(名前なし)")
                                                     : QString::fromUtf8(entity.displayName.c_str());
     item->setText(0, name);
+    const auto notes=v2ui::StoredSweptMaterialNotes(session_->GetDocument(),{entity.id});
+    if(!notes.empty())item->setToolTip(0,QString::fromStdString(notes));
     item->setText(1, QString::fromUtf8(
         std::string(kachakacha::v2::app::ExplorerKindNameJa(entity.kind)).c_str()));
     item->setIcon(0, V2EntityTreeIcon(entity.kind));

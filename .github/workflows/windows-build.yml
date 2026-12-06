@@ -78,6 +78,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PATH = "C:/occt-install/win64/vc14/bin;$env:PATH"
+          $env:KACHACAD_VERIFICATION_RUN_DIR = Join-Path (Get-Location) "out/verification/ctest-package-ci-${{ github.run_id }}"
           $listing = & ctest --test-dir build -N -R '^v2_' 2>&1
           $found = ([regex]::Matches(($listing -join "`n"), 'Test\s+#\d+')).Count
           Write-Host "v2 tests found: $found"
@@ -131,6 +132,25 @@ jobs:
         with:
           name: kachakachaCAD-windows-x64-${{ github.run_id }}
           path: kachakachaCAD-windows-x64.zip
+
+      - name: Upload tested V2 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: kachakachaCAD-v2-tested-${{ github.run_id }}
+          path: out/verification/ctest-package-*/package.zip
+          if-no-files-found: error
+
+      - name: Upload V2 verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: kachakachaCAD-v2-evidence-${{ github.run_id }}
+          path: |
+            out/verification/ctest-package-*/selftest-*.json
+            out/verification/ctest-package-*/package/ui-results.json
+            out/verification/ctest-package-*/desktop-startup-package/*.json
+            build/desktop-startup/*.json
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: error
 
       - name: Publish rolling release
         if: github.ref == 'refs/heads/main'

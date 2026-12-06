@@ -872,9 +872,11 @@ try {
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, double tolerance, double thickness);
 
+enum class ContactHandling { Trim, RequireClear };
+
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
-    double fallbackThickness = 0)
+    double fallbackThickness = 0, ContactHandling handling = ContactHandling::Trim)
 {
     using Result = base::Result<StoppedShape>;
     StoppedShape result{nominal};
@@ -934,6 +936,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             if (contact == Contact::None) continue;
             if (contact == Contact::Failed)
                 return Result::Failure(ContactFailure("停止面と生成範囲の交差を計算できません。", {target.owner}));
+            if (handling == ContactHandling::RequireClear)
+                return Result::Failure(ContactFailure("平面で止めた後も別の停止面に接触しています。", {target.owner}));
             AddContactOwner(contactOwners, target.owner);
             if (!makesShadow) {
                 separators.push_back(face);
@@ -1031,10 +1035,11 @@ std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& st
     if (planes.empty() || remaining.empty()) return {};
     const auto stopped = TrimAtContacts(stock, source, {}, planes, tolerance, thickness);
     if (!stopped.HasValue() || !stopped.Value().changed) return {};
-    // The planes can make other stops unreachable. The residual pass checks
-    // each trimmed face for interior contact and each solid for material overlap.
-    // Use the candidate only when that pass returns the very same stock.
-    const auto residual = TrimAtContacts(stopped.Value().shape, source, {}, remaining, tolerance);
+    // The candidate is usable only when the remaining stops leave this stock
+    // intact. A positive interior contact already disqualifies it; when no
+    // face is hit, still check whole-solid overlap in FinalizeContactStop.
+    const auto residual = TrimAtContacts(stopped.Value().shape, source, {}, remaining, tolerance,
+        0, ContactHandling::RequireClear);
     if (!residual.HasValue() || residual.Value().changed || !residual.Value().shape.IsSame(stopped.Value().shape)) return {};
     return stopped.Value();
 } catch (const Standard_Failure&) {

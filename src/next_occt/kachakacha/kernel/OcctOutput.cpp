@@ -33,11 +33,16 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <ShapeUpgrade_ShapeDivideContinuity.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepCheck_Shell.hxx>
 #include <BRep_Tool.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
 #include <Geom_Surface.hxx>
 #include <STEPControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <StepData_Protocol.hxx>
+#include <StepData_StepModel.hxx>
+#include <StepData_StepWriter.hxx>
+#include <XSControl_WorkSession.hxx>
 #include <ShapeAnalysis_ShapeTolerance.hxx>
 #include <Standard_Failure.hxx>
 #include <BRepGProp.hxx>
@@ -56,6 +61,8 @@
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Edge.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Shell.hxx>
 #include <TopoDS_Shape.hxx>
 #include <gp_Ax3.hxx>
 #include <gp_Dir.hxx>
@@ -296,25 +303,13 @@ void CacheStep(const std::string& key, const std::string& content) {
     }
     entries.push_back({key, content});
 }
-bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
-    STEPControl_Writer& writer, const std::vector<detail::StepSourceEdge>& edges, std::string& reason) {
-    try {
-    if(!source.count)return true; // Explicit surface/curve exports remain supported.
-    STEPControl_Reader reader;std::istringstream in(content);
-    if(reader.ReadStream("output-validation.step",in)!=IFSelect_RetDone||!reader.TransferRoots())return false;
-    std::optional<detail::StepSourceEdges> originalEdges;
-    std::set<int> remeasuredGroups;
-    auto recoverVolume = [&](const TopoDS_Shape& solid) -> std::optional<double> {
-        if (edges.empty()) return std::nullopt;
-        if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
-        return detail::MeasureCertifiedStepVolume(reader, solid, *originalEdges, remeasuredGroups);
-    };
-    StepSolidFacts restored;
-    restored.Add(reader.OneShape(), nullptr, recoverVolume);
-    reason="valid="+std::to_string(restored.valid)+" solids="+std::to_string(source.count)+"/"+std::to_string(restored.count)
-        +" volume="+std::to_string(source.volume)+"/"+std::to_string(restored.volume);
-    if(!restored.valid||restored.count!=source.count
-        ||std::abs(restored.volume-source.volume)>std::max(.001,source.volume*1e-5))return false;
+bool StepVolumesAgree(double sourceVolume, double restoredVolume)
+{
+    return std::abs(restoredVolume-sourceVolume)<=std::max(.001,sourceVolume*1e-5);
+}
+
+bool StepBoundsAgree(const StepSolidFacts& source, const StepSolidFacts& restored, std::string& reason)
+{
     source.MeasureBounds();restored.MeasureBounds();
     double a[6],b[6];source.bounds.Get(a[0],a[1],a[2],a[3],a[4],a[5]);
     restored.bounds.Get(b[0],b[1],b[2],b[3],b[4],b[5]);
@@ -338,11 +333,78 @@ bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
         }
     }
     return true;
+}
+
+bool StepComponentsAgree(const StepSolidFacts& source, const StepSolidFacts& restored, std::string& reason)
+{
+    for (std::size_t i=0; i<source.solids.size(); ++i) {
+        TopoDS_Iterator shells(restored.solids[i]);
+        if (!shells.More()) return false;
+        for (; shells.More(); shells.Next()) {
+            if (shells.Value().ShapeType()!=TopAbs_SHELL
+                || BRepCheck_Shell(TopoDS::Shell(shells.Value())).Closed(false)!=BRepCheck_NoError) {
+                reason+=" open shell in solid "+std::to_string(i+1);
+                return false;
+            }
+        }
+        // The compound is visited in transfer order. Require each occurrence
+        // to pass independently so opposite volume changes cannot cancel.
+        if (source.solids.size()==1) return true;
+        StepSolidFacts before, after;
+        before.Add(source.solids[i]);
+        after.Add(restored.solids[i]);
+        std::string boundsReason;
+        if (!before.valid || !after.valid || !StepVolumesAgree(before.volume,after.volume)
+            || !StepBoundsAgree(before,after,boundsReason)) {
+            reason+=" solid "+std::to_string(i+1)+" volume="+std::to_string(before.volume)
+                +"/"+std::to_string(after.volume)+boundsReason;
+            return false;
+        }
+    }
+    return true;
+}
+
+enum class StepRealPrecision { Default, RoundTrip };
+
+bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
+    STEPControl_Writer& writer, const std::vector<detail::StepSourceEdge>& edges, std::string& reason,
+    StepRealPrecision precision=StepRealPrecision::Default) {
+    try {
+    if(!source.count)return true; // Explicit surface/curve exports remain supported.
+    STEPControl_Reader reader;std::istringstream in(content);
+    if(reader.ReadStream("output-validation.step",in)!=IFSelect_RetDone||!reader.TransferRoots())return false;
+    std::optional<detail::StepSourceEdges> originalEdges;
+    std::set<int> remeasuredGroups;
+    auto recoverVolume = [&](const TopoDS_Shape& solid) -> std::optional<double> {
+        if (edges.empty()) return std::nullopt;
+        if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
+        return detail::MeasureCertifiedStepVolume(reader, solid, *originalEdges, remeasuredGroups);
+    };
+    StepSolidFacts restored;
+    restored.Add(reader.OneShape(), nullptr, recoverVolume);
+    reason="valid="+std::to_string(restored.valid)+" solids="+std::to_string(source.count)+"/"+std::to_string(restored.count)
+        +" volume="+std::to_string(source.volume)+"/"+std::to_string(restored.volume);
+    return restored.valid && restored.count==source.count && StepVolumesAgree(source.volume,restored.volume)
+        && StepBoundsAgree(source,restored,reason)
+        && (precision==StepRealPrecision::Default || StepComponentsAgree(source,restored,reason));
     }catch(const Standard_Failure& failure){reason=failure.GetMessageString();return false;}
 }
 
+bool WriteStepText(STEPControl_Writer& writer, std::ostream& out, StepRealPrecision precision)
+{
+    if (precision==StepRealPrecision::Default) return writer.WriteStream(out)==IFSelect_RetDone;
+    const auto protocol=occ::down_cast<StepData_Protocol>(writer.WS()->Protocol());
+    if (protocol.IsNull()) return false;
+    StepData_StepWriter precise(writer.Model());
+    // A double needs up to seventeen significant digits to survive the
+    // decimal transfer. Keep the library's default format on the normal path.
+    precise.FloatWriter().SetFormat("%.16E");
+    precise.SendModel(protocol);
+    return precise.Print(out) && out.good();
+}
+
 std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shapes, bool divide,
-    const StepSolidFacts& source, std::string& reason) {
+    const StepSolidFacts& source, std::string& reason, StepRealPrecision precision=StepRealPrecision::Default) {
     STEPControl_Writer writer;
     BRep_Builder builder;TopoDS_Compound selection;builder.MakeCompound(selection);
     TopoDS_Shape single;
@@ -372,9 +434,9 @@ std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shap
     const auto edges = divide ? std::vector<detail::StepSourceEdge>{} : detail::CollectStepSourceEdges(forest);
     if (writer.Transfer(forest, STEPControl_AsIs) != IFSelect_RetDone) return std::nullopt;
     std::ostringstream out;
-    if (writer.WriteStream(out) != IFSelect_RetDone) return std::nullopt;
+    if (!WriteStepText(writer,out,precision)) return std::nullopt;
     auto content = std::move(out).str();
-    if (!StepRetainsSolids(content, source, writer, edges, reason)) return std::string{};
+    if (!StepRetainsSolids(content, source, writer, edges, reason, precision)) return std::string{};
     return content;
 }
 
@@ -551,6 +613,10 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 // STEP translation. Reconcile them on an export copy and keep the original checks.
                 const auto repaired = ReparameterizeStepBoundaries(shapes);
                 if (!repaired.empty()) content = CheckedStepText(repaired, false, source, reason);
+                if (!content || content->empty()) {
+                    const auto& candidates = repaired.empty() ? shapes : repaired;
+                    content = CheckedStepText(candidates, false, source, reason, StepRealPrecision::RoundTrip);
+                }
             }
             if (!content || content->empty()) return Result<std::string>::Failure(base::MakeError(
             "EXP-P003","STEPを再読込すると立体の形または閉鎖性が変わります。",

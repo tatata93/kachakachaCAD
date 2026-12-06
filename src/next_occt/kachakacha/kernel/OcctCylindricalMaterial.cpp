@@ -33,6 +33,7 @@ std::optional<TopoDS_Shape> CylindricalNormalMaterial(const TopoDS_Shape& source
         // union of ALL signed normal segments, including the disk at zero.
         const double outer=std::max(std::abs(a),std::abs(b));
         const double inner=a*b<=0?0:std::min(std::abs(a),std::abs(b));
+        if(inner>0&&inner<=tolerance)return {}; // Do not silently fill a sub-tolerance cavity.
         if(!(outer-inner>tolerance)||!(v1-v0>tolerance))return {};
         const gp_Ax2 axis(cylinder.Location().Translated(gp_Vec(cylinder.Axis().Direction())*v0),
             cylinder.Axis().Direction(),cylinder.XAxis().Direction());

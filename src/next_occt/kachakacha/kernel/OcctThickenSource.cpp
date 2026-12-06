@@ -129,7 +129,7 @@ bool CoversOnce(Intervals spans, double first, double last)
     return !spans.empty() && std::abs(end-last)<=epsilon;
 }
 
-bool CompleteRectangle(const TopoDS_Face& face, const Domain& d)
+bool CompleteRectangle(const TopoDS_Face& face, const Domain& d, bool allowDegenerateEdges = false)
 {
     int wires=0;for(TopExp_Explorer e(face,TopAbs_WIRE);e.More();e.Next())++wires;
     if(wires!=1)return false;
@@ -138,7 +138,7 @@ bool CompleteRectangle(const TopoDS_Face& face, const Domain& d)
     const double ev=std::max(1e-12,(d.v1-d.v0)*1e-12);
     for(TopExp_Explorer e(face,TopAbs_EDGE);e.More();e.Next()) {
         const auto edge=TopoDS::Edge(e.Current());
-        if(BRep_Tool::Degenerated(edge))return false;
+        if(BRep_Tool::Degenerated(edge)&&!allowDegenerateEdges)return false;
         BRepAdaptor_Curve2d curve(edge,face);
         // A bounding box, equal area or sampled points cannot prove a trim.
         // An affine pcurve stays on its complete side, including between nodes.
@@ -161,10 +161,10 @@ bool CompleteRectangle(const TopoDS_Face& face, const Domain& d)
 
 }
 
-bool IsCompleteRectangularFace(const TopoDS_Face& face)
+bool IsCompleteRectangularFace(const TopoDS_Face& face, bool allowDegenerateEdges)
 {
     Domain d;BRepTools::UVBounds(face,d.u0,d.u1,d.v0,d.v1);
-    return std::isfinite(d.u0+d.u1+d.v0+d.v1)&&d.u1>d.u0&&d.v1>d.v0&&CompleteRectangle(face,d);
+    return std::isfinite(d.u0+d.u1+d.v0+d.v1)&&d.u1>d.u0&&d.v1>d.v0&&CompleteRectangle(face,d,allowDegenerateEdges);
 }
 
 std::optional<TopoDS_Shape> CanonicalRectangularThickenFace(const TopoDS_Shape& source,

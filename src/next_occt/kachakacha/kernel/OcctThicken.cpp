@@ -304,7 +304,7 @@ std::optional<ThickenedSolid> MaterialThickness(const TopoDS_Shape& source,doubl
     // it (e.g. crossing a cylinder axis). A shell-only reconstruction cannot
     // invent that missing boundary. Use a proved radial construction there.
     const bool focal=FindOffsetFocalPoint(source,first,last).has_value();
-    const auto solid=focal?detail::CylindricalNormalMaterial(source,first,last,tolerance.modelLinearMm)
+    const auto solid=focal?detail::RadialNormalMaterial(source,first,last,tolerance.modelLinearMm)
         :detail::NativeNormalMaterial(source,first,last,tolerance.modelLinearMm);
     if(!solid)return {};
     int components=0;for(TopExp_Explorer s(*solid,TopAbs_SOLID);s.More();s.Next())++components;

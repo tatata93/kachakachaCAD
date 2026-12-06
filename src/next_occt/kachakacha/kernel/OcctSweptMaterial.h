@@ -27,6 +27,8 @@ struct SurfaceSweepMaterial {
     const TopoDS_Shape& source, const gp_Vec& travel, double tolerance);
 [[nodiscard]] std::optional<TopoDS_Shape> CylindricalNormalMaterial(
     const TopoDS_Shape& source, double first, double last, double tolerance);
+[[nodiscard]] std::optional<TopoDS_Shape> RadialNormalMaterial(
+    const TopoDS_Shape& source, double first, double last, double tolerance);
 [[nodiscard]] std::optional<TopoDS_Shape> NativeNormalMaterial(
     const TopoDS_Shape& source, double first, double last, double tolerance);
 [[nodiscard]] base::Diagnostic SweptMaterialWarning();

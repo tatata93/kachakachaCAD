@@ -11,6 +11,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -21,6 +22,8 @@
 #include <Geom_BezierCurve.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_CylindricalSurface.hxx>
+#include <Geom_SphericalSurface.hxx>
+#include <Geom_ToroidalSurface.hxx>
 #include <GCE2d_MakeSegment.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepLib.hxx>
@@ -186,6 +189,157 @@ KACHA_V2_TEST(swept_material, a_trimmed_folded_sweep_uses_holes_as_material_boun
         if(state!=TopAbs_ON&&(state==TopAbs_IN)!=(hit.IsDone()&&hit.NbPnt()>0))++mismatches;
     }
     Require(mismatches==0,"5280 independent occupancy checks include hole positions");
+}
+KACHA_V2_TEST(swept_material, spherical_normal_material_crosses_the_center_without_inventing_a_cavity)
+{
+    const double pi=std::acos(-1.);
+    const occ::handle<Geom_Surface> support=new Geom_SphericalSurface(gp_Ax3(),2.);
+    const auto face=BRepBuilderAPI_MakeFace(support,0,2*pi,-pi/2,pi/2,1e-7).Face();
+    for(bool reverse:{false,true})for(double amount:{.5,2.,2.5,5.}) {
+        auto oriented=face;if(reverse)oriented.Reverse();
+        const auto made=kernel::detail::RadialNormalMaterial(oriented,0,reverse?amount:-amount,1e-6);
+        Require(made.has_value(),"complete sphere normal material including the focal center");
+        const double inner=amount<2?2-amount:0.,outer=std::max(2.,std::abs(2-amount));
+        CheckVolumeAndExports(*made,4*pi/3*(outer*outer*outer-inner*inner*inner));
+        Require(BRepClass3d_SolidClassifier(*made,gp_Pnt(0,0,0),1e-7).State()==(amount<2?TopAbs_OUT:TopAbs_IN),
+            "spherical cavity closes only when the normal interval reaches the center");
+    }
+    const auto h=kernel::StoreShape(face);
+    const auto made=kernel::ThickenSurface(h,2.5,fabrication::ThicknessPlacement::Inside,{});
+    Require(made.HasValue(),made.FirstMessageJa());
+    Require(made.Value().thicknessMm==2.5&&!made.Diagnostics().empty(),"public spherical fallback keeps travel and warning");
+    kernel::ReleaseShape(made.Value().handle);kernel::ReleaseShape(h);
+}
+KACHA_V2_TEST(swept_material, torus_inside_normal_image_has_correct_volume_before_and_after_both_axes)
+{
+    const double pi=std::acos(-1.),major=2.;
+    const occ::handle<Geom_Surface> support=new Geom_ToroidalSurface(gp_Ax3(),major,1.);
+    const auto face=BRepBuilderAPI_MakeFace(support,0,2*pi,0,2*pi,1e-7).Face();
+    std::ostringstream before,after;BRepTools::Write(face,before);
+    for(double amount:{.5,1.,1.5,2.9,3.,3.1,5.,7.}) {
+        const auto made=kernel::detail::RadialNormalMaterial(face,0,-amount,1e-6);
+        Require(made.has_value(),"complete torus normal image is an exportable solid");
+        const double inner=amount<1?1-amount:0.,outer=std::max(1.,std::abs(1-amount));
+        double expected=2*pi*pi*major*(outer*outer-inner*inner);
+        if(outer>major) {
+            const double h=std::sqrt(outer*outer-major*major);
+            const double area=outer*outer*(pi/2+std::asin(major/outer))+major*h;
+            expected=2*pi*(major*area+2./3*h*h*h);
+        }
+        CheckVolumeAndExports(*made,expected);
+        int wrong=0;
+        for(int x=0;x<12;++x)for(int y=0;y<12;++y)for(int z=0;z<15;++z) {
+            const gp_Pnt p((x+.237)/12*2*(major+outer)-(major+outer),
+                (y+.371)/12*2*(major+outer)-(major+outer),(z+.127)/15*2*outer-outer);
+            const double rho=std::hypot(p.X(),p.Y());
+            const double near=std::hypot(rho-major,p.Z()),far=std::hypot(rho+major,p.Z());
+            const bool material=(near>=inner&&near<=outer)||(far>=inner&&far<=outer);
+            const auto state=BRepClass3d_SolidClassifier(*made,p,1e-7).State();
+            if(state!=TopAbs_ON&&(state==TopAbs_IN)!=material)++wrong;
+        }
+        Require(wrong==0,"2160 independent toroidal normal-segment material points");
+    }
+    BRepTools::Write(face,after);Require(before.str()==after.str(),"torus source BRep is unchanged");
+}
+KACHA_V2_TEST(swept_material, radial_optimizations_never_complete_trimmed_spheres_or_tori)
+{
+    const double pi=std::acos(-1.);
+    const occ::handle<Geom_Surface> sphere=new Geom_SphericalSurface(gp_Ax3(),2.);
+    const occ::handle<Geom_Surface> torus=new Geom_ToroidalSurface(gp_Ax3(),2.,1.);
+    const auto a=BRepBuilderAPI_MakeFace(sphere,0,2*pi,-pi/2,pi/3,1e-7).Face();
+    const auto b=BRepBuilderAPI_MakeFace(torus,0,2*pi,0,1.5*pi,1e-7).Face();
+    Require(!kernel::detail::RadialNormalMaterial(a,0,-3.,1e-6),"partial sphere must not become a full ball");
+    Require(!kernel::detail::RadialNormalMaterial(b,0,-3.,1e-6),"partial torus must not become a full torus");
+    BRepBuilderAPI_MakeFace cut(BRepBuilderAPI_MakeFace(torus,0,2*pi,0,2*pi,1e-7).Face());
+    BRepBuilderAPI_MakeWire hole;
+    const gp_Pnt2d uv[]={{.2,.3},{.2,.7},{.8,.7},{.8,.3}};
+    for(int i=0;i<4;++i)hole.Add(BRepBuilderAPI_MakeEdge(GCE2d_MakeSegment(uv[i],uv[(i+1)%4]).Value(),torus).Edge());
+    cut.Add(hole.Wire());auto trimmed=cut.Face();BRepLib::BuildCurves3d(trimmed);
+    Require(BRepCheck_Analyzer(trimmed).IsValid(),"valid native torus cutout");
+    Require(!kernel::detail::RadialNormalMaterial(trimmed,0,-3.,1e-6),"a torus hole is never completed by radial optimization");
+}
+KACHA_V2_TEST(swept_material, torus_outside_centered_and_mirrored_intervals_keep_their_material_image)
+{
+    const double pi=std::acos(-1.);
+    const occ::handle<Geom_Surface> support=new Geom_ToroidalSurface(gp_Ax3(),2.,1.);
+    const auto face=BRepBuilderAPI_MakeFace(support,0,2*pi,0,2*pi,1e-7).Face();
+    gp_Trsf rotation;rotation.SetRotation(gp_Ax1({},gp_Dir(1,2,3)),.71);rotation.SetTranslationPart({13,-17,4});
+    gp_Trsf mirror;mirror.SetMirror(gp_Ax2({},gp_Dir(1,0,0)));
+    for(const auto& transform:{rotation,mirror})for(bool reverse:{false,true})
+    for(const auto interval:{std::pair{0.,3.},std::pair{-2.5,2.5}}) {
+        auto moved=BRepBuilderAPI_Transform(face,transform,true).Shape();if(reverse)moved.Reverse();
+        const auto made=kernel::detail::RadialNormalMaterial(moved,interval.first,interval.second,1e-6);
+        Require(made.has_value(),"outside and centered material after placement and orientation reversal");
+        // A reflected standalone face keeps its topological FORWARD flag, but
+        // its parametric normal reverses. Derive the independent expectation
+        // from actual D1, rather than assuming physical outward is always +UV.
+        BRepAdaptor_Surface movedSupport(TopoDS::Face(moved));
+        gp_Pnt point;gp_Vec du,dv;movedSupport.D1(.37,.61,point,du,dv);
+        auto normal=du.Crossed(dv);if(reverse)normal.Reverse();normal.Normalize();
+        const auto localPoint=point.Transformed(transform.Inverted());
+        gp_Vec radial(localPoint.X(),localPoint.Y(),0);radial.Normalize();
+        auto outward=gp_Vec(localPoint.X()-2*radial.X(),localPoint.Y()-2*radial.Y(),localPoint.Z()).Transformed(transform);
+        outward.Normalize();const double sense=normal.Dot(outward);
+        Require(std::abs(sense)>1-1e-10,"reference normal is radial on a regular ring torus");
+        const double sign=sense<0?-1:1;
+        const double a=1+sign*interval.first,b=1+sign*interval.second;
+        const double inner=a*b<=0?0:std::min(std::abs(a),std::abs(b)),outer=std::max(std::abs(a),std::abs(b));
+        int wrong=0;
+        for(int x=0;x<10;++x)for(int y=0;y<10;++y)for(int z=0;z<12;++z) {
+            const gp_Pnt local((x+.23)/10*2*(2+outer)-(2+outer),(y+.37)/10*2*(2+outer)-(2+outer),(z+.13)/12*2*outer-outer);
+            const double rho=std::hypot(local.X(),local.Y());
+            const double near=std::hypot(rho-2,local.Z()),far=std::hypot(rho+2,local.Z());
+            const bool material=(near>=inner&&near<=outer)||(far>=inner&&far<=outer);
+            const auto state=BRepClass3d_SolidClassifier(*made,local.Transformed(transform),1e-7).State();
+            if(state!=TopAbs_ON&&(state==TopAbs_IN)!=material)++wrong;
+        }
+        std::ostringstream context;
+        context<<"1200 independent local material points: wrong="<<wrong<<" reflected="<<transform.IsNegative()
+            <<" reversed="<<reverse<<" first="<<interval.first<<" last="<<interval.second
+            <<" direct="<<movedSupport.Torus().Position().Direct()<<" orientation="<<moved.Orientation();
+        Require(wrong==0,context.str());
+    }
+    const auto source=kernel::StoreShape(face);
+    const auto made=kernel::ThickenSurface(source,3.,fabrication::ThicknessPlacement::Outside,{});
+    Require(made.HasValue(),made.FirstMessageJa());
+    Require(made.Value().thicknessMm==3&&!made.Diagnostics().empty(),"public torus outside fold is warned");
+    kernel::ReleaseShape(made.Value().handle);kernel::ReleaseShape(source);
+}
+KACHA_V2_TEST(swept_material, intersecting_radial_materials_preserve_their_common_cavity_and_reject_partial_members)
+{
+    const double pi=std::acos(-1.);
+    const occ::handle<Geom_Surface> sphere=new Geom_SphericalSurface(gp_Ax3(),2.5);
+    const occ::handle<Geom_Surface> torus=new Geom_ToroidalSurface(gp_Ax3(),2.,1.);
+    const auto a=BRepBuilderAPI_MakeFace(sphere,0,2*pi,-pi/2,pi/2,1e-7).Face();
+    const auto b=BRepBuilderAPI_MakeFace(torus,0,2*pi,0,2*pi,1e-7).Face();
+    TopoDS_Compound source;BRep_Builder builder;builder.MakeCompound(source);builder.Add(source,a);builder.Add(source,b);
+    const auto aa=kernel::detail::RadialNormalMaterial(a,0,-.5,1e-6),bb=kernel::detail::RadialNormalMaterial(b,0,-.5,1e-6);
+    Require(aa&&bb,"independent sphere and torus material");
+    const auto expected=BRepAlgoAPI_Fuse(*aa,*bb).Shape();GProp_GProps mass;BRepGProp::VolumeProperties(expected,mass);
+    const auto made=kernel::detail::RadialNormalMaterial(source,0,-.5,1e-6);
+    Require(made.has_value(),"intersecting curved material domains form one exterior");
+    CheckVolumeAndExports(*made,mass.Mass());
+    Require(BRepClass3d_SolidClassifier(*made,gp_Pnt(0,0,0),1e-7).State()==TopAbs_OUT,"real common cavity remains empty");
+    for(const auto& delta:{BRepAlgoAPI_Cut(expected,*made).Shape(),BRepAlgoAPI_Cut(*made,expected).Shape()}) {
+        GProp_GProps difference;BRepGProp::VolumeProperties(delta,difference);
+        Require(std::abs(difference.Mass())<1e-6,"both directions of native material difference are zero");
+    }
+    const auto partial=BRepBuilderAPI_MakeFace(torus,0,pi,0,2*pi,1e-7).Face();
+    TopoDS_Compound unsupported;builder.MakeCompound(unsupported);builder.Add(unsupported,a);builder.Add(unsupported,partial);
+    Require(!kernel::detail::RadialNormalMaterial(unsupported,0,-3.,1e-6),"unsupported members are never silently omitted");
+}
+KACHA_V2_TEST(swept_material, sub_tolerance_radial_cavities_are_refused_instead_of_filled)
+{
+    const double pi=std::acos(-1.);
+    const occ::handle<Geom_Surface> cylinder=new Geom_CylindricalSurface(gp_Ax3(),2.);
+    const occ::handle<Geom_Surface> sphere=new Geom_SphericalSurface(gp_Ax3(),2.);
+    const occ::handle<Geom_Surface> torus=new Geom_ToroidalSurface(gp_Ax3(),2.,1.);
+    const auto a=BRepBuilderAPI_MakeFace(cylinder,0,2*pi,0,4,1e-7).Face();
+    const auto b=BRepBuilderAPI_MakeFace(sphere,0,2*pi,-pi/2,pi/2,1e-7).Face();
+    const auto c=BRepBuilderAPI_MakeFace(torus,0,2*pi,0,2*pi,1e-7).Face();
+    for(const auto& face:{a,b})
+        Require(!kernel::detail::RadialNormalMaterial(face,0,-(2-5e-7),1e-6),"unresolved radial cavity cannot be erased");
+    Require(!kernel::detail::RadialNormalMaterial(c,0,-(1-5e-7),1e-6),"unresolved toroidal cavity cannot be erased");
 }
 #else
 KACHA_V2_TEST(swept_material, unavailable_kernel_does_not_create_a_solid)

@@ -5,7 +5,7 @@
 #include <gp_Pnt.hxx>
 #include <optional>
 namespace kachakacha::v2::kernel::detail {
-[[nodiscard]] bool IsCompleteRectangularFace(const TopoDS_Face& face);
+[[nodiscard]] bool IsCompleteRectangularFace(const TopoDS_Face& face, bool allowDegenerateEdges = false);
 // An exact private topology copy of a proved complete rectangular trim.
 // Holes, notches, overlaps and periodic supports are left untouched.
 [[nodiscard]] std::optional<TopoDS_Shape> CanonicalRectangularThickenFace(

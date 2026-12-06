@@ -785,6 +785,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctSweptMaterial.cpp
     src/next_occt/kachakacha/kernel/OcctSweepPartition.cpp
     src/next_occt/kachakacha/kernel/OcctCylindricalMaterial.cpp
+    src/next_occt/kachakacha/kernel/OcctRadialMaterial.cpp
     src/next_occt/kachakacha/kernel/OcctNormalMaterial.cpp
     src/next_occt/kachakacha/kernel/OcctSurfaceRegion.cpp
     src/next_occt/kachakacha/kernel/OcctCurvedEmboss.cpp

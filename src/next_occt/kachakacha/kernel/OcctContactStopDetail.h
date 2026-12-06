@@ -68,6 +68,10 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);
 
+// Bounds the tangent of the angle from the geometric normal to the axis.
+// An empty result means the entire supported surface could not be certified.
+std::optional<double> ContactNormalConeSlope(const TopoDS_Face& face, const gp_Vec& axis);
+
 std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance);
 
@@ -90,6 +94,9 @@ std::optional<std::vector<base::EntityId>> FindDisconnectedPlanarStart(
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
     double tolerance);
+
+std::optional<StoppedShape> TryLinearSolidEntrances(const TopoDS_Shape& stock, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double tolerance);
 
 } // namespace kachakacha::v2::kernel::detail
 #endif

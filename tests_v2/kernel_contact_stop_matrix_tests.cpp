@@ -24,6 +24,7 @@
 #include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepPrimAPI_MakeTorus.hxx>
 #include <BRepTools.hxx>
@@ -209,6 +210,106 @@ void Compare(ShapeKind sourceKind, ShapeKind targetKind, bool partial)
     kernel::ClearShapeCache();
 }
 } // namespace
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, OwnerBooleanFirstContactVolumes)
+{
+    const auto source = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,0),gp_Dir(0,0,1)),0,10,0,8).Face();
+    const auto sourceHandle = kernel::StoreShape(source);
+    const auto box = [](double x,double y,double z,double width,double height,double depth) {
+        return BRepPrimAPI_MakeBox(gp_Pnt(x,y,z),width,height,depth).Shape();
+    };
+    const auto body = box(0,0,1,10,8,1);
+    const auto behind = box(0,0,3,10,8,1);
+    const auto partial = box(2,2,1,6,4,1);
+    const auto overlapNear = box(0,0,1,6,8,.5);
+    const auto overlapFar = box(4,0,3,6,8,.5);
+    BRepBuilderAPI_MakeFace sheet(gp_Pln(gp_Pnt(0,0,1),gp_Dir(0,0,1)),2,8,2,6);
+    BRepBuilderAPI_MakePolygon opening(gp_Pnt(4,3,1),gp_Pnt(4,5,1),gp_Pnt(6,5,1),gp_Pnt(6,3,1),true);
+    sheet.Add(opening.Wire());
+    const auto hole = BRepAlgoAPI_Cut(body,box(4,3,0,2,2,5)).Shape();
+    const auto target = [](const TopoDS_Shape& shape) {
+        return kernel::ContactStopTarget{kernel::StoreShape(shape),{},{}};
+    };
+    auto farFace = target(body);
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(body,TopAbs_FACE,faces);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        const BRepAdaptor_Surface surface(TopoDS::Face(faces(i)));
+        const auto plane = surface.Plane();
+        if (std::abs(plane.Axis().Direction().Z()) > .999 && plane.Location().Z() == 2)
+            farFace.face = static_cast<std::size_t>(i-1);
+    }
+    Require(farFace.face.has_value(),"explicit far face of the same stop");
+    struct Example {
+        const char* name;
+        std::vector<kernel::ContactStopTarget> stops;
+        double volume;
+    };
+    const auto first = target(body);
+    const auto second = target(behind);
+    const auto left = target(overlapNear);
+    const auto right = target(overlapFar);
+    const std::vector<Example> examples{
+        {"full thin box",{first},80},
+        {"partial thin box",{target(partial)},304},
+        {"two overlapping footprints",{left,right},144},
+        {"reversed overlapping footprints",{right,left},144},
+        {"finite sheet with an opening",{target(sheet.Face())},320},
+        {"finite solid with an opening",{target(hole)},96},
+        {"past the requested distance",{target(box(0,0,6,10,8,1))},400},
+        {"touch at the requested end",{target(box(0,0,5,10,8,1))},400},
+        {"selected rear face only",{farFace},160},
+        {"spaced stop bodies",{first,second},80},
+        {"reversed spaced stop bodies",{second,first},80},
+        {"part of the start inside a solid",{target(box(2,2,-.2,6,4,1.2))},280},
+        {"sphere tangent at a side",{target(BRepPrimAPI_MakeSphere(gp_Pnt(11,4,2.5),1).Shape())},400},
+    };
+    for (const auto& example : examples) for (const auto op : {Operation::Extrusion,Operation::Thickness}) {
+        const auto result = Run(op,sourceHandle,example.stops,5);
+        Require(result.HasValue(),std::string(example.name)+" "+FailureOf(result));
+        RequireNear(kernel::ShapeVolume(result.Value()).Value(),example.volume,1e-6,example.name);
+        const auto inspected = kernel::CheckSolidForExport(result.Value(),1e-6);
+        Require(inspected.HasValue() && inspected.Value().Ok(),example.name);
+        kernel::ReleaseShape(result.Value());
+    }
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CertifiedBooleanCutRejectsRearMaterial)
+{
+    const auto source = TestFace(ShapeKind::Plane,0,10,0);
+    const auto stock = BRepPrimAPI_MakePrism(source,gp_Vec(0,0,.3)).Shape();
+    const auto cap = TestFace(ShapeKind::Curved,-1,11,.10);
+    const auto stop = BRepPrimAPI_MakePrism(cap,gp_Vec(0,0,.04)).Shape();
+    const auto fullStop = kernel::StoreShape(stop);
+    const auto certified = kernel::detail::TryLinearSolidEntrances(stock,gp_Vec(0,0,.3),{{fullStop,{}}},1e-6);
+    Require(certified.has_value(),"exact Boolean removes the detached solid beyond a curved stop");
+    const auto result = kernel::StoreShape(certified->shape);
+    VerifyRays(source,{stop},result,Operation::Extrusion,false);
+    const auto pocket = BRepPrimAPI_MakeBox(gp_Pnt(2,2,.1),4,4,.02).Shape();
+    const auto pocketStop = kernel::StoreShape(pocket);
+    Require(!kernel::detail::TryLinearSolidEntrances(stock,gp_Vec(0,0,.3),{{pocketStop,{}}},1e-6),
+        "a connected part can still contain material behind a thin stop");
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, NormalConeProvesInteriorWithDegenerateBoundary)
+{
+    const auto patch = [](bool folded) {
+        NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+        for (int u = 0; u < 3; ++u) for (int v = 0; v < 3; ++v)
+            poles.SetValue(u+1,v+1,gp_Pnt(folded && u == 2 ? 3. : 5.*u, v == 2 ? 8. : 0.,
+                (u == 2 ? .24 : 0.) + (v == 2 ? .12 : 0.)));
+        const Handle(Geom_BezierSurface) surface = new Geom_BezierSurface(poles);
+        return BRepBuilderAPI_MakeFace(surface,0,1,0,1,1e-7).Face();
+    };
+    const auto bound = kernel::detail::ContactNormalConeSlope(patch(false),gp_Vec(0,0,1));
+    Require(bound.has_value() && *bound > 0 && *bound < .1,"degenerate outer derivative does not reverse the regular interior");
+    Require(!kernel::detail::ContactNormalConeSlope(patch(false),gp_Vec(0,0,-1)),
+        "opposite direction is not certified");
+    Require(!kernel::detail::ContactNormalConeSlope(patch(true),gp_Vec(0,0,1)),
+        "a folded support cannot certify a unique exit direction");
+}
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, ReflectedPlanarThicknessUsesTheSameDirectionForMaterialAndContact)
 {

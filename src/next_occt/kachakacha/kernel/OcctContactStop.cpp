@@ -623,6 +623,55 @@ bool NormalsFace(const TopoDS_Face& source, const gp_Vec& axis)
     return true;
 }
 
+enum class EntranceCheck { Planar, Certified };
+
+bool IsExitFace(const TopoDS_Face& face, const TopoDS_Face& start, bool reverse,
+    EntranceCheck check, const gp_Vec* travel)
+{
+    if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) return false;
+    const BRepAdaptor_Surface surface(face);
+    const bool flip = face.Orientation() == TopAbs_REVERSED;
+    if (surface.GetType() == GeomAbs_Plane) {
+        const auto plane = surface.Plane();
+        const auto axis = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+        if (travel)
+            return axis.Dot(flip ? travel->Reversed() : *travel) > travel->Magnitude() * 1e-10;
+        const auto oriented = flip != reverse ? axis.Reversed() : axis;
+        return NormalsFace(start, oriented) ||
+            (check == EntranceCheck::Certified && detail::ContactNormalConeSlope(start, oriented).has_value());
+    }
+    if (check == EntranceCheck::Planar) return false;
+    if (travel)
+        return detail::ContactNormalConeSlope(face, flip ? travel->Reversed() : *travel).has_value();
+
+    gp_Pnt point;
+    gp_Vec du, dv;
+    surface.D1(std::midpoint(surface.FirstUParameter(), surface.LastUParameter()),
+        std::midpoint(surface.FirstVParameter(), surface.LastVParameter()), point, du, dv);
+    const auto normal = du.Crossed(dv);
+    if (normal.SquareMagnitude() <= Precision::SquareConfusion()) return false;
+    const auto axis = normal.Normalized();
+    const auto exitSlope = detail::ContactNormalConeSlope(face, axis);
+    if (!exitSlope) return false;
+    const auto startSlope = detail::ContactNormalConeSlope(start, flip != reverse ? axis.Reversed() : axis);
+    // The two cones meet at acute angles if the sum of their half angles is below 90 degrees.
+    return startSlope && std::nextafter(*exitSlope * *startSlope, 1.0) < 1.0;
+}
+
+std::optional<TopoDS_Solid> SoleSourceComponent(const TopoDS_Shape& cut, const TopoDS_Face& start,
+    double tolerance)
+{
+    std::optional<TopoDS_Solid> rooted;
+    for (TopExp_Explorer solids(cut, TopAbs_SOLID); solids.More(); solids.Next()) {
+        BRepAlgoAPI_Common connection;
+        if (!Perform(connection, solids.Current(), start)) return {};
+        if (Area(connection.Shape()) <= tolerance * tolerance) continue;
+        if (rooted) return {};
+        rooted = TopoDS::Solid(solids.Current());
+    }
+    return rooted;
+}
+
 using ContactShapeSet = NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher>;
 
 struct SolidContactSet {
@@ -633,9 +682,10 @@ struct SolidContactSet {
 };
 
 std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const SolidContactSet& contacts, double signedThickness, double tolerance)
+    const SolidContactSet& contacts, double signedThickness, double tolerance,
+    EntranceCheck check, const gp_Vec* travel = nullptr)
 {
-    if (signedThickness == 0 || contacts.touchesSheet || contacts.obstacles.IsEmpty()) return {};
+    if ((!travel && signedThickness == 0) || contacts.touchesSheet || contacts.obstacles.IsEmpty()) return {};
     TopExp_Explorer starts(source, TopAbs_FACE);
     if (!starts.More()) return {};
     const auto start = TopoDS::Face(starts.Current());
@@ -652,7 +702,11 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
     cut.SetRunParallel(true);
     cut.Build();
     if (!cut.IsDone() || cut.HasErrors()) return {};
-    const auto solid = OnlySolid(cut.Shape());
+    auto solid = OnlySolid(cut.Shape());
+    // A piece with no starting skin can be stranded behind a finite obstacle.
+    // Keep only a unique rooted component and still test all of its exposed faces below.
+    if (!solid && !contacts.usesFaceFilter && check == EntranceCheck::Certified)
+        solid = SoleSourceComponent(cut.Shape(), start, tolerance);
     if (!solid) return {};
 
     ContactShapeSet stockFaces;
@@ -680,13 +734,7 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
     for (TopExp_Explorer faces(*solid, TopAbs_FACE); faces.More(); faces.Next()) {
         if (stockFaces.Contains(faces.Current())) continue;
         if (contacts.usesFaceFilter && !allowedFaces.Contains(faces.Current())) return {};
-        const auto face = TopoDS::Face(faces.Current());
-        const BRepAdaptor_Surface surface(face);
-        if (surface.GetType() != GeomAbs_Plane) return {};
-        const auto plane = surface.Plane();
-        auto axis = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
-        if ((face.Orientation() == TopAbs_REVERSED) != reverse) axis.Reverse();
-        if (!NormalsFace(start, axis)) return {};
+        if (!IsExitFace(TopoDS::Face(faces.Current()), start, reverse, check, travel)) return {};
         foundEntrance = true;
     }
     return foundEntrance ? solid : std::nullopt;
@@ -822,6 +870,57 @@ bool AllFacesBelongToSolids(const TopoDS_Shape& obstacle)
     return !solidFaces.IsEmpty() && allFaces.Extent() == solidFaces.Extent();
 }
 
+} // namespace
+
+std::optional<detail::StoppedShape> detail::TryLinearSolidEntrances(const TopoDS_Shape& stock, const gp_Vec& travel,
+    const std::vector<ContactStopTarget>& targets, double tolerance)
+try {
+    TopoDS_Face start;
+    for (TopExp_Explorer faces(stock, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() == GeomAbs_Plane) {
+            const auto plane = surface.Plane();
+            auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+            if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+            if (normal.Dot(travel) < 0) {
+                if (!start.IsNull() || !IncomingPlane(face, travel)) return {};
+                start = face;
+            }
+        } else if (surface.GetType() == GeomAbs_Cylinder) {
+            if (gp_Vec(surface.Cylinder().Axis().Direction()).Crossed(travel).SquareMagnitude() != 0) return {};
+        } else if (surface.GetType() == GeomAbs_SurfaceOfExtrusion) {
+            if (gp_Vec(surface.Direction()).Crossed(travel).SquareMagnitude() != 0) return {};
+        } else {
+            // The stock must have a unique plane entrance, with no curved entrance along the same ray.
+            return {};
+        }
+    }
+    if (start.IsNull()) return {};
+    Bnd_Box range;
+    BRepBndLib::Add(stock, range, false);
+    SolidContactSet contacts;
+    std::vector<TopoDS_Shape> solids;
+    for (const auto& target : targets) {
+        TopoDS_Shape obstacle;
+        if (target.face || !LookupShape(target.shape, obstacle)) return {};
+        Bnd_Box bounds;
+        BRepBndLib::Add(obstacle, bounds, false);
+        if (range.IsOut(bounds)) continue;
+        if (!AllFacesBelongToSolids(obstacle)) return {};
+        contacts.obstacles.Add(obstacle);
+        solids.push_back(obstacle);
+    }
+    const auto stopped = CutAtSolidEntrances(stock, start, contacts, 0, tolerance, EntranceCheck::Certified, &travel);
+    if (!stopped) return {};
+    const auto checked = FinalizeContactStop({*stopped, true}, solids, tolerance, false);
+    if (!checked.HasValue()) return {};
+    return checked.Value();
+} catch (const Standard_Failure&) {
+    return {};
+}
+
+namespace {
 std::optional<StoppedShape> TryWholeSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, const Bnd_Box& range,
     const TopLoc_Location& frame, const Bnd_Box& localRange, double signedThickness, double tolerance)
@@ -855,7 +954,7 @@ try {
         if (OverlapsSolid(stock, obstacle, tolerance)) contacts.obstacles.Add(obstacle);
     }
     if (contacts.obstacles.Extent() < 2) return {};
-    const auto clipped = CutAtSolidEntrances(stock, source, contacts, signedThickness, tolerance);
+    const auto clipped = CutAtSolidEntrances(stock, source, contacts, signedThickness, tolerance, EntranceCheck::Planar);
     if (!clipped) return {};
     const auto checked = FinalizeContactStop({*clipped, true}, solids, tolerance, false);
     if (!checked.HasValue()) return {};
@@ -1004,7 +1103,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         } else if (const auto finite = TryFinitePlanarStops(result.shape, source, separators, fallbackThickness, tolerance)) {
             result = *finite;
         } else {
-            const auto clipped = CutAtSolidEntrances(result.shape, source, solidContacts, fallbackThickness, tolerance);
+            const auto clipped = CutAtSolidEntrances(result.shape, source, solidContacts, fallbackThickness,
+                tolerance, EntranceCheck::Certified);
             if (!clipped)
                 return Result::Failure(ContactFailure("この曲面では、停止面で材料全体を分けられる位置を指定してください。", contactOwners));
             result = {*clipped, true};
@@ -1402,8 +1502,12 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
             TopoDS_Shape shape;
             if (!LookupShape(part.handle, shape)) return refuse(Failure("押し出しの下見を読み取れません。"));
             const auto direct=TryCurvedShadow(shape,part.volumeMm3,travel,targets,tolerance.modelLinearMm);
-            const auto stopped = direct ? base::Result<StoppedShape>::Success(*direct)
+            auto stopped = direct ? base::Result<StoppedShape>::Success(*direct)
                 : TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm);
+            if (!stopped.HasValue()) {
+                if (const auto cut = detail::TryLinearSolidEntrances(shape, travel, targets, tolerance.modelLinearMm))
+                    stopped = base::Result<StoppedShape>::Success(*cut);
+            }
             if (!stopped.HasValue()) return refuse(stopped.Diagnostics());
             const auto handle = StoreShape(stopped.Value().shape);
             const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, stopped.Value().changed);

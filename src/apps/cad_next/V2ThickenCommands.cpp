@@ -17,6 +17,7 @@
 #include "V2GeneratedCurves.h"
 #include "V2GeneratedBoundaryOutput.h"
 #include "V2GeneratedBoundaryLinks.h"
+#include "V2OutputPreview.h"
 
 #include "V2ThickenDock.h"
 #include "V2Viewport.h"
@@ -27,13 +28,19 @@
 #include "kachakacha/app/ToolRoleLabels.h"
 #include "kachakacha/domain/Feature.h"
 #include "kachakacha/kernel/OcctThicken.h"
+#include "kachakacha/kernel/OcctThickenInspection.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 
 #include <QString>
 #include <QCheckBox>
+#include <QDialog>
+#include <QFileDialog>
+#include <QLabel>
+#include <QPushButton>
 #include <QScopeGuard>
+#include <QVBoxLayout>
 #include "kachakacha/app/ExplorerModel.h"
 #include "kachakacha/document/Commands.h"
 #include <QScopedValueRollback>
@@ -315,6 +322,7 @@ void V2MainWindow::RefreshThickenPreview()
     const auto faces=thicken_->faces;
     const bool reversed = thicken_->reverseNormal;
     thicken_->outcome = kachakacha::v2::app::ThickenPreviewOutcome{};
+    thicken_->refusedSource.reset();
     ReleaseThickenPreview(*thicken_);
     thicken_->builtEdges.clear();
     thicken_->builtThickness.clear();
@@ -380,6 +388,8 @@ void V2MainWindow::RefreshThickenPreview()
             return;
         }
         if (!built.HasValue()) {
+            if (!input.toPlane && !stopped && built.FirstDiagnostic().code == kernel::kThickenFailed)
+                thicken_->refusedSource = index;
             thicken_->outcome.refusalJa = (thicken_->input.surfaces.size() > 1 ? name + ": " : std::string())
                 + built.FirstSummaryJa();
             if(!built.Diagnostics().empty()&&!built.Diagnostics().front().detailsJa.empty())
@@ -403,6 +413,84 @@ void V2MainWindow::RefreshThickenPreview()
     if (!thicken_->builtMesh.edges.empty()) {
         ShowSolidOutputPreview(*viewport_, thicken_->builtMesh, thickenDock_->OutputMode());
     }
+}
+
+void V2MainWindow::InspectThickenRefusal()
+{
+    using namespace kachakacha::v2;
+    if (!thicken_->shelfShown || thicken_->refreshing || !thicken_->refusedSource
+        || V2GeometryJob::Active()) return;
+    const auto index = *thicken_->refusedSource;
+    const auto id = thicken_->input.surfaces.at(index);
+    const auto& picked = thicken_->faces.at(index);
+    const auto found = guideShapes_.find(id.ToString());
+    const ThickenSourceShape source(found==guideShapes_.end()?KernelShapeHandle{}:found->second,
+        picked ? &picked->brep : nullptr);
+    if (!source.error.empty() || !source.handle.Valid()) return;
+    const auto revision = session_->GetDocument().Revision();
+    const auto amount = thicken_->input.thicknessMm;
+    const auto placement = EffectivePlacement(thicken_->input.placement,thicken_->reverseNormal);
+    const auto result = V2Calculation::Call(this,"指定厚みの形状と自己交差を検査しています…",
+        kernel::detail::InspectThickenAppearance,source.handle,amount,placement,
+        session_->GetDocument().Snapshot().settings.tolerance);
+    if (!thicken_->shelfShown || session_->GetDocument().Revision()!=revision
+        || thicken_->refusedSource!=index || index>=thicken_->input.surfaces.size()
+        || thicken_->input.surfaces[index]!=id || thicken_->input.thicknessMm!=amount
+        || EffectivePlacement(thicken_->input.placement,thicken_->reverseNormal)!=placement) return;
+    if (!result.HasValue()) {
+        SetStatus(QString::fromStdString(result.FirstMessageJa()));
+        return;
+    }
+
+    const auto& inspection = result.Value();
+    if (inspection.mesh.Empty()) {
+        SetStatus(QStringLiteral("指定厚みの診断用形状を表示できませんでした。"));
+        return;
+    }
+    for (auto* previous : findChildren<QDialog*>("thickenRefusalInspection")) {
+        previous->setObjectName({});
+        previous->close();
+    }
+    auto* dialog = new QDialog(this);
+    dialog->setObjectName("thickenRefusalInspection");
+    dialog->setWindowTitle(QStringLiteral("厚みの診断"));
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    auto* layout = new QVBoxLayout(dialog);
+    auto* picture = new QWidget(dialog);
+    auto* pictureLayout = new QVBoxLayout(picture);
+    const auto direction = placement==ThicknessPlacement::Inside ? QStringLiteral("内側")
+        : placement==ThicknessPlacement::Outside ? QStringLiteral("外側") : QStringLiteral("中央");
+    const auto* entity = session_->GetDocument().FindEntity(id);
+    pictureLayout->addWidget(new QLabel(QStringLiteral("%1　%2 %3 mm")
+        .arg(entity ? QString::fromStdString(entity->displayName) : QStringLiteral("選んだ面"),
+            direction,QString::number(amount,'g',10)),picture));
+    auto* preview = new V2OutputPreview(picture);
+    preview->SetModels({inspection.mesh});
+    preview->SetInspectionHighlights(inspection.intersectingFaces,inspection.intersectingEdges,
+        inspection.intersectingVertices,inspection.foldOnSource);
+    pictureLayout->addWidget(preview,1);
+    auto text = inspection.selfIntersects ? QStringLiteral("自己交差あり。赤は検出に関係する面・辺・点です。")
+        : inspection.intersectionTestCompleted ? QStringLiteral("自己交差の位置は特定できませんでした。")
+        : QStringLiteral("自己交差の検査を完了できませんでした。");
+    if (inspection.foldOnSource) text += QStringLiteral(" 橙は元面上の折返し検出点です。");
+    text += QStringLiteral("\n指定厚みの診断表示です。確定はできません。");
+    auto* notes = new QLabel(text,picture);
+    notes->setObjectName("thickenInspectionStatus");
+    notes->setWordWrap(true);
+    pictureLayout->addWidget(notes);
+    layout->addWidget(picture,1);
+    auto* save = new QPushButton(QStringLiteral("画像を保存…"),dialog);
+    save->setObjectName("thickenSaveInspectionImage");
+    QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,picture] {
+        const auto capture = picture->grab();
+        const auto path = QFileDialog::getSaveFileName(dialog,QStringLiteral("厚みの診断画像を保存"),
+                QStringLiteral("厚み診断.png"),QStringLiteral("PNG (*.png)"));
+        if (!path.isEmpty() && !capture.save(path,"PNG"))
+            SetStatus(QStringLiteral("厚みの診断画像を保存できませんでした。"));
+    });
+    layout->addWidget(save);
+    dialog->resize(700,570);
+    dialog->show();
 }
 
 //! 棚・札・一番下の一行を、いまの入力に合わせる。
@@ -462,6 +550,7 @@ void V2MainWindow::RefreshThickenDock()
         thicken_->outcome.available&&boundariesReady&&!thicken_->refreshPending&&!V2GeometryJob::Active()
             &&!thicken_->built.empty()&&thicken_->built.size()==thicken_->input.surfaces.size());
     thickenDock_->SetExtrusionMode(thicken_->fromExtrude, thicken_->reverseNormal);
+    thickenDock_->SetInspectionAvailable(thicken_->refusedSource.has_value() && !thicken_->refreshPending);
     if(thicken_->shelfShown&&!lines.empty())SetStatus(QStringLiteral("厚み: ")+lines.front());
     ShowToolFooter(thicken_->shelfShown
             ? QString::fromStdString(kachakacha::v2::app::ThickenFooterLine(thicken_->input,

@@ -42,8 +42,10 @@ public:
     std::function<void(int)> removeSurface;
     std::function<void(double)> changeOffset;
     std::function<void()> chooseLinearExtrusion;
+    std::function<void()> inspectRefusal;
     std::function<void(bool)> changeNormalDirection;
     void SetExtrusionMode(bool active, bool reversed);
+    void SetInspectionAvailable(bool available);
     void SetSurfaceItems(const QStringList& names) { surfaceRole_->SetItems(names); }
     void ShowStop(const QString& name) { stopRole_->value->setText(name); }
     void SetPickingStop(bool active) { stopRole_->arm->setChecked(active); surfaceRole_->arm->setChecked(!active); }
@@ -118,6 +120,7 @@ private:
     QComboBox* target_ = nullptr;
     std::vector<ExtrudeTargetChoice> targets_;
     QLabel* status_ = nullptr;
+    QPushButton* inspect_ = nullptr;
     V2SolidOutputSelector* output_ = nullptr;
     QPushButton* cancel_ = nullptr;
     QPushButton* confirm_ = nullptr;

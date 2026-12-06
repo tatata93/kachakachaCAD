@@ -332,6 +332,7 @@ void V2MainWindow::BuildOutputShelves()
 void V2MainWindow::BuildThickenDock()
 {
     thickenDock_ = new V2ThickenDock(this);
+    thickenDock_->inspectRefusal = [this] { InspectThickenRefusal(); };
     thickenDock_->ContactStop()->changed = [this] { RefreshThickenAll(); };
     thickenDock_->chooseLinearExtrusion = [this] { SwitchExtrusionDirectionMode(); };
     thickenDock_->changeNormalDirection = [this](bool reversed) {

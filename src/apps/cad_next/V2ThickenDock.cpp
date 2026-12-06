@@ -131,6 +131,13 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     status_->setWordWrap(true);
     status_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
     layout->addWidget(status_);
+    inspect_ = new QPushButton(QStringLiteral("拒否された形状を診断…"), body);
+    inspect_->setObjectName(QStringLiteral("thickenInspectRefusal"));
+    inspect_->hide();
+    QObject::connect(inspect_, &QPushButton::clicked, this, [this] {
+        if (inspectRefusal) inspectRefusal();
+    });
+    layout->addWidget(inspect_);
     layout->addStretch(1);
 
     auto* actions = new QHBoxLayout();
@@ -180,6 +187,11 @@ void V2ThickenDock::SetExtrusionMode(bool active, bool reversed)
     loading_ = true;
     reverseNormal_->setChecked(reversed);
     loading_ = wasLoading;
+}
+
+void V2ThickenDock::SetInspectionAvailable(bool available)
+{
+    inspect_->setVisible(available);
 }
 
 void V2ThickenDock::BuildPlacementCards(QVBoxLayout* layout)

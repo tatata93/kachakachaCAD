@@ -885,6 +885,7 @@ private:
     void MirrorThickenToSelection();
     void RefreshThickenForSelectionChange();
     void RefreshThickenPreview();
+    void InspectThickenRefusal();
     void RefreshThickenDock();
     void RefreshThickenAll();
     void ReselectThicken();

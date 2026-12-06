@@ -610,7 +610,8 @@ struct Replay {
     {
         const auto command=step["command"].toString();
         const bool exportConfirm=command=="export.confirm";
-        if (!exportConfirm && command!="file.open" && command!="file.save_as" && command!="file.save") return false;
+        const bool inspectionImage=command=="thicken.inspection_image";
+        if (!exportConfirm && !inspectionImage && command!="file.open" && command!="file.save_as" && command!="file.save") return false;
         const bool cancel=step["cancel"].toBool();
         bool handled=false;
         QTimer watch;
@@ -633,8 +634,8 @@ struct Replay {
             if (cancel) handled=!dialog->isVisible();
         });
         watch.start();
-        if (!exportConfirm) return MenuCommand(w,command) && handled;
-        auto* button=w.findChild<QPushButton*>("outputConfirm");
+        if (!exportConfirm && !inspectionImage) return MenuCommand(w,command) && handled;
+        auto* button=w.findChild<QPushButton*>(inspectionImage ? "thickenSaveInspectionImage" : "outputConfirm");
         return button&&button->isVisible()&&Mouse(*button,button->rect().center())&&handled;
     }
 

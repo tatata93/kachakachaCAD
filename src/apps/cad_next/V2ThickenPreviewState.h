@@ -74,6 +74,7 @@ struct V2ThickenPreviewState {
     }
     std::string sourceHint;
     kachakacha::v2::app::ThickenPreviewOutcome outcome;
+    std::optional<std::size_t> refusedSource;
     // 確定は下見に使った形をそのまま入れる。欄の面と同じ並び。
     std::vector<kachakacha::v2::modeling::KernelShapeHandle> built;
     std::vector<std::vector<kachakacha::v2::geometry::CurveSegment>> builtEdges;

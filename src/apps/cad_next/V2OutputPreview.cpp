@@ -7,6 +7,7 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPolygonF>
 #include <QPen>
 #include <QWheelEvent>
 #include <QVariant>
@@ -16,6 +17,7 @@
 using namespace kachakacha::v2;
 V2OutputPreview::V2OutputPreview(QWidget* parent):QWidget(parent){setObjectName("outputPreview3d");setMinimumSize(440,360);}
 void V2OutputPreview::SetModels(std::vector<modeling::ShapeMesh> models){models_=std::move(models);bounds_={};
+    SetInspectionHighlights({}, {}, {}, {});
     ++sceneRevision_;
     for(auto& mesh:models_){
         bounds_.Add(mesh.minimum);bounds_.Add(mesh.maximum);
@@ -24,6 +26,18 @@ void V2OutputPreview::SetModels(std::vector<modeling::ShapeMesh> models){models_
     setProperty("previewBoundsMinimum",QVariantList{bounds_.minimum.x,bounds_.minimum.y,bounds_.minimum.z});
     setProperty("previewBoundsMaximum",QVariantList{bounds_.maximum.x,bounds_.maximum.y,bounds_.maximum.z});update();}
 void V2OutputPreview::Fit(){zoom_=1;pan_={};update();}
+void V2OutputPreview::SetInspectionHighlights(std::vector<std::size_t> faces,
+    std::vector<std::vector<geometry::Vector3>> edges, std::vector<geometry::Vector3> vertices,
+    std::optional<geometry::Vector3> fold)
+{
+    inspectionFaces_ = std::move(faces);
+    inspectionEdges_ = std::move(edges);
+    inspectionVertices_ = std::move(vertices);
+    inspectionFold_ = fold;
+    setProperty("inspectionFaceCount", static_cast<int>(inspectionFaces_.size()));
+    update();
+}
+
 namespace {
 QImage RasterOutput(const std::vector<modeling::ShapeMesh>& models,
     const geometry::ScreenMapping& mapping,const geometry::Vector3& forward,int width,int height)
@@ -61,6 +75,27 @@ void V2OutputPreview::paintEvent(QPaintEvent*) {
     if(image.isNull())image=RasterOutput(models_,mapping_,forward,width(),height());
     painter.drawImage(0,0,image);
     painter.setRenderHint(QPainter::Antialiasing);
+    if (!inspectionFaces_.empty() || !inspectionEdges_.empty() || !inspectionVertices_.empty() || inspectionFold_) {
+        const auto project = [this](const auto& points) {
+            QPolygonF polygon;
+            for (const auto& p : points)
+                if (const auto view = mapping_.Project(p)) polygon << QPointF(view->x,view->y);
+            return polygon;
+        };
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(242,73,63,145));
+        for (const auto& triangle : models_.front().triangles)
+            if (std::ranges::find(inspectionFaces_,triangle.faceIndex) != inspectionFaces_.end())
+                painter.drawPolygon(project(triangle.points));
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(255,74,62),3));
+        for (const auto& line : inspectionEdges_) painter.drawPolyline(project(line));
+        for (const auto& vertex : inspectionVertices_)
+            if (const auto p = mapping_.Project(vertex)) painter.drawEllipse(QPointF(p->x,p->y),5,5);
+        painter.setPen(QPen(QColor(255,179,54),3));
+        if (inspectionFold_)
+            if (const auto p = mapping_.Project(*inspectionFold_)) painter.drawEllipse(QPointF(p->x,p->y),7,7);
+    }
     painter.setPen(QPen(QColor(217,230,235),1));painter.setBrush(Qt::NoBrush);
     for(const auto& model:models_)for(const auto& point:model.edges)
         if(point.size()==1)if(const auto screen=mapping_.Project(point.front()))

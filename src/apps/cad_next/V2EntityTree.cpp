@@ -1,6 +1,9 @@
 #include "V2EntityTree.h"
 #include <QPoint>
 #include <QAccessible>
+#include <QAccessibleTableModelChangeEvent>
+#include <QAbstractItemModel>
+#include <QItemSelection>
 
 #include <QAbstractItemView>
 #include <QContextMenuEvent>

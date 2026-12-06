@@ -12,6 +12,7 @@
 #include "kachakacha/geometry/WireEdit.h"
 #include <QApplication>
 #include <QAccessible>
+#include <QAbstractItemView>
 #include <QItemSelectionModel>
 #include <QPushButton>
 #include <QTreeWidgetItem>

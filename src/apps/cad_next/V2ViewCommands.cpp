@@ -46,6 +46,7 @@
 #include <QPoint>
 #include <QSignalBlocker>
 #include <QItemSelectionModel>
+#include <QItemSelection>
 #include <QString>
 #include <QStringList>
 #include <QTreeWidget>

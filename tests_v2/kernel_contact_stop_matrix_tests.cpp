@@ -281,6 +281,52 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, OwnerBooleanFirstContactVolumes)
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, OwnerBooleanOverlappingSolidStarts)
+{
+    const auto face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,0),gp_Dir(0,0,1)),0,10,0,8).Face();
+    const auto source = kernel::StoreShape(face);
+    const auto box = [](const gp_Pnt& lo, const gp_Pnt& hi) {
+        return kernel::ContactStopTarget{kernel::StoreShape(BRepPrimAPI_MakeBox(lo, hi).Shape()),{},{}};
+    };
+    const std::array stops{
+        box(gp_Pnt(2,2,-1), gp_Pnt(6,6,1)),
+        box(gp_Pnt(4,2,-1), gp_Pnt(8,6,2)),
+        box(gp_Pnt(0,0,3), gp_Pnt(10,8,4)),
+        box(gp_Pnt(0,0,1), gp_Pnt(2,8,2)),
+    };
+    const std::array orders{std::array{0,1,2,3}, std::array{3,2,1,0}, std::array{1,3,0,2}};
+    for (const auto& order : orders) {
+        const std::vector<kernel::ContactStopTarget> selected{
+            stops[order[0]], stops[order[1]], stops[order[2]], stops[order[3]]};
+        for (const auto op : {Operation::Extrusion, Operation::Thickness}) {
+            const auto made = Run(op, source, selected, 5.);
+            Require(made.HasValue(), FailureOf(made));
+            const kernel::detail::ShapeGuard result{made.Value()};
+            const auto checked = kernel::CheckSolidForExport(result.handle, 1e-6);
+            Require(checked.HasValue() && checked.Value().Ok(), "overlapping starts leave one valid part");
+            RequireNear(checked.Value().volumeMm3, 136., 1e-6, "occupied starts count once");
+
+            TopoDS_Shape shape;
+            Require(kernel::LookupShape(result.handle, shape), "read the final part");
+            IntCurvesFace_ShapeIntersector intersection;
+            intersection.Load(shape, 1e-8);
+            for (int x=0; x<10; ++x) for (int y=0; y<8; ++y) {
+                const gp_Lin ray(gp_Pnt(x+.5,y+.5,0), gp_Dir(0,0,1));
+                intersection.Perform(ray, -1e-5, 5.00001);
+                Require(intersection.IsDone(), "check material along each column");
+                const bool occupied = x>=2 && x<8 && y>=2 && y<6;
+                Require(intersection.NbPnt() == (occupied ? 0 : 2), "no material behind the occupied start");
+                if (!occupied) {
+                    RequireNear(intersection.WParameter(1), 0., 1e-6, "the original face remains");
+                    RequireNear(intersection.WParameter(2), x<2 ? 1. : 3., 1e-6, "end at first contact");
+                }
+            }
+            Require(kernel::OutputStl({result.handle}, .01).HasValue(), "closed STL for the same part");
+        }
+    }
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, CertifiedBooleanCutRejectsRearMaterial)
 {
     const auto source = TestFace(ShapeKind::Plane,0,10,0);

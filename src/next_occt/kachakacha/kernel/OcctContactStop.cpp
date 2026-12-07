@@ -7,6 +7,7 @@
 #include "kachakacha/kernel/OcctSolidExport.h"
 
 #include <algorithm>
+#include <array>
 #include <iomanip>
 #include <cmath>
 #include <numbers>
@@ -132,11 +133,56 @@ bool HasInteriorWitness(const TopoDS_Shape& solid, const TopoDS_Shape& boundary,
     return false;
 }
 
+bool HasPlanarInteriorDisk(const TopoDS_Shape& solid, const TopoDS_Face& face, double tolerance)
+try {
+    const BRepAdaptor_Surface support(face);
+    if (support.GetType() != GeomAbs_Plane) return false;
+
+    const double margin = 4 * std::max(tolerance, Precision::Confusion());
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    if (!(std::isfinite(u0) && std::isfinite(u1) && std::isfinite(v0) && std::isfinite(v1))
+        || std::min(u1 - u0, v1 - v0) <= 2 * margin) return false;
+
+    const auto boundary = FacesOf(solid);
+    BRepClass3d_SolidClassifier material(solid);
+    Bnd_Box bounds;
+    BRepBndLib::Add(solid, bounds, false);
+    TopoDS_Compound trim;
+    BRep_Builder builder;
+    builder.MakeCompound(trim);
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next())
+        builder.Add(trim, edges.Current());
+
+    constexpr std::array fractions{.5, .25, .75, .1, .9};
+    for (const double v : fractions) for (const double u : fractions) {
+        const gp_Pnt2d uv(std::lerp(u0, u1, u), std::lerp(v0, v1, v));
+        const auto point = support.Value(uv.X(), uv.Y());
+        if (bounds.IsOut(point)
+            || BRepClass_FaceClassifier(face, uv, Precision::PConfusion()).State() != TopAbs_IN) continue;
+        material.Perform(point, tolerance);
+        if (material.State() != TopAbs_IN) continue;
+        const auto vertex = BRepBuilderAPI_MakeVertex(point).Vertex();
+        const BRepExtrema_DistShapeShape toTrim(vertex, trim);
+        if (!toTrim.IsDone() || toTrim.Value() <= margin) continue;
+        const BRepExtrema_DistShapeShape toBoundary(vertex, boundary);
+        if (toBoundary.IsDone() && toBoundary.Value() > margin) return true;
+    }
+    return false;
+} catch (const Standard_Failure&) {
+    return false;
+}
+
 Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
     double tolerance, TopoDS_Shape& inside, bool verifyCoincidence = false, bool occupiedEntrance = false,
     bool classificationOnly = false)
 {
     const double areaLimit = tolerance * tolerance;
+    // The normal-thickness path needs only the classification. A disk that
+    // stays inside both boundaries proves more than the minimum contact area,
+    // including when a Boolean would erase the thin gap near the start.
+    if (verifyCoincidence && !occupiedEntrance && HasPlanarInteriorDisk(solid, face, tolerance))
+        return Contact::Hit;
     BRepAlgoAPI_Common intersection;
     if (!Perform(intersection, solid, face)) return Contact::Failed;
     if (Area(intersection.Shape()) <= areaLimit) return Contact::None;

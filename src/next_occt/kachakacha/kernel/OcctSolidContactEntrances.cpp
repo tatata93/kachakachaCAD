@@ -4,9 +4,11 @@
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRep_Builder.hxx>
 #include <TopAbs.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <gp_Pln.hxx>
 
 #include <cmath>
@@ -47,25 +49,27 @@ bool IsExitFace(const TopoDS_Face& face, const TopoDS_Face& start, bool reverse,
     return startSlope && std::nextafter(*exitSlope * *startSlope, 1.0) < 1.0;
 }
 
-std::optional<TopoDS_Solid> SoleSourceComponent(const TopoDS_Shape& cut, const TopoDS_Face& start,
-    double tolerance)
+TopoDS_Shape SourceComponents(const TopoDS_Shape& cut, const TopoDS_Face& start, double tolerance, bool separate)
 {
-    std::optional<TopoDS_Solid> rooted;
+    BRep_Builder builder;
+    TopoDS_Compound rooted;
+    builder.MakeCompound(rooted);
+    std::size_t count = 0;
     for (TopExp_Explorer solids(cut, TopAbs_SOLID); solids.More(); solids.Next()) {
         BRepAlgoAPI_Common connection;
         if (!Perform(connection, solids.Current(), start)) return {};
         if (Area(connection.Shape()) <= tolerance * tolerance) continue;
-        if (rooted) return {};
-        rooted = TopoDS::Solid(solids.Current());
+        if (++count > 1 && !separate) return {};
+        builder.Add(rooted, solids.Current());
     }
-    return rooted;
+    return MaterialPieces(rooted);
 }
 
 } // namespace
 
-std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+std::optional<TopoDS_Shape> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const SolidContactSet& contacts, double signedThickness, double tolerance,
-    EntranceCheck check, const gp_Vec* travel)
+    EntranceCheck check, const gp_Vec* travel, bool separate)
 {
     if ((!travel && signedThickness == 0) || contacts.touchesSheet || contacts.obstacles.IsEmpty()) return {};
     TopExp_Explorer starts(source, TopAbs_FACE);
@@ -84,12 +88,14 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
     cut.SetRunParallel(true);
     cut.Build();
     if (!cut.IsDone() || cut.HasErrors()) return {};
-    auto solid = OnlySolid(cut.Shape());
+    const auto solid = OnlySolid(cut.Shape());
+    TopoDS_Shape retained;
+    if (solid) retained = *solid;
     // A piece with no starting skin can be stranded behind a finite obstacle.
-    // Keep only a unique rooted component and still test all of its exposed faces below.
+    // Every kept component must reach the starting skin and pass the exit-face test.
     if (!solid && !contacts.usesFaceFilter && check == EntranceCheck::Certified)
-        solid = SoleSourceComponent(cut.Shape(), start, tolerance);
-    if (!solid) return {};
+        retained = SourceComponents(cut.Shape(), start, tolerance, separate);
+    if (retained.IsNull()) return {};
 
     ContactShapeSet stockFaces;
     for (TopExp_Explorer faces(stock, TopAbs_FACE); faces.More(); faces.Next()) {
@@ -102,7 +108,7 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
         // when no unselected boundary contributes and no part of the
         // starting skin was already occupied.
         BRepAlgoAPI_Cut lostStart;
-        if (!Perform(lostStart, start, *solid) || Area(lostStart.Shape()) > tolerance*tolerance) return {};
+        if (!Perform(lostStart, start, retained) || Area(lostStart.Shape()) > tolerance*tolerance) return {};
         for (const auto& face : contacts.allowedFaces) {
             allowedFaces.Add(face);
             for (const auto& piece : cut.Modified(face)) allowedFaces.Add(piece);
@@ -113,13 +119,13 @@ std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const
     // only exit the retained stock, so there is no later re-entry. Interfaces
     // between adjacent stop solids are absent from the final boundary.
     bool foundEntrance = false;
-    for (TopExp_Explorer faces(*solid, TopAbs_FACE); faces.More(); faces.Next()) {
+    for (TopExp_Explorer faces(retained, TopAbs_FACE); faces.More(); faces.Next()) {
         if (stockFaces.Contains(faces.Current())) continue;
         if (contacts.usesFaceFilter && !allowedFaces.Contains(faces.Current())) return {};
         if (!IsExitFace(TopoDS::Face(faces.Current()), start, reverse, check, travel)) return {};
         foundEntrance = true;
     }
-    return foundEntrance ? solid : std::nullopt;
+    return foundEntrance ? std::optional(retained) : std::nullopt;
 }
 
 } // namespace kachakacha::v2::kernel::detail

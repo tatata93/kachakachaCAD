@@ -54,6 +54,13 @@ struct StoppedShape {
     std::vector<base::EntityId> contactOwners;
 };
 
+base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners);
+base::Diagnostic ContactFailure(const char* detail, const std::vector<base::EntityId>& owners);
+base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed);
+base::Result<StoppedShape> BuildStoppedThicknessShape(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, std::string& correctionReport);
+
 inline constexpr double kContactJunctionReliefMm = 0.001;
 using ContactSegment = std::pair<gp_Pnt, gp_Pnt>;
 struct ContactRelief {
@@ -92,9 +99,9 @@ struct SolidContactSet {
 
 enum class EntranceCheck { Planar, Certified };
 
-std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+std::optional<TopoDS_Shape> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const SolidContactSet& contacts, double signedThickness, double tolerance,
-    EntranceCheck check, const gp_Vec* travel = nullptr);
+    EntranceCheck check, const gp_Vec* travel = nullptr, bool separate = false);
 
 std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance);

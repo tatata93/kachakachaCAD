@@ -1290,6 +1290,118 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, RetainedContactPreviewPreservesNativeG
     Require(kernel::ReleaseShape(curved) && kernel::ReleaseShape(source), "discard source and contact guides");
     Require(kernel::CachedShapeCount() == initialHandles, "preview references do not leak");
 }
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, ThicknessCanReturnTwoSeparatedContactPieces)
+{
+    using fabrication::ThicknessPlacement;
+    const auto source = kernel::StoreShape(TestFace(ShapeKind::Plane, 0, 10, 0));
+    const auto stopper = kernel::StoreShape(
+        BRepPrimAPI_MakeBox(gp_Pnt(4, -1, -.1), gp_Pnt(6, 11, .1)).Solid());
+    const auto cap = kernel::StoreShape(
+        BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, .20), gp_Dir(0, 0, 1)), -1, 4, -1, 11).Face());
+    const auto original = kernel::CaptureOutputShape(source);
+    Require(original.HasValue(), FailureOf(original));
+    std::vector<kernel::ContactStopTarget> stops{{stopper, {}}, {cap, {}}};
+    for (int order = 0; order < 2; ++order) {
+        const auto result = kernel::ThickenPartsUntilContact(source, .50, ThicknessPlacement::Outside, stops, {}, false);
+        Require(result.HasValue(), FailureOf(result));
+        Require(result.Value().parts.size() == 2, "both sides of the occupied strip must remain");
+        std::array<double, 2> volumes{};
+        std::vector<KernelShapeHandle> handles;
+        std::vector<TopoDS_Shape> solids;
+        for (std::size_t index = 0; index < result.Value().parts.size(); ++index) {
+            const auto& part = result.Value().parts[index];
+            volumes[index] = part.volumeMm3;
+            Require(!part.edges.empty(), "each side has its own boundaries");
+            handles.push_back(part.handle);
+            TopoDS_Shape shape;
+            Require(kernel::LookupShape(part.handle, shape), "native thickness piece");
+            solids.push_back(shape);
+        }
+        std::sort(volumes.begin(), volumes.end());
+        RequireNear(volumes[0], 8., 1e-6, "left fits the finite cap");
+        RequireNear(volumes[1], 20., 1e-6, "right retains the specified thickness");
+        const auto stl = kernel::BuildBinaryStlForSelection(handles, .02);
+        Require(stl.HasValue() && stl.Value().componentCount == 2, FailureOf(stl));
+        for (const double x : {1., 3., 5., 7., 9.})
+            for (const double y : {1., 9.})
+                for (const double z : {.1, .3, .45}) {
+                    std::size_t occupied = 0;
+                    for (const auto& solid : solids)
+                        occupied += BRepClass3d_SolidClassifier(solid, gp_Pnt(x, y, z), 1e-7).State() == TopAbs_IN;
+                    Require(occupied == ((x < 4 && z < .20) || x > 6 ? 1 : 0), "each line stops at its first contact");
+                }
+        for (const auto handle : handles) kernel::ReleaseShape(handle);
+        std::reverse(stops.begin(), stops.end());
+    }
+    const auto restored = kernel::CaptureOutputShape(source);
+    Require(restored.HasValue() && restored.Value() == original.Value(), "the input face is unchanged");
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedThicknessRetainsCertifiedSeparatedPieces)
+{
+    using fabrication::ThicknessPlacement;
+    const auto source = TestFace(ShapeKind::Curved, 0, 10, 0);
+    const auto input = kernel::StoreShape(source);
+    const auto wedge = [](double roof) {
+        const auto loop = BRepBuilderAPI_MakePolygon(gp_Pnt(4.5, -1, -1), gp_Pnt(5.5, -1, -1),
+            gp_Pnt(6 + roof * .5, -1, roof), gp_Pnt(4 - roof * .5, -1, roof), true).Wire();
+        return BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(loop).Face(), gp_Vec(0, 12, 0), true).Shape();
+    };
+    const auto obstacle = wedge(1.);
+    const auto target = kernel::StoreShape(obstacle);
+    const auto result = kernel::ThickenPartsUntilContact(input, .50, ThicknessPlacement::Outside,
+        {{target, {}}}, {}, false);
+    Require(result.HasValue(), FailureOf(result));
+    Require(result.Value().parts.size() == 2, "the wedge separates a doubly curved material layer");
+    std::vector<KernelShapeHandle> handles;
+    std::vector<std::unique_ptr<IntCurvesFace_ShapeIntersector>> produced;
+    for (const auto& part : result.Value().parts) {
+        TopoDS_Shape solid;
+        Require(kernel::LookupShape(part.handle, solid) && !part.edges.empty(), "separate native part and boundaries");
+        auto hit = std::make_unique<IntCurvesFace_ShapeIntersector>();
+        hit->Load(solid, 1e-8);
+        produced.push_back(std::move(hit));
+        handles.push_back(part.handle);
+    }
+    const auto stl = kernel::BuildBinaryStlForSelection(handles, .02);
+    Require(stl.HasValue() && stl.Value().componentCount == 2, FailureOf(stl));
+    const BRepAdaptor_Surface face(source);
+    IntCurvesFace_ShapeIntersector stops;
+    stops.Load(obstacle, 1e-8);
+    std::size_t zero = 0, partial = 0, full = 0;
+    for (int u = 0; u < 81; ++u) for (int v = 0; v < 9; ++v) {
+        gp_Pnt point;
+        gp_Vec du, dv;
+        face.D1((u + .43) / 81, (v + .57) / 9, point, du, dv);
+        const gp_Lin ray(point, gp_Dir(du.Crossed(dv)));
+        BRepClass3d_SolidClassifier entrance(obstacle, point, 1e-8);
+        stops.Perform(ray, 1e-7, .50);
+        const bool occupied = entrance.State() == TopAbs_IN;
+        const double expected = stops.NbPnt() ? stops.WParameter(1) : .50;
+        if (occupied) ++zero;
+        else if (expected < .50) ++partial;
+        else ++full;
+        int intersections = 0;
+        for (const auto& part : produced) {
+            part->Perform(ray, -1e-5, .50 + 1e-5);
+            if (!part->NbPnt()) continue;
+            intersections += part->NbPnt();
+            Require(part->NbPnt() == 2, "closed start and end on the same piece");
+            RequireNear(part->WParameter(1), 0., 1e-6, "start stays on the original curved face");
+            RequireNear(part->WParameter(2), expected, 1e-6, "normal thickness reaches first contact");
+        }
+        Require(intersections == (occupied ? 0 : 2), "no material beyond a first hit or an occupied start");
+    }
+    Require(zero > 0 && partial > 0 && full > 0, "occupied, shortened and full-thickness lines all tested");
+    for (const auto handle : handles) kernel::ReleaseShape(handle);
+    const auto shallow = kernel::StoreShape(wedge(.15));
+    const auto unsafe = kernel::ThickenPartsUntilContact(input, .50, ThicknessPlacement::Outside,
+        {{shallow, {}}}, {}, false);
+    Require(!unsafe.HasValue(), "a short wedge could leave material behind the obstacle and must fail certification");
+    kernel::ClearShapeCache();
+}
 #endif
 
 KACHA_V2_TEST_MAIN("kernel_contact_stop_matrix_tests")

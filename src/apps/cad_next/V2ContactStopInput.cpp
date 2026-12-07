@@ -14,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <algorithm>
@@ -64,6 +65,7 @@ bool V2ContactStopInput::Active() const { return available_ && mode_->currentInd
 
 void V2ContactStopInput::Reset()
 {
+    pendingPickUpdate_ = false;
     if (armed_) window_.Viewport().CancelReferencePick();
     const QSignalBlocker blocked(mode_);
     mode_->setCurrentIndex(0);
@@ -75,6 +77,7 @@ void V2ContactStopInput::Reset()
 void V2ContactStopInput::SetAvailable(bool available)
 {
     available_ = available;
+    if (!available) pendingPickUpdate_ = false;
     if (!available && armed_) window_.Viewport().CancelReferencePick();
     setVisible(available);
     Refresh();
@@ -82,6 +85,7 @@ void V2ContactStopInput::SetAvailable(bool available)
 
 void V2ContactStopInput::Changed()
 {
+    pendingPickUpdate_ = armed_;
     Refresh();
     if (changed) changed();
 }
@@ -136,8 +140,19 @@ void V2ContactStopInput::Arm()
 
 void V2ContactStopInput::AcceptPick(const std::optional<app::PickCandidate>& pick)
 {
-    armed_ = false;
-    if (!pick) { Refresh(); return; }
+    if (!pick) {
+        armed_ = false;
+        Refresh();
+        if (pendingPickUpdate_) {
+            // A tool switch also ends the pick. Let the new tool finish hiding or resetting this shelf first.
+            QTimer::singleShot(0, this, [this] {
+                if (!pendingPickUpdate_ || armed_) return;
+                if (isVisible()) Changed();
+                else pendingPickUpdate_ = false;
+            });
+        }
+        return;
+    }
     const auto sameOwner = [&](const Reference& old) { return old.owner == pick->entityId; };
     const auto found = std::find_if(picks_.begin(), picks_.end(), [&](const Reference& old) {
         return sameOwner(old) && (!old.face || old.face == pick->pickedFaceIndex);
@@ -190,6 +205,8 @@ base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(const Sour
             result.push_back({shape, pick.face, pick.owner});
         }
         if (result.empty()) return Result::Failure(base::MakeError("UI-R030", "停止先の面または部品を選んでください。", ""));
+        if (pendingPickUpdate_)
+            return Result::Failure(base::MakeError("UI-R030", "停止先の選択を終えると下見を表示します。", ""));
     } else {
         const auto& snapshot = window_.Session().GetDocument().Snapshot();
         for (const auto& entity : snapshot.entities) {

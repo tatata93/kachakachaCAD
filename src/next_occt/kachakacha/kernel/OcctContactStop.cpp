@@ -570,7 +570,7 @@ std::optional<StoppedShape> TryCurvedShadow(const TopoDS_Shape& stock, double st
         if (!checked.HasValue() || !checked.Value().Ok()
             || !(stockVolume-checked.Value().volumeMm3 > std::max(tolerance*tolerance*tolerance,stockVolume*1e-8)))
             return {};
-        return StoppedShape{cut,true};
+        return StoppedShape{cut,true,false,0,checked.Value().volumeMm3};
     } catch (const Standard_Failure&) {
         return {};
     }
@@ -1174,7 +1174,7 @@ base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape
     const ShapeGuard guard{StoreShape(candidate)};
     const auto check = CheckSolidForExport(guard.handle, linear);
     if (!check.HasValue() || !check.Value().Ok()) return stopped;
-    return Result::Success({candidate, true, true, 0, std::nullopt, stopped.Value().contactOwners});
+    return Result::Success({candidate, true, true, 0, check.Value().volumeMm3, stopped.Value().contactOwners});
 }
 
 std::optional<base::Result<StoppedShape>> TrimAfterRemovingOccupiedStart(
@@ -1199,6 +1199,7 @@ std::optional<base::Result<StoppedShape>> TryVerifiedPlanarStart(
     if (targets.size() != 1 || targets.front().face || source.ShapeType() != TopAbs_FACE) return {};
     auto candidate = TrimAfterRemovingOccupiedStart(stock, source, travel, targets, linear, fallbackThickness);
     if (!candidate) return {};
+    if (candidate->Value().verifiedVolumeMm3) return candidate;
     const ShapeGuard guard{StoreShape(candidate->Value().shape)};
     const auto volume = StoppedVolume(guard.handle, linear, true);
     if (!volume.HasValue()) return {};
@@ -1419,9 +1420,11 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
             }
             if (components.empty())
                 return refuse(ContactFailure("接触停止後に立体が残りません。", stopped.Value().contactOwners));
+            const auto verifiedVolume = components.size() == 1 ? stopped.Value().verifiedVolumeMm3 : std::nullopt;
             for (const auto& component : components) {
                 ShapeGuard owned{StoreShape(component)};
-                const auto volume = StoppedVolume(owned.handle, tolerance.modelLinearMm, stopped.Value().changed);
+                const auto volume = verifiedVolume ? base::Result<double>::Success(*verifiedVolume)
+                    : StoppedVolume(owned.handle, tolerance.modelLinearMm, stopped.Value().changed);
                 if (!volume.HasValue())
                     return refuse(WithContactOwners(volume.FirstDiagnostic(), stopped.Value().contactOwners));
                 NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;

@@ -722,8 +722,9 @@ bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& shee
         if (range.IsOut(bounds) || localRange.IsOut(ContactBoundsInFrame(face, frame))) continue;
         TopoDS_Shape patch;
         const auto contact = InsidePatch(stock, face, tolerance, patch, true);
+        if (contact == Contact::Failed) return true;
         sheetChecks.push_back({face, contact});
-        if (contact != Contact::None) return true;
+        if (contact == Contact::Hit) return true;
     }
     return false;
 }

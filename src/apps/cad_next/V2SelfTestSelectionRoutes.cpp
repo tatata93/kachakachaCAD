@@ -669,6 +669,9 @@ bool ContactSiblingFace(V2MainWindow& w)
     if (!(extrude ? World(w, {8,4.3,6}) : ListedFace(w, *owner, *ceiling))) return false;
     if (!Explain("Only the selected ceiling is highlighted", view.FaceRoleColorOf(*owner, *ceiling).has_value()
         && !view.FaceRoleColorOf(*owner, *floor))) return false;
+    if (!Explain("The selected face is highlighted before contact geometry is calculated",
+        status->text().contains(QStringLiteral("停止先の選択を終えると下見を表示します"))
+        && w.Session().GetDocument().Revision() == revision)) return false;
     if (!Key(view, Qt::Key_Escape)) return false;
     if (!Explain("The uncommitted preview has the correct volume", status->text().contains(QStringLiteral("288."))
         && w.Session().GetDocument().Revision() == revision)) return false;

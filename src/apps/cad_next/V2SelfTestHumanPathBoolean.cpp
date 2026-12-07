@@ -5,6 +5,7 @@
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDialog>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QEvent>
@@ -27,6 +28,7 @@
 
 #include "V2BooleanDock.h"
 #include "V2ExtrudeDock.h"
+#include "V2ThickenDock.h"
 #include "kachakacha/kernel/OcctContact.h"
 #include "kachakacha/kernel/OcctExtrude.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
@@ -426,6 +428,124 @@ using kachakacha::v2::domain::EntityKind;
     for(int i=0;i<4;++i)result.push_back(CurveSegment::MakeLine(points[i],points[(i+1)%4]).Value());
     return result;
 }
+
+[[nodiscard]] bool CaseContactExtrudeSplit(V2MainWindow& window)
+{
+    using namespace kachakacha::v2;
+    window.RunCommand("file.new");
+    const auto stopProfile = window.Session().AddWire(ContactRectangle(4,-1,6,11,0), false, "停止部品の輪郭");
+    if (!stopProfile.committed || !window.SaveAndReopen(QStringLiteral("contact-split-stop.kcd2"))) return false;
+    app::SelectionSet selection;
+    selection.entityIds = stopProfile.createdEntityIds;
+    window.Viewport().SetSelection(selection);
+    window.SetMode(app::UiMode::Part);
+    window.RunCommand("part.extrude");
+    auto& dock = window.ExtrudeDock();
+    if (!dock.PickDirection(modeling::ExtrudeDirectionMode::WorldZ)) return false;
+    dock.TypeDistanceMm(1.);
+    dock.PressConfirm();
+    if (!Explain("元の停止部品を作る", VisiblePartCount(window) == 1)) return false;
+
+    const auto source = window.Session().AddWire(ContactRectangle(0,0,10,10,0), false, "押し出す輪郭");
+    if (!source.committed || !window.SaveAndReopen(QStringLiteral("contact-split-start.kcd2"))) return false;
+    selection.entityIds = source.createdEntityIds;
+    window.Viewport().SetSelection(selection);
+    window.SetMode(app::UiMode::Part);
+    window.RunCommand("part.extrude");
+    if (!dock.PickDirection(modeling::ExtrudeDirectionMode::WorldZ)) return false;
+    dock.TypeDistanceMm(5.);
+    auto outputs = dock.Outputs();
+    outputs.body = true;
+    outputs.endWire = true;
+    dock.ShowOutputs(outputs);
+    auto* stop = window.findChild<QComboBox*>("extrudeContactStop");
+    const auto* status = window.findChild<QLabel*>("extrudeResult");
+    if (!stop || !status || !stop->isVisible()) return false;
+    const auto revision = window.Session().GetDocument().Revision();
+    const int wires = CountOfKind(window, EntityKind::Wire);
+    stop->setCurrentIndex(2);
+    if (!Explain("下見の分割数が見え、文書へはまだ追加しない",
+        status->text().contains(QStringLiteral("2 個の部品"))
+            && window.Session().GetDocument().Revision() == revision)) return false;
+    dock.PressConfirm();
+    const int resultWires = CountOfKind(window, EntityKind::Wire);
+    if (!Explain("停止部品を保持し、分かれた2部品と境界を一緒に確定する",
+        VisiblePartCount(window) == 3 && resultWires > wires)) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("1回の取り消しで両部品と境界が消える",
+        VisiblePartCount(window) == 1 && CountOfKind(window, EntityKind::Wire) == wires)) return false;
+    window.RunCommand("edit.redo");
+    if (!window.SaveAndReopen(QStringLiteral("contact-split-result.kcd2"))) return false;
+    const auto& shapes = window.Viewport().ShapeViews();
+    return Explain("再読込で全ての立体と境界が残る",
+        VisiblePartCount(window) == 3 && CountOfKind(window, EntityKind::Wire) == resultWires
+            && shapes.size() == 3 && std::ranges::all_of(shapes, [](const auto& shape) { return shape.mesh.closed; })
+            && window.RebuildProblems().isEmpty());
+}
+
+[[nodiscard]] bool CaseContactThickenSplit(V2MainWindow& window)
+{
+    using namespace kachakacha::v2;
+    window.RunCommand("file.new");
+    const auto barrier = window.Session().AddWire(ContactRectangle(4,-1,6,11,-.25), false, "停止立体の輪郭");
+    const auto split = window.Session().AddWire(ContactRectangle(0,0,10,10,0), false, "分かれる面の輪郭");
+    const auto clear = window.Session().AddWire(ContactRectangle(12,0,15,2,0), false, "厚みを保つ面の輪郭");
+    if (!barrier.committed || !split.committed || !clear.committed
+        || !window.SaveAndReopen(QStringLiteral("contact-thickness-split-inputs.kcd2"))) return false;
+    app::SelectionSet selection;
+    selection.entityIds = barrier.createdEntityIds;
+    window.Viewport().SetSelection(selection);
+    window.SetMode(app::UiMode::Part);
+    window.RunCommand("part.extrude");
+    auto& extrude = window.ExtrudeDock();
+    if (!extrude.PickDirection(modeling::ExtrudeDirectionMode::WorldZ)) return false;
+    extrude.TypeDistanceMm(.5);
+    extrude.PressConfirm();
+    if (VisiblePartCount(window) != 1) return false;
+    for (const auto* wire : {&split, &clear}) {
+        selection.entityIds = wire->createdEntityIds;
+        window.Viewport().SetSelection(selection);
+        window.RunCommand("surface.create");
+        if (!window.HandleToolKey(Qt::Key_Return, nullptr)) return false;
+    }
+    selection.entityIds.clear();
+    for (const auto& entity : window.Session().GetDocument().Snapshot().entities)
+        if (entity.kind == EntityKind::GuideSurface) selection.entityIds.push_back(entity.id);
+    if (selection.entityIds.size() != 2) return false;
+    window.Viewport().SetSelection(selection);
+    window.SetMode(app::UiMode::Part);
+    window.RunCommand("part.thicken");
+    auto& thicken = window.ThickenDock();
+    auto* stop = window.findChild<QComboBox*>("thickenContactStop");
+    auto* amount = window.findChild<QDoubleSpinBox*>("thickenAmount");
+    auto* output = window.findChild<QComboBox*>("thickenOutput");
+    if (!stop || !stop->isVisible() || !amount || !output
+        || !thicken.ClickPlacementCard(fabrication::ThicknessPlacement::Outside)) return false;
+    amount->setValue(.50);
+    output->setCurrentIndex(2);
+    const auto revision = window.Session().GetDocument().Revision();
+    const int oldWires = CountOfKind(window, EntityKind::Wire);
+    stop->setCurrentIndex(2);
+    const auto status = thicken.StatusTextJa();
+    if (!Explain(status.toStdString().c_str(), status.contains(QStringLiteral("3 個"))
+            && window.Session().GetDocument().Revision() == revision)) return false;
+    stop->setCurrentIndex(0);
+    stop->setCurrentIndex(2);
+    if (!Explain("再選択した下見から3部品を一括確定する", thicken.StatusTextJa().contains(QStringLiteral("3 個"))
+            && thicken.ClickConfirm())) return false;
+    const int wires = CountOfKind(window, EntityKind::Wire);
+    if (!Explain("元面2枚と停止立体を保持する", VisiblePartCount(window) == 4
+            && CountOfKind(window, EntityKind::GuideSurface) == 2 && wires > oldWires)) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("1回で3部品とそのワイヤーを取り消す",
+        VisiblePartCount(window) == 1 && CountOfKind(window, EntityKind::Wire) == oldWires)) return false;
+    window.RunCommand("edit.redo");
+    if (!window.SaveAndReopen(QStringLiteral("contact-thickness-split-result.kcd2"))) return false;
+    return Explain("閉じた立体と境界を再読込できる", VisiblePartCount(window) == 4
+        && CountOfKind(window, EntityKind::Wire) == wires && window.RebuildProblems().isEmpty()
+        && std::ranges::count_if(window.Viewport().ShapeViews(), [](const auto& item) { return item.mesh.closed; }) == 4);
+}
+
 [[nodiscard]] bool CaseContactTouchAndCircle(V2MainWindow&)
 {
     using namespace kachakacha::v2;
@@ -774,6 +894,8 @@ bool CaseRefusedCutKeepsReason(V2MainWindow& window)
 std::vector<SelfTestCase> HumanPathBooleanCases()
 {
     return {
+        {"HP-EX-CONTACT-SPLIT 接触停止の2部品と境界を保存し取り消せる", CaseContactExtrudeSplit},
+        {"HP-TH-CONTACT-SPLIT 厚みの分割部品を他の元面と一緒に確定できる", CaseContactThickenSplit},
         {"HP-CT-TRIM default removes original wire with saved Undo Redo", [](auto& w) { return CaseWireTrimOriginal(w, false); }},
         {"HP-CT-TRIM keep checkbox retains original visible wire", [](auto& w) { return CaseWireTrimOriginal(w, true); }},
         {"HP-CT-07 surface and wire trim, cached regions and saved Undo",CaseMixedTrim},

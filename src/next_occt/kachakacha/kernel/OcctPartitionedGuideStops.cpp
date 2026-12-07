@@ -15,6 +15,7 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
+#include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_BezierCurve.hxx>
@@ -24,6 +25,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
@@ -59,6 +61,30 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
     const auto solid = TopoDS::Solid(solids.Current());
     solids.Next();
     return solids.More() ? std::nullopt : std::optional(solid);
+}
+
+std::vector<TopoDS_Shape> ContactPieces(const TopoDS_Shape& shape, bool separate)
+{
+    if (OnlySolid(shape)) return {shape};
+    std::vector<TopoDS_Shape> pieces;
+    if (separate) for (TopExp_Explorer solids(shape,TopAbs_SOLID); solids.More(); solids.Next())
+        pieces.push_back(solids.Current());
+    return pieces;
+}
+
+TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
+{
+    TopExp_Explorer solids(shape, TopAbs_SOLID);
+    if (!solids.More()) return {};
+    const auto first = solids.Current();
+    solids.Next();
+    if (!solids.More()) return first;
+    BRep_Builder builder;
+    TopoDS_Compound pieces;
+    builder.MakeCompound(pieces);
+    builder.Add(pieces, first);
+    for (; solids.More(); solids.Next()) builder.Add(pieces, solids.Current());
+    return pieces;
 }
 
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner)
@@ -193,7 +219,7 @@ std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoD
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
-    double tolerance) try
+    double tolerance, const GuideJunctionRepair& repair) try
 {
     if (targets.empty() || source.IsNull() || source.ShapeType() != TopAbs_FACE ||
         BRepAdaptor_Surface(TopoDS::Face(source)).GetType() != GeomAbs_Plane) return {};
@@ -287,7 +313,17 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
         if (!solid) return {};
         const ShapeGuard handle{StoreShape(*solid)};
         const auto checked = CheckSolidForExport(handle.handle, tolerance);
-        if (!checked.HasValue() || !checked.Value().Ok()) return {};
+        if (!checked.HasValue()) return {};
+        if (!checked.Value().Ok()) {
+            // A full-depth contact junction can persist across every slab layout.
+            // Attempt the usual junction relief before building more partitions.
+            if (sectionCount == 4 && repair && !checked.Value().closed && checked.Value().selfIntersectionFree) {
+                result.shape = *solid;
+                result.changed = true;
+                return repair(std::move(result));
+            }
+            return {};
+        }
         GProp_GProps nominalVolume;
         BRepGProp::VolumeProperties(stock, nominalVolume);
         if (nominalVolume.Mass() - checked.Value().volumeMm3 <= tolerance*tolerance*tolerance) return {};

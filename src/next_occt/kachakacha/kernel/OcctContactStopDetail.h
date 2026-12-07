@@ -54,6 +54,21 @@ struct StoppedShape {
     std::vector<base::EntityId> contactOwners;
 };
 
+base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners);
+base::Diagnostic ContactFailure(const char* detail, const std::vector<base::EntityId>& owners);
+base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed);
+base::Result<StoppedShape> BuildStoppedThicknessShape(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, std::string& correctionReport);
+base::Result<StoppedShape> TrimDirectionalContact(const TopoDS_Shape& stock, const TopoDS_Face& source,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance, double signedThickness);
+std::optional<StoppedShape> TryNearPlanarThicknessContact(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
+    const geometry::GeometryTolerance& tolerance, bool separate, std::span<const base::EntityId> contactOwners);
+bool NearPlanarContactMatches(const TopoDS_Face& source, const TopoDS_Face& nearPlane,
+    const TopoDS_Shape& result, double signedThickness,
+    const std::vector<ContactStopTarget>& targets, double tolerance);
+
 inline constexpr double kContactJunctionReliefMm = 0.001;
 using ContactSegment = std::pair<gp_Pnt, gp_Pnt>;
 struct ContactRelief {
@@ -62,7 +77,10 @@ struct ContactRelief {
 };
 
 std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const TopoDS_Shape& source,
+    const gp_Vec& travel, double tolerance, bool allowStandalone = false);
+bool RelieveStandalonePlanarStart(StoppedShape& stopped, const TopoDS_Shape& stock,
     const gp_Vec& travel, double tolerance);
+bool HasFullHeightContactJunctions(const ContactRelief& relief, double height, double tolerance);
 std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::span<const ContactSegment> axes,
     double tolerance, double seamAngle);
 
@@ -70,6 +88,8 @@ double Area(const TopoDS_Shape& shape);
 TopoDS_Shape FacesOf(const TopoDS_Shape& shape);
 bool HasPlanarInteriorDisk(const TopoDS_Shape& solid, const TopoDS_Face& face, double tolerance);
 std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
+std::vector<TopoDS_Shape> ContactPieces(const TopoDS_Shape& shape, bool separate);
+TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);
 
@@ -91,9 +111,9 @@ struct SolidContactSet {
 
 enum class EntranceCheck { Planar, Certified };
 
-std::optional<TopoDS_Solid> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
+std::optional<TopoDS_Shape> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const SolidContactSet& contacts, double signedThickness, double tolerance,
-    EntranceCheck check, const gp_Vec* travel = nullptr);
+    EntranceCheck check, const gp_Vec* travel = nullptr, bool separate = false);
 
 std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoDS_Face& face,
     const gp_Vec& travel, double tolerance);
@@ -114,9 +134,11 @@ std::optional<std::vector<base::EntityId>> FindDisconnectedPlanarStart(
     const TopoDS_Shape& source, const std::vector<ContactStopTarget>& targets, double tolerance,
     const std::function<bool(const TopoDS_Face&)>& keepsProbe);
 
+using GuideJunctionRepair = std::function<std::optional<StoppedShape>(StoppedShape)>;
+
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
-    double tolerance);
+    double tolerance, const GuideJunctionRepair& repair);
 
 std::optional<StoppedShape> TryLinearSolidEntrances(const TopoDS_Shape& stock, const gp_Vec& travel,
     const std::vector<ContactStopTarget>& targets, double tolerance);

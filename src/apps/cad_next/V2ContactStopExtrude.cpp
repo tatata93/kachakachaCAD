@@ -153,8 +153,12 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
     timing.Mark("mesh");
     viewport_->ShowExtrudeHandle(handle, std::move(edges));
     viewport_->SetExtrudePreviewFaces(std::move(faces));
-    extrudeDock_->ShowStatusLines({QStringLiteral("接触停止の下見：%1 mm³。ワイヤー出力は出来上がりの境界です。")
-        .arg(result->totalVolumeMm3, 0, 'f', 3)}, true);
+    const auto previewStatus = result->parts.size() > 1
+        ? QStringLiteral("接触停止の下見：%1 個の部品、合計 %2 mm³。ワイヤー出力は各部品の境界です。")
+            .arg(result->parts.size()).arg(result->totalVolumeMm3, 0, 'f', 3)
+        : QStringLiteral("接触停止の下見：%1 mm³。ワイヤー出力は出来上がりの境界です。")
+            .arg(result->totalVolumeMm3, 0, 'f', 3);
+    extrudeDock_->ShowStatusLines({previewStatus}, true);
     timing.Mark("show");
     if (confirm && confirmedPreview) CommitContactStopExtrude(output.body, wires);
     return true;

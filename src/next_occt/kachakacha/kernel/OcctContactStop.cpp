@@ -91,6 +91,7 @@ using detail::CutContactRelief;
 using detail::FindContactRelief;
 using detail::kContactJunctionReliefMm;
 using detail::ContactBoundsInFrame;
+using detail::ContactFailure;
 using detail::ContactShapeSet;
 using detail::CutAtSolidEntrances;
 using detail::EntranceCheck;
@@ -98,11 +99,14 @@ using detail::NormalConeSlope;
 using detail::SinglePatchPoles;
 using detail::SolidContactSet;
 using detail::FacesOf;
+using detail::MaterialPieces;
 using detail::OnlySolid;
 using detail::OverlapsSolid;
 using detail::Perform;
 using detail::ShapeGuard;
 using detail::StoppedShape;
+using detail::StoppedVolume;
+using detail::WithContactOwners;
 
 enum class Contact { None, Hit, Failed };
 
@@ -186,21 +190,6 @@ Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
     if (!classificationOnly && verifyCoincidence && HasInteriorWitness(solid,boundary,face,tolerance))
         return Contact::Hit;
     return Contact::None;
-}
-
-TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
-{
-    TopExp_Explorer solids(shape,TopAbs_SOLID);
-    if (!solids.More()) return {};
-    const auto first = solids.Current();
-    solids.Next();
-    if (!solids.More()) return first;
-    BRep_Builder builder;
-    TopoDS_Compound pieces;
-    builder.MakeCompound(pieces);
-    builder.Add(pieces,first);
-    for (; solids.More(); solids.Next()) builder.Add(pieces,solids.Current());
-    return pieces;
 }
 
 bool IsTransverse(const TopoDS_Face& face, const gp_Vec& travel)
@@ -491,16 +480,20 @@ bool KeepSourceSide(TopoDS_Shape& result, const TopoDS_Shape& source,
     return true;
 }
 
-base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners)
+} // namespace
+
+base::Diagnostic detail::WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners)
 {
     for (const auto owner : owners) AddContactOwner(diagnostic.entityIds, owner);
     return diagnostic;
 }
 
-base::Diagnostic ContactFailure(const char* detail, const std::vector<base::EntityId>& owners)
+base::Diagnostic detail::ContactFailure(const char* detail, const std::vector<base::EntityId>& owners)
 {
     return WithContactOwners(Failure(detail), owners);
 }
+
+namespace {
 
 bool HasInjectiveProjection(const Geom_BezierSurface& surface, const gp_Vec& direction, double tolerance)
 {
@@ -577,7 +570,7 @@ std::optional<StoppedShape> TryCurvedShadow(const TopoDS_Shape& stock, double st
         if (!checked.HasValue() || !checked.Value().Ok()
             || !(stockVolume-checked.Value().volumeMm3 > std::max(tolerance*tolerance*tolerance,stockVolume*1e-8)))
             return {};
-        return StoppedShape{cut,true};
+        return StoppedShape{cut,true,false,0,checked.Value().volumeMm3};
     } catch (const Standard_Failure&) {
         return {};
     }
@@ -685,15 +678,22 @@ std::optional<StoppedShape> TryFinitePlanarStops(const TopoDS_Shape& stock, cons
     return StoppedShape{rooted, true, false, bound};
 }
 
+enum class ContactHandling { Trim, RequireClear, TrimAndSeparate };
+
 base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
-    const std::vector<TopoDS_Shape>& solidTargets, double tolerance, bool touchedEntrance)
+    const std::vector<TopoDS_Shape>& solidTargets, double tolerance, bool touchedEntrance,
+    ContactHandling handling = ContactHandling::Trim)
 {
     using Result = base::Result<StoppedShape>;
     for (const auto& obstacle : solidTargets) {
         if (OverlapsSolid(result.shape, obstacle, tolerance))
             return Result::Failure(ContactFailure("生成の開始側で既存部品と重なるか、停止後の干渉を解消できません。", result.contactOwners));
     }
-    if (!OnlySolid(result.shape))
+    // The opt-in paths return material components. Validate each component
+    // before passing its handle to a preview or a committed part.
+    const bool separate = handling == ContactHandling::TrimAndSeparate
+        && TopExp_Explorer(result.shape, TopAbs_SOLID).More();
+    if (!separate && !OnlySolid(result.shape))
         return Result::Failure(ContactFailure("接触停止後の材料が複数に分かれるため、一つの部品として確定できません。", result.contactOwners));
     if (touchedEntrance) {
         // A cap on the starting plane can leave interior imprint edges from
@@ -707,8 +707,13 @@ base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
     return Result::Success(std::move(result));
 }
 
+struct SheetContactCheck {
+    TopoDS_Face face;
+    Contact result;
+};
 bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& sheet, const Bnd_Box& range,
-    const TopLoc_Location& frame, const Bnd_Box& localRange, double tolerance)
+    const TopLoc_Location& frame, const Bnd_Box& localRange, double tolerance,
+    std::vector<SheetContactCheck>& sheetChecks)
 {
     for (TopExp_Explorer faces(sheet, TopAbs_FACE); faces.More(); faces.Next()) {
         const auto face = TopoDS::Face(faces.Current());
@@ -716,7 +721,10 @@ bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& shee
         BRepBndLib::Add(face, bounds, false);
         if (range.IsOut(bounds) || localRange.IsOut(ContactBoundsInFrame(face, frame))) continue;
         TopoDS_Shape patch;
-        if (InsidePatch(stock, face, tolerance, patch, true) != Contact::None) return true;
+        const auto contact = InsidePatch(stock, face, tolerance, patch, true);
+        if (contact == Contact::Failed) return true;
+        sheetChecks.push_back({face, contact});
+        if (contact == Contact::Hit) return true;
     }
     return false;
 }
@@ -785,7 +793,8 @@ try {
 namespace {
 std::optional<StoppedShape> TryWholeSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, const Bnd_Box& range,
-    const TopLoc_Location& frame, const Bnd_Box& localRange, double signedThickness, double tolerance)
+    const TopLoc_Location& frame, const Bnd_Box& localRange, double signedThickness, double tolerance,
+    std::vector<SheetContactCheck>& sheetChecks)
 try {
     if (std::any_of(targets.begin(), targets.end(), [](const auto& target) { return target.face.has_value(); }))
         return {};
@@ -807,7 +816,7 @@ try {
     // existing per-face contact checks. The regular path has no such limit.
     if (solids.size() < 2 || solids.size() > 5) return {};
     for (const auto& sheet : sheets) {
-        if (SheetTouchesNormalStock(stock, sheet, range, frame, localRange, tolerance)) return {};
+        if (SheetTouchesNormalStock(stock, sheet, range, frame, localRange, tolerance, sheetChecks)) return {};
     }
 
     SolidContactSet contacts;
@@ -830,21 +839,17 @@ try {
     return {};
 }
 
-struct SheetContactCheck {
-    TopoDS_Face face;
-    Contact result;
-};
+enum class GuidePartitions { Try, Skip };
 
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, double tolerance, double thickness,
     std::span<const SheetContactCheck> nominalSheetChecks);
 
-enum class ContactHandling { Trim, RequireClear };
-
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
     double fallbackThickness = 0, ContactHandling handling = ContactHandling::Trim,
-    std::span<const SheetContactCheck> knownSheetChecks = {})
+    std::span<const SheetContactCheck> knownSheetChecks = {}, const detail::GuideJunctionRepair& repair = {},
+    GuidePartitions guidePartitions = GuidePartitions::Try)
 {
     using Result = base::Result<StoppedShape>;
     StoppedShape result{nominal};
@@ -852,24 +857,24 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     Bnd_Box range;
     BRepBndLib::Add(nominal, range, false);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
-    if (travel) {
-        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, range, *travel, targets, tolerance))
+    if (travel && guidePartitions == GuidePartitions::Try) {
+        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, range, *travel, targets, tolerance, repair))
             return Result::Success(std::move(*stopped));
     }
     const auto starts = SweepEntrancePlanes(nominal, travel);
     const bool makesShadow = !std::holds_alternative<std::monostate>(sweep);
     const auto frame = makesShadow ? std::nullopt : ThicknessContactFrame(source);
     const auto localRange = frame ? ContactBoundsInFrame(nominal, *frame) : Bnd_Box{};
+    std::vector<SheetContactCheck> nominalSheetChecks(knownSheetChecks.begin(), knownSheetChecks.end());
     if (frame && fallbackThickness != 0) {
         if (auto clipped = TryWholeSolidEntrances(nominal, source, targets, range, *frame, localRange,
-                fallbackThickness, tolerance))
+                fallbackThickness, tolerance, nominalSheetChecks))
             return Result::Success(std::move(*clipped));
     }
     std::vector<TopoDS_Shape> solidTargets;
     std::vector<TopoDS_Face> separators;
     SolidContactSet solidContacts;
     std::vector<base::EntityId> contactOwners;
-    std::vector<SheetContactCheck> nominalSheetChecks;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (!LookupShape(target.shape, obstacle))
@@ -901,12 +906,15 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             if (frame && localRange.IsOut(ContactBoundsInFrame(face, *frame))) continue;
             TopoDS_Shape patch;
             const bool occupiedEntrance = atEntrance(i);
-            const auto alreadyChecked = std::find_if(knownSheetChecks.begin(), knownSheetChecks.end(),
-                [&](const auto& entry) { return entry.face.IsEqual(face); });
-            const auto contact = alreadyChecked != knownSheetChecks.end() ? alreadyChecked->result
+            // Only whole sheets against the untouched stock use these classifications.
+            const bool checkNominalSheet = frame && fallbackThickness != 0 && !solidBoundary && !target.face
+                && handling != ContactHandling::RequireClear;
+            const auto cached = std::find_if(nominalSheetChecks.begin(), nominalSheetChecks.end(),
+                [&](const auto& entry) { return checkNominalSheet && entry.face.IsEqual(face); });
+            const auto contact = cached != nominalSheetChecks.end() ? cached->result
                 : InsidePatch(result.shape, face, tolerance, patch, !makesShadow, occupiedEntrance,
                     handling == ContactHandling::RequireClear);
-            if (!makesShadow && fallbackThickness != 0 && !solidBoundary && !target.face && knownSheetChecks.empty())
+            if (checkNominalSheet && cached == nominalSheetChecks.end())
                 nominalSheetChecks.push_back({face, contact});
             if (contact == Contact::None) continue;
             if (contact == Contact::Failed)
@@ -981,14 +989,14 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             result = *finite;
         } else {
             const auto clipped = CutAtSolidEntrances(result.shape, source, solidContacts, fallbackThickness,
-                tolerance, EntranceCheck::Certified);
+                tolerance, EntranceCheck::Certified, nullptr, handling == ContactHandling::TrimAndSeparate);
             if (!clipped)
                 return Result::Failure(ContactFailure("この曲面では、停止面で材料全体を分けられる位置を指定してください。", contactOwners));
             result = {*clipped, true};
         }
     }
     result.contactOwners = std::move(contactOwners);
-    return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance);
+    return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance, handling);
 }
 
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
@@ -1027,14 +1035,15 @@ std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& st
     return {};
 }
 
-base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed)
+} // namespace
+
+base::Result<detail::StoppedShape> detail::TrimDirectionalContact(const TopoDS_Shape& stock, const TopoDS_Face& source,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance, double signedThickness)
 {
-    if (!changed) return ShapeVolume(handle);
-    const auto check = CheckSolidForExport(handle, tolerance);
-    if (!check.HasValue() || !check.Value().Ok())
-        return base::Result<double>::Failure(Failure("停止後の閉鎖性・体積・自己交差の検査に失敗しました。"));
-    return base::Result<double>::Success(check.Value().volumeMm3);
+    return TrimAtContacts(stock, source, travel, targets, tolerance, signedThickness, ContactHandling::TrimAndSeparate);
 }
+
+namespace {
 
 SweepDirection RadialThicknessTravel(const TopoDS_Face& face, const BRepAdaptor_Surface& surface,
     double length, double tolerance)
@@ -1142,12 +1151,15 @@ std::string CorrectionBeforeContact(const ThickenedSolid& stock, fabrication::Th
 
 base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape> stopped,
     const TopoDS_Shape& contactStock, const TopoDS_Shape& source, const gp_Vec& travel,
-    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness)
+    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness,
+    GuidePartitions guidePartitions = GuidePartitions::Try)
 {
     using Result = base::Result<StoppedShape>;
     if (source.ShapeType() != TopAbs_FACE || !stopped.HasValue() || !stopped.Value().changed) return stopped;
-    const auto relief = FindContactRelief(stopped.Value().shape, source, travel, linear);
+    const auto relief = FindContactRelief(stopped.Value().shape, source, travel, linear, guidePartitions == GuidePartitions::Try);
     if (!relief) return stopped;
+    if (guidePartitions == GuidePartitions::Skip && !detail::HasFullHeightContactJunctions(*relief, travel.Magnitude(), linear))
+        return stopped;
     // Open multiple zero-width junctions in the valid stock before trimming
     // it again. Cutting the non-manifold result can leave imprinted edges.
     const bool cutStock = relief->uprightCount > 1;
@@ -1158,7 +1170,8 @@ base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape
     if (!cut) return stopped;
     auto candidate = *cut;
     if (cutStock) {
-        const auto retry = TrimAtContacts(candidate, source, travel, targets, linear, fallbackThickness);
+        const auto retry = TrimAtContacts(candidate, source, travel, targets, linear, fallbackThickness,
+            ContactHandling::Trim, {}, {}, guidePartitions);
         if (!retry.HasValue() || !retry.Value().changed) return stopped;
         // Merge Boolean subdivisions before checking the complete boundary.
         ShapeUpgrade_UnifySameDomain unify(retry.Value().shape, true, true, false);
@@ -1172,7 +1185,7 @@ base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape
     const ShapeGuard guard{StoreShape(candidate)};
     const auto check = CheckSolidForExport(guard.handle, linear);
     if (!check.HasValue() || !check.Value().Ok()) return stopped;
-    return Result::Success({candidate, true, true, 0, std::nullopt, stopped.Value().contactOwners});
+    return Result::Success({candidate, true, true, 0, check.Value().volumeMm3, stopped.Value().contactOwners});
 }
 
 std::optional<base::Result<StoppedShape>> TrimAfterRemovingOccupiedStart(
@@ -1197,6 +1210,7 @@ std::optional<base::Result<StoppedShape>> TryVerifiedPlanarStart(
     if (targets.size() != 1 || targets.front().face || source.ShapeType() != TopAbs_FACE) return {};
     auto candidate = TrimAfterRemovingOccupiedStart(stock, source, travel, targets, linear, fallbackThickness);
     if (!candidate) return {};
+    if (candidate->Value().verifiedVolumeMm3) return candidate;
     const ShapeGuard guard{StoreShape(candidate->Value().shape)};
     const auto volume = StoppedVolume(guard.handle, linear, true);
     if (!volume.HasValue()) return {};
@@ -1277,7 +1291,7 @@ std::optional<CorrectedContactTargets> StopsAheadOfCorrectedSource(const TopoDS_
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct,
-    bool oneSided, std::string& correctionReport)
+    bool oneSided, bool separate, std::string& correctionReport)
 {
     using Result = base::Result<StoppedShape>;
     if (const auto* start = FindOccupiedStart(source, placement, targets)) {
@@ -1313,7 +1327,7 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     }
     const auto* travel = std::get_if<gp_Vec>(&sweep);
     if (travel && oneSided && !correct) {
-        if (auto owners = DisconnectedThicknessStart(source,*travel,targets,linear)) {
+        if (auto owners = separate ? std::nullopt : DisconnectedThicknessStart(source,*travel,targets,linear)) {
             auto diagnostic = ContactFailure("既存部品が厚みの開始面を分けています。残る材料が離れるため、一つの部品として確定できません。",
                 *owners);
             diagnostic.code = kContactStopSeparatedStart;
@@ -1332,7 +1346,17 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         if (correctedTargets && correctedTargets->hasSolid)
             return TrimAtContacts(shape,source,correctedTravel,correctedTargets->targets,linear);
     }
-    auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness);
+    const bool splitResult = separate && !correct && !std::holds_alternative<RadialSweep>(sweep);
+    const auto handling = splitResult ? ContactHandling::TrimAndSeparate : ContactHandling::Trim;
+    detail::GuideJunctionRepair repair;
+    if (travel && oneSided && !correct) {
+        repair = [&](StoppedShape junction) -> std::optional<StoppedShape> {
+            auto verified = RepairPlanarContactJunction(Result::Success(std::move(junction)), shape, source,
+                *travel, targets, linear, fallbackThickness, GuidePartitions::Skip);
+            return verified.HasValue() && verified.Value().relievedJunction ? std::optional(verified.Value()) : std::nullopt;
+        };
+    }
+    auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness, handling, {}, repair);
     if (!stopped.HasValue() && correctedTargets) {
         auto retry = TrimAtContacts(shape,source,correctedTravel,correctedTargets->targets,linear);
         if (retry.HasValue() && retry.Value().changed) return retry;
@@ -1341,7 +1365,8 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         if (auto retry = TrimAfterRemovingOccupiedStart(shape, source, *travel, targets, linear, fallbackThickness))
             return std::move(*retry);
     }
-    if (travel) return RepairPlanarContactJunction(std::move(stopped), shape, source, *travel, targets, linear,
+    if (travel && (!stopped.HasValue() || (OnlySolid(stopped.Value().shape) && !stopped.Value().relievedJunction)))
+        return RepairPlanarContactJunction(std::move(stopped), shape, source, *travel, targets, linear,
         fallbackThickness);
     return stopped;
 }
@@ -1382,6 +1407,7 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
     using Result = base::Result<ExtrudeBuildResult>;
 #ifdef KACHACAD_V2_WITH_OCCT
     ExtrudeBuildResult result;
+    bool relieved = false;
     const auto refuse = [&](const auto& diagnostics) {
         for (const auto& part : result.parts) ReleaseShape(part.handle);
         return Result::Failure(diagnostics);
@@ -1397,24 +1423,35 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
             if (!LookupShape(part.handle, shape)) return refuse(Failure("押し出しの下見を読み取れません。"));
             const auto direct=TryCurvedShadow(shape,part.volumeMm3,travel,targets,tolerance.modelLinearMm);
             auto stopped = direct ? base::Result<StoppedShape>::Success(*direct)
-                : TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm);
+                : TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm,
+                    0, ContactHandling::TrimAndSeparate);
             if (!stopped.HasValue()) {
                 if (const auto cut = detail::TryLinearSolidEntrances(shape, travel, targets, tolerance.modelLinearMm))
                     stopped = base::Result<StoppedShape>::Success(*cut);
             }
             if (!stopped.HasValue()) return refuse(stopped.Diagnostics());
-            const auto handle = StoreShape(stopped.Value().shape);
-            const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, stopped.Value().changed);
-            if (!volume.HasValue()) {
-                ReleaseShape(handle);
-                return refuse(WithContactOwners(volume.FirstDiagnostic(), stopped.Value().contactOwners));
+            auto retained = stopped.Value();
+            relieved |= detail::RelieveStandalonePlanarStart(retained,shape,travel,tolerance.modelLinearMm);
+            const auto components = detail::ContactPieces(retained.shape,true);
+            if (components.empty())
+                return refuse(ContactFailure("接触停止後に立体が残りません。", retained.contactOwners));
+            const auto verifiedVolume = components.size() == 1 ? retained.verifiedVolumeMm3 : std::nullopt;
+            for (const auto& component : components) {
+                ShapeGuard owned{StoreShape(component)};
+                const auto volume = verifiedVolume ? base::Result<double>::Success(*verifiedVolume)
+                    : StoppedVolume(owned.handle, tolerance.modelLinearMm, retained.changed);
+                if (!volume.HasValue())
+                    return refuse(WithContactOwners(volume.FirstDiagnostic(), retained.contactOwners));
+                NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+                TopExp::MapShapes(component, TopAbs_FACE, faces);
+                result.parts.push_back({owned.handle, volume.Value(), static_cast<std::size_t>(faces.Extent()), {}});
+                owned.handle = {};
+                result.totalVolumeMm3 += volume.Value();
+                result.totalFaceCount += result.parts.back().faceCount;
             }
-            NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
-            TopExp::MapShapes(stopped.Value().shape, TopAbs_FACE, faces);
-            result.parts.push_back({handle, volume.Value(), static_cast<std::size_t>(faces.Extent()), {}});
-            result.totalVolumeMm3 += volume.Value();
-            result.totalFaceCount += result.parts.back().faceCount;
         }
+        if (relieved) return Result::Success(std::move(result),
+            {base::MakeInformation("KER-I006", "線で接していた箇所に、半径0.001 mmの逃げを設けました。")});
         return Result::Success(std::move(result));
     } catch (const Standard_Failure&) {
         return refuse(Failure("形状の演算中にエラーが起きました。"));
@@ -1424,71 +1461,34 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
 #endif
 }
 
-base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle sourceHandle, double thickness,
-    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
-{
-    using Result = base::Result<ThickenedSolid>;
 #ifdef KACHACAD_V2_WITH_OCCT
-    if (targets.empty()) return ThickenSurface(sourceHandle, thickness, placement, tolerance, correctOpposite);
-    try {
-        TopoDS_Shape source;
-        if (!LookupShape(sourceHandle, source)) return Result::Failure(Failure("元の面を読み取れません。"));
-        const bool centered = placement == fabrication::ThicknessPlacement::Centered;
-        std::string correctionReport;
-        const auto first = StopOneThickness(sourceHandle, source, centered ? thickness / 2 : thickness,
-            centered ? fabrication::ThicknessPlacement::Outside : placement, targets, tolerance, correctOpposite,
-            !centered, correctionReport);
-        if (!first.HasValue()) return Result::Failure(first.Diagnostics());
-        auto shape = first.Value().shape;
-        bool shortened = first.Value().changed;
-        bool relieved = first.Value().relievedJunction;
-        double edgeProjectionBoundMm = first.Value().edgeProjectionBoundMm;
-        auto contactOwners = first.Value().contactOwners;
-        if (centered) {
-            const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
-                fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, false, correctionReport);
-            if (!second.HasValue()) return Result::Failure(second.Diagnostics());
-            for (const auto owner : second.Value().contactOwners) AddContactOwner(contactOwners, owner);
-            BRepAlgoAPI_Fuse fuse;
-            if (!Perform(fuse, shape, second.Value().shape) || !OnlySolid(fuse.Shape()))
-                return Result::Failure(ContactFailure("両側の厚みを閉じた部品へ結合できません。", contactOwners));
-            shape = *OnlySolid(fuse.Shape());
-            shortened = shortened || second.Value().changed;
-            relieved = relieved || second.Value().relievedJunction;
-            edgeProjectionBoundMm = std::max(edgeProjectionBoundMm, second.Value().edgeProjectionBoundMm);
-        }
-        const auto handle = StoreShape(shape);
-        const auto volume = !centered && first.Value().verifiedVolumeMm3
-            ? base::Result<double>::Success(*first.Value().verifiedVolumeMm3)
-            : StoppedVolume(handle, tolerance.modelLinearMm, centered || shortened);
-        if (!volume.HasValue()) {
-            ReleaseShape(handle);
-            return Result::Failure(WithContactOwners(volume.FirstDiagnostic(), contactOwners));
-        }
-        ThickenedSolid result;
-        result.handle = handle;
-        result.volumeMm3 = volume.Value();
-        result.thicknessMm = thickness;
-        const auto wires = OutputBoundaryWires(handle, tolerance.modelLinearMm);
-        if (wires.HasValue())
-            for (const auto& wire : wires.Value()) result.edges.insert(result.edges.end(), wire.begin(), wire.end());
-        std::string message = shortened ? "最初に接触した位置で厚みを切り詰めました。"
-            : "指定した厚みの範囲に、接触停止で切り詰める箇所はありません。";
-        message += correctionReport;
-        if (relieved) message += "\n線で接していた箇所に、半径0.001 mmの逃げを設けました。";
-        if (edgeProjectionBoundMm > 0) {
-            std::ostringstream boundText;
-            const double roundedUp = std::ceil(edgeProjectionBoundMm*1e9)/1e9;
-            boundText << std::fixed << std::setprecision(9) << roundedUp;
-            message += "\n停止範囲の縁の位置ずれ上限（" + boundText.str() + " mm）";
-        }
-        return Result::Success(std::move(result), {base::MakeInformation("KER-I006", std::move(message))});
-    } catch (const Standard_Failure&) {
-        return Result::Failure(Failure("形状の演算中にエラーが起きました。"));
-    }
-#else
-    return Result::Failure(Failure("このビルドでは立体計算を使用できません。"));
-#endif
+base::Result<detail::StoppedShape> detail::BuildStoppedThicknessShape(modeling::KernelShapeHandle sourceHandle,
+    double thickness, fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, std::string& correctionReport)
+{
+    using Result = base::Result<StoppedShape>;
+    TopoDS_Shape source;
+    if (!LookupShape(sourceHandle, source)) return Result::Failure(Failure("元の面を読み取れません。"));
+    const bool centered = placement == fabrication::ThicknessPlacement::Centered;
+    auto first = StopOneThickness(sourceHandle, source, centered ? thickness / 2 : thickness,
+        centered ? fabrication::ThicknessPlacement::Outside : placement, targets, tolerance, correctOpposite,
+        !centered, separate && !centered, correctionReport);
+    if (!first.HasValue() || !centered) return first;
+
+    auto result = std::move(first.Value());
+    const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
+        fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, false, false, correctionReport);
+    if (!second.HasValue()) return Result::Failure(second.Diagnostics());
+    for (const auto owner : second.Value().contactOwners) AddContactOwner(result.contactOwners, owner);
+    BRepAlgoAPI_Fuse fuse;
+    if (!Perform(fuse, result.shape, second.Value().shape) || !OnlySolid(fuse.Shape()))
+        return Result::Failure(ContactFailure("両側の厚みを閉じた部品へ結合できません。", result.contactOwners));
+    result.shape = *OnlySolid(fuse.Shape());
+    result.changed = result.changed || second.Value().changed;
+    result.relievedJunction = result.relievedJunction || second.Value().relievedJunction;
+    result.edgeProjectionBoundMm = std::max(result.edgeProjectionBoundMm, second.Value().edgeProjectionBoundMm);
+    result.verifiedVolumeMm3.reset();
+    return Result::Success(std::move(result));
 }
+#endif
 } // namespace kachakacha::v2::kernel

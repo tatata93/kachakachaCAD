@@ -25,4 +25,14 @@ struct ContactStopTarget {
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
     bool correctOpposite);
 
+struct ContactThicknessBuild {
+    std::vector<ThickenedSolid> parts;
+};
+
+//! Each surviving closed part owns a separate native handle.
+[[nodiscard]] base::Result<ContactThicknessBuild> ThickenPartsUntilContact(
+    modeling::KernelShapeHandle source, double thicknessMm, fabrication::ThicknessPlacement placement,
+    const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
+    bool correctOpposite);
+
 } // namespace kachakacha::v2::kernel

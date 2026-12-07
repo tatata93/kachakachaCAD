@@ -791,7 +791,11 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctCurvedEmboss.cpp
     src/next_occt/kachakacha/kernel/OcctExtrudeToFace.cpp
     src/next_occt/kachakacha/kernel/OcctContactStop.cpp
+    src/next_occt/kachakacha/kernel/OcctContactThickness.cpp
     src/next_occt/kachakacha/kernel/OcctContactNormalCone.cpp
+    src/next_occt/kachakacha/kernel/OcctContactBandContours.cpp
+    src/next_occt/kachakacha/kernel/OcctContactBandCheck.cpp
+    src/next_occt/kachakacha/kernel/OcctNearPlanarContact.cpp
     src/next_occt/kachakacha/kernel/OcctSolidContactEntrances.cpp
     src/next_occt/kachakacha/kernel/OcctPlanarContactStart.cpp
     src/next_occt/kachakacha/kernel/OcctPartitionedGuideStops.cpp

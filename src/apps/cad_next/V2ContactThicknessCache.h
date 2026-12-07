@@ -17,7 +17,7 @@ public:
 
     using ThicknessPlacement = kachakacha::v2::fabrication::ThicknessPlacement;
     using Targets = std::vector<kachakacha::v2::kernel::ContactStopTarget>;
-    using Result = kachakacha::v2::base::Result<kachakacha::v2::kernel::ThickenedSolid>;
+    using Result = kachakacha::v2::base::Result<kachakacha::v2::kernel::ContactThicknessBuild>;
 
     struct Request {
         std::uint64_t revision;
@@ -37,7 +37,7 @@ public:
 private:
     struct Entry {
         Request request;
-        kachakacha::v2::kernel::ThickenedSolid result;
+        kachakacha::v2::kernel::ContactThicknessBuild result;
         std::vector<kachakacha::v2::base::Diagnostic> notes;
         std::size_t bytes;
     };

@@ -27,6 +27,7 @@
 #include <QTemporaryDir>
 #include <QString>
 #include <chrono>
+#include <stdexcept>
 #include <algorithm>
 #include <cmath>
 #include <future>
@@ -214,6 +215,31 @@ bool CaseSplitCancellation(V2MainWindow& window) {
     const bool clean = kernel::CachedShapeCount() == count;
     kernel::ReleaseShape(solid.Value().parts[0].handle);
     return cancelled && Explain("分割の取消で両側の立体を解放", clean);
+}
+
+bool CaseCalculationCompletion(V2MainWindow& window) {
+    std::promise<void> releaseWorker;
+    auto release = releaseWorker.get_future();
+    bool observedBusy = false;
+    bool completed = false;
+    QObject callbackLifetime;
+    QTimer::singleShot(0, &callbackLifetime, [&] {
+        observedBusy = qApp->property("geometryJobActive").toBool();
+        releaseWorker.set_value();
+    });
+    const bool cancelled = V2Calculation::Execute(&window, "計算完了の試験", [&] {
+        completed = release.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+    });
+    using Result = kachakacha::v2::base::Result<bool>;
+    const auto failure = V2Calculation::Call(&window, "計算失敗の試験", []() -> Result {
+        throw std::runtime_error("calculation self test");
+    });
+    const auto next = V2Calculation::Call(&window, "次の計算の試験", [] { return Result::Success(true); });
+    return Explain("進行中にGUIを処理し、計算結果を返す", observedBusy && completed && !cancelled)
+        && Explain("失敗時の診断と次の計算の結果を返す", !failure.HasValue()
+            && failure.FirstDiagnostic().code == app::kGeometryJobFailed && next.HasValue() && next.Value())
+        && Explain("完了と失敗の後に計算状態を解除する", !qApp->property("geometryJobActive").toBool()
+            && !window.findChild<QDialog*>("calculationDialog"));
 }
 
 bool CaseExtrudeToolFirstSettings(V2MainWindow& window) {
@@ -467,6 +493,7 @@ std::vector<SelfTestCase> FaceExtrudeCases() {
         {"HP-EX-LINE 曲面フェイスから線まで・非表示・冷再計算・保存", [](auto& w){return CaseNativeFaceToLine(w);}},
         {"HP-EX-POINT 曲面フェイスから点まで・非表示・冷再計算・保存", [](auto& w){return CaseNativeFaceToLine(w,true);}},
         {"HP-CALC-01 計算バー・GUI応答・取消・形状の解放", CaseProgressCancellation},
-        {"HP-CALC-02 分割取消で両側の内部形状を解放", CaseSplitCancellation}};
+        {"HP-CALC-02 分割取消で両側の内部形状を解放", CaseSplitCancellation},
+        {"HP-CALC-03 計算完了・失敗・再実行", CaseCalculationCompletion}};
 }
 }

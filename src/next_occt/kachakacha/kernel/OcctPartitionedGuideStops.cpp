@@ -15,6 +15,7 @@
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
+#include <BRep_Builder.hxx>
 #include <Bnd_Box.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_BezierCurve.hxx>
@@ -24,6 +25,7 @@
 #include <TopExp_Explorer.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
@@ -59,6 +61,21 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
     const auto solid = TopoDS::Solid(solids.Current());
     solids.Next();
     return solids.More() ? std::nullopt : std::optional(solid);
+}
+
+TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
+{
+    TopExp_Explorer solids(shape, TopAbs_SOLID);
+    if (!solids.More()) return {};
+    const auto first = solids.Current();
+    solids.Next();
+    if (!solids.More()) return first;
+    BRep_Builder builder;
+    TopoDS_Compound pieces;
+    builder.MakeCompound(pieces);
+    builder.Add(pieces, first);
+    for (; solids.More(); solids.Next()) builder.Add(pieces, solids.Current());
+    return pieces;
 }
 
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner)

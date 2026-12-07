@@ -1214,6 +1214,58 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, RefusedContactsIdentifyTheRelevantTarg
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, ExtrusionRetainsBothSeparatedContactPieces)
+{
+    const auto source = kernel::StoreShape(TestFace(ShapeKind::Plane, 0, 10, 0));
+    const auto separator = kernel::StoreShape(
+        BRepPrimAPI_MakeBox(gp_Pnt(4, -1, -.1), gp_Pnt(6, 11, .25)).Solid());
+    const auto cap = kernel::StoreShape(
+        BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 2), gp_Dir(0, 0, 1)), -1, 4, -1, 11).Face());
+    const auto nominal = kernel::BuildSurfaceExtrude(source, {0, 0, 1}, 0, 5, {});
+    Require(nominal.HasValue() && nominal.Value().parts.size() == 1, FailureOf(nominal));
+    const auto original = kernel::CaptureOutputShape(nominal.Value().parts.front().handle);
+    Require(original.HasValue(), FailureOf(original));
+    std::vector<kernel::ContactStopTarget> stops{{separator, {}}, {cap, {}}};
+    for (int order = 0; order < 2; ++order) {
+        const auto stopped = kernel::StopExtrusionAtContacts(nominal.Value(), {0, 0, 1}, 5, stops, {});
+        Require(stopped.HasValue(), FailureOf(stopped));
+        Require(stopped.Value().parts.size() == 2, "the occupied strip divides the extrusion into two parts");
+        RequireNear(stopped.Value().totalVolumeMm3, 280., 1e-6, "the two surviving regions");
+        std::vector<double> volumes;
+        std::vector<KernelShapeHandle> handles;
+        std::vector<TopoDS_Shape> shapes;
+        for (const auto& part : stopped.Value().parts) {
+            TopoDS_Shape native;
+            Require(kernel::LookupShape(part.handle, native), "each result has its own native geometry");
+            volumes.push_back(part.volumeMm3);
+            handles.push_back(part.handle);
+            shapes.push_back(native);
+        }
+        std::sort(volumes.begin(), volumes.end());
+        RequireNear(volumes[0], 80., 1e-6, "left piece stops at the cap");
+        RequireNear(volumes[1], 200., 1e-6, "right piece keeps the full extrusion");
+        const auto mesh = kernel::BuildBinaryStlForSelection(handles, .02);
+        Require(mesh.HasValue() && mesh.Value().componentCount == 2, FailureOf(mesh));
+
+        for (const double x : {1., 3., 5., 7., 9.})
+            for (const double y : {1., 9.})
+                for (const double z : {.5, 2.5, 4.5}) {
+                    std::size_t occupied = 0;
+                    for (const auto& native : shapes) {
+                        BRepClass3d_SolidClassifier sample(native, gp_Pnt(x, y, z), 1e-7);
+                        if (sample.State() == TopAbs_IN) ++occupied;
+                    }
+                    const bool expected = (x < 4 && z < 2) || x > 6;
+                    Require(occupied == (expected ? 1 : 0), "material follows the first contact on each side");
+                }
+        for (const auto handle : handles) kernel::ReleaseShape(handle);
+        std::reverse(stops.begin(), stops.end());
+    }
+    const auto after = kernel::CaptureOutputShape(nominal.Value().parts.front().handle);
+    Require(after.HasValue() && after.Value() == original.Value(), "the original extrusion is unchanged");
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, RetainedContactPreviewPreservesNativeGeometryDuringHandleRelease)
 {
     const auto initialHandles = kernel::CachedShapeCount();

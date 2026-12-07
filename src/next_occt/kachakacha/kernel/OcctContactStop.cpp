@@ -98,6 +98,7 @@ using detail::NormalConeSlope;
 using detail::SinglePatchPoles;
 using detail::SolidContactSet;
 using detail::FacesOf;
+using detail::MaterialPieces;
 using detail::OnlySolid;
 using detail::OverlapsSolid;
 using detail::Perform;
@@ -186,21 +187,6 @@ Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
     if (!classificationOnly && verifyCoincidence && HasInteriorWitness(solid,boundary,face,tolerance))
         return Contact::Hit;
     return Contact::None;
-}
-
-TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
-{
-    TopExp_Explorer solids(shape,TopAbs_SOLID);
-    if (!solids.More()) return {};
-    const auto first = solids.Current();
-    solids.Next();
-    if (!solids.More()) return first;
-    BRep_Builder builder;
-    TopoDS_Compound pieces;
-    builder.MakeCompound(pieces);
-    builder.Add(pieces,first);
-    for (; solids.More(); solids.Next()) builder.Add(pieces,solids.Current());
-    return pieces;
 }
 
 bool IsTransverse(const TopoDS_Face& face, const gp_Vec& travel)
@@ -685,15 +671,22 @@ std::optional<StoppedShape> TryFinitePlanarStops(const TopoDS_Shape& stock, cons
     return StoppedShape{rooted, true, false, bound};
 }
 
+enum class ContactHandling { Trim, RequireClear, TrimAndSeparate };
+
 base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
-    const std::vector<TopoDS_Shape>& solidTargets, double tolerance, bool touchedEntrance)
+    const std::vector<TopoDS_Shape>& solidTargets, double tolerance, bool touchedEntrance,
+    ContactHandling handling = ContactHandling::Trim)
 {
     using Result = base::Result<StoppedShape>;
     for (const auto& obstacle : solidTargets) {
         if (OverlapsSolid(result.shape, obstacle, tolerance))
             return Result::Failure(ContactFailure("生成の開始側で既存部品と重なるか、停止後の干渉を解消できません。", result.contactOwners));
     }
-    if (!OnlySolid(result.shape))
+    // The linear shadow path has already reduced every Boolean result to its
+    // solid components. Extrusion can preview and commit those individually.
+    const bool separate = handling == ContactHandling::TrimAndSeparate
+        && TopExp_Explorer(result.shape, TopAbs_SOLID).More();
+    if (!separate && !OnlySolid(result.shape))
         return Result::Failure(ContactFailure("接触停止後の材料が複数に分かれるため、一つの部品として確定できません。", result.contactOwners));
     if (touchedEntrance) {
         // A cap on the starting plane can leave interior imprint edges from
@@ -838,8 +831,6 @@ struct SheetContactCheck {
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, double tolerance, double thickness,
     std::span<const SheetContactCheck> nominalSheetChecks);
-
-enum class ContactHandling { Trim, RequireClear };
 
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
@@ -988,7 +979,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         }
     }
     result.contactOwners = std::move(contactOwners);
-    return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance);
+    return FinalizeContactStop(std::move(result), solidTargets, tolerance, touchedEntrance, handling);
 }
 
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
@@ -1397,23 +1388,35 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
             if (!LookupShape(part.handle, shape)) return refuse(Failure("押し出しの下見を読み取れません。"));
             const auto direct=TryCurvedShadow(shape,part.volumeMm3,travel,targets,tolerance.modelLinearMm);
             auto stopped = direct ? base::Result<StoppedShape>::Success(*direct)
-                : TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm);
+                : TrimAtContacts(shape, {}, travel, targets, tolerance.modelLinearMm,
+                    0, ContactHandling::TrimAndSeparate);
             if (!stopped.HasValue()) {
                 if (const auto cut = detail::TryLinearSolidEntrances(shape, travel, targets, tolerance.modelLinearMm))
                     stopped = base::Result<StoppedShape>::Success(*cut);
             }
             if (!stopped.HasValue()) return refuse(stopped.Diagnostics());
-            const auto handle = StoreShape(stopped.Value().shape);
-            const auto volume = StoppedVolume(handle, tolerance.modelLinearMm, stopped.Value().changed);
-            if (!volume.HasValue()) {
-                ReleaseShape(handle);
-                return refuse(WithContactOwners(volume.FirstDiagnostic(), stopped.Value().contactOwners));
+            const auto& retained = stopped.Value().shape;
+            std::vector<TopoDS_Shape> components;
+            if (OnlySolid(retained)) {
+                components.push_back(retained);
+            } else {
+                for (TopExp_Explorer solids(retained, TopAbs_SOLID); solids.More(); solids.Next())
+                    components.push_back(solids.Current());
             }
-            NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
-            TopExp::MapShapes(stopped.Value().shape, TopAbs_FACE, faces);
-            result.parts.push_back({handle, volume.Value(), static_cast<std::size_t>(faces.Extent()), {}});
-            result.totalVolumeMm3 += volume.Value();
-            result.totalFaceCount += result.parts.back().faceCount;
+            if (components.empty())
+                return refuse(ContactFailure("接触停止後に立体が残りません。", stopped.Value().contactOwners));
+            for (const auto& component : components) {
+                ShapeGuard owned{StoreShape(component)};
+                const auto volume = StoppedVolume(owned.handle, tolerance.modelLinearMm, stopped.Value().changed);
+                if (!volume.HasValue())
+                    return refuse(WithContactOwners(volume.FirstDiagnostic(), stopped.Value().contactOwners));
+                NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+                TopExp::MapShapes(component, TopAbs_FACE, faces);
+                result.parts.push_back({owned.handle, volume.Value(), static_cast<std::size_t>(faces.Extent()), {}});
+                owned.handle = {};
+                result.totalVolumeMm3 += volume.Value();
+                result.totalFaceCount += result.parts.back().faceCount;
+            }
         }
         return Result::Success(std::move(result));
     } catch (const Standard_Failure&) {

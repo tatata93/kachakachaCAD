@@ -47,5 +47,6 @@ private:
     Targets previewTargets_;
     bool available_ = true;
     bool armed_ = false;
+    bool pendingPickUpdate_ = false;
     bool hasFaceColors_ = false;
 };

@@ -60,6 +60,14 @@ base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double to
 base::Result<StoppedShape> BuildStoppedThicknessShape(modeling::KernelShapeHandle source, double thickness,
     fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
     const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, std::string& correctionReport);
+base::Result<StoppedShape> TrimDirectionalContact(const TopoDS_Shape& stock, const TopoDS_Face& source,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance, double signedThickness);
+std::optional<StoppedShape> TryNearPlanarThicknessContact(modeling::KernelShapeHandle source, double thickness,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
+    const geometry::GeometryTolerance& tolerance, bool separate, std::span<const base::EntityId> contactOwners);
+bool NearPlanarContactMatches(const TopoDS_Face& source, const TopoDS_Face& nearPlane,
+    const TopoDS_Shape& result, double signedThickness,
+    const std::vector<ContactStopTarget>& targets, double tolerance);
 
 inline constexpr double kContactJunctionReliefMm = 0.001;
 using ContactSegment = std::pair<gp_Pnt, gp_Pnt>;

@@ -1,7 +1,9 @@
 #include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctContactStopDetail.h"
+#include "kachakacha/kernel/OcctExtrude.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctSolidExport.h"
 
 #include <cmath>
 #include <iomanip>
@@ -14,6 +16,16 @@
 #endif
 
 namespace kachakacha::v2::kernel {
+#ifdef KACHACAD_V2_WITH_OCCT
+base::Result<double> detail::StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed)
+{
+    if (!changed) return ShapeVolume(handle);
+    const auto check = CheckSolidForExport(handle, tolerance);
+    if (!check.HasValue() || !check.Value().Ok())
+        return base::Result<double>::Failure(ContactFailure("停止後の閉鎖性・体積・自己交差の検査に失敗しました。", {}));
+    return base::Result<double>::Success(check.Value().volumeMm3);
+}
+#endif
 namespace {
 using Parts = std::vector<ThickenedSolid>;
 using PartsResult = base::Result<ContactThicknessBuild>;
@@ -75,8 +87,13 @@ PartsResult BuildThicknessParts(modeling::KernelShapeHandle source, double thick
     }
     try {
         std::string correction;
-        const auto stopped = detail::BuildStoppedThicknessShape(source, thickness, placement, targets,
+        auto stopped = detail::BuildStoppedThicknessShape(source, thickness, placement, targets,
             tolerance, correctOpposite, separate, correction);
+        if (!stopped.HasValue() && !correctOpposite && placement != fabrication::ThicknessPlacement::Centered) {
+            if (auto nearPlane = detail::TryNearPlanarThicknessContact(source, thickness, placement, targets, tolerance,
+                    separate, stopped.FirstDiagnostic().entityIds))
+                stopped = base::Result<detail::StoppedShape>::Success(std::move(*nearPlane));
+        }
         if (!stopped.HasValue()) return PartsResult::Failure(stopped.Diagnostics());
 
         const auto& value = stopped.Value();

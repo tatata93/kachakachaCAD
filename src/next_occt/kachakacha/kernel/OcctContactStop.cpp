@@ -1037,13 +1037,10 @@ std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& st
 
 } // namespace
 
-base::Result<double> detail::StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed)
+base::Result<detail::StoppedShape> detail::TrimDirectionalContact(const TopoDS_Shape& stock, const TopoDS_Face& source,
+    const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance, double signedThickness)
 {
-    if (!changed) return ShapeVolume(handle);
-    const auto check = CheckSolidForExport(handle, tolerance);
-    if (!check.HasValue() || !check.Value().Ok())
-        return base::Result<double>::Failure(Failure("停止後の閉鎖性・体積・自己交差の検査に失敗しました。"));
-    return base::Result<double>::Success(check.Value().volumeMm3);
+    return TrimAtContacts(stock, source, travel, targets, tolerance, signedThickness, ContactHandling::TrimAndSeparate);
 }
 
 namespace {

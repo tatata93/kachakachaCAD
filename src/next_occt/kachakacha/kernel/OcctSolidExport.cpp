@@ -30,7 +30,6 @@
 #include <BOPAlgo_ArgumentAnalyzer.hxx>
 #include <BRepGProp.hxx>
 #include "kachakacha/kernel/OcctMassProperties.h"
-#include <BRep_Builder.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
@@ -48,7 +47,6 @@
 #include <TopExp.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
 #include <TopoDS_Edge.hxx>
-#include <TopoDS_Compound.hxx>
 #include <TopLoc_Location.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Face.hxx>
@@ -258,8 +256,8 @@ void RememberCheck(std::string bytes, double tolerance, const SolidExportCheck& 
     }
     entries.push_back({std::move(bytes), tolerance, check});
 }
-}
-Result<SolidExportCheck> CheckSolidForExport(KernelShapeHandle handle, double toleranceMm)
+Result<SolidExportCheck> CheckSolid(KernelShapeHandle handle, double toleranceMm,
+    std::string* nativeBytes)
 {
     TopoDS_Shape shape;
     if (!LookupShape(handle, shape)) {
@@ -270,7 +268,14 @@ Result<SolidExportCheck> CheckSolidForExport(KernelShapeHandle handle, double to
         // Byte equality includes geometry, topology, orientation and location;
         // a reused handle or changed tolerance can never reuse a different check.
         std::ostringstream encoded; BRepTools::Write(shape, encoded, false, false, TopTools_FormatVersion_CURRENT);
-        const std::string bytes = encoded.str();
+        const std::string bytes = std::move(encoded).str();
+        if (nativeBytes && encoded) {
+            try {
+                *nativeBytes = bytes;
+            } catch (...) {
+                nativeBytes->clear();
+            }
+        }
         if (const auto cached = CachedCheck(bytes, toleranceMm))
             return Result<SolidExportCheck>::Success(*cached);
         // Native checkers can adjust edge flags/tolerances. Work on a deep copy
@@ -321,6 +326,19 @@ Result<SolidExportCheck> CheckSolidForExport(KernelShapeHandle handle, double to
         RememberCheck(bytes, toleranceMm, check);
         return Result<SolidExportCheck>::Success(check);
     }, "書き出し前の検査");
+}
+} // namespace
+
+Result<SolidExportCheck> CheckSolidForExport(KernelShapeHandle handle, double toleranceMm)
+{
+    return CheckSolid(handle, toleranceMm, nullptr);
+}
+
+Result<SolidExportCheck> detail::CheckSolidForStl(
+    KernelShapeHandle handle, double toleranceMm, std::string& nativeBytes)
+{
+    nativeBytes.clear();
+    return CheckSolid(handle, toleranceMm, &nativeBytes);
 }
 
 namespace {
@@ -473,19 +491,17 @@ Result<MeshMeasure> MeasureMesh(KernelShapeHandle handle, double deflectionMm)
 
 namespace {
 
-//! 選んだ形を1つの集まりへまとめる。数はここで数える。
-[[nodiscard]] Result<TopoDS_Compound> GatherSelection(
-    const std::vector<KernelShapeHandle>& selected, std::size_t& componentCount)
+//! 選んだ形だけを入力順に取得する。元のネイティブ形状へは手を加えない。
+[[nodiscard]] Result<std::vector<TopoDS_Shape>> GatherSelection(
+    const std::vector<KernelShapeHandle>& selected)
 {
-    using Out = Result<TopoDS_Compound>;
+    using Out = Result<std::vector<TopoDS_Shape>>;
     if (selected.empty()) {
         return Out::Failure(MakeError(kExportFailed,
             "書き出せませんでした。", "出す部材が1つも選ばれていません。"));
     }
-    TopoDS_Compound compound;
-    BRep_Builder builder;
-    builder.MakeCompound(compound);
-    componentCount = 0;
+    std::vector<TopoDS_Shape> shapes;
+    shapes.reserve(selected.size());
     std::vector<std::uint64_t> seen;
     for (const KernelShapeHandle& handle : selected) {
         // 同じ形を2度選んでいたら、2つに数えない。
@@ -499,27 +515,24 @@ namespace {
             return Out::Failure(MakeError(kExportFailed, "書き出せませんでした。",
                 "選ばれた部材が表にありません。"));
         }
-        // 選ばれていないものを混ぜない。渡された形だけを足す。
-        builder.Add(compound, shape);
-        ++componentCount;
+        shapes.push_back(std::move(shape));
     }
-    return Out::Success(compound);
+    return Out::Success(std::move(shapes));
 }
 
 } // namespace
 
 Result<std::size_t> CountSolidComponents(const std::vector<KernelShapeHandle>& selected)
 {
-    std::size_t count = 0;
-    const auto gathered = GatherSelection(selected, count);
+    const auto gathered = GatherSelection(selected);
     if (!gathered.HasValue()) {
         return Result<std::size_t>::Failure(gathered.Diagnostics());
     }
-    // 集まりの中の立体を数え直す。渡した数と合っていることを、読み返して確かめる。
     std::size_t solids = 0;
-    for (TopExp_Explorer explorer(gathered.Value(), TopAbs_SOLID); explorer.More();
-        explorer.Next()) {
-        ++solids;
+    for (const auto& shape : gathered.Value()) {
+        for (TopExp_Explorer explorer(shape, TopAbs_SOLID); explorer.More(); explorer.Next()) {
+            ++solids;
+        }
     }
     return Result<std::size_t>::Success(solids);
 }
@@ -550,10 +563,11 @@ Result<SelectedExport> BuildBinaryStlForSelection(
 {
     using Out = Result<SelectedExport>;
     SelectedExport result;
-    const auto gathered = GatherSelection(selected, result.componentCount);
+    const auto gathered = GatherSelection(selected);
     if (!gathered.HasValue()) {
         return Out::Failure(gathered.Diagnostics());
     }
+    result.componentCount = gathered.Value().size();
     const auto stl = detail::OutputStlWithVolume(selected, deflectionMm, result.totalVolumeMm3);
     if (!stl.HasValue()) {
         return Out::Failure(stl.Diagnostics());

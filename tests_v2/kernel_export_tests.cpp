@@ -550,6 +550,9 @@ KACHA_V2_TEST(kernel_export, stl_selection_measures_only_solids)
     BRepPrimAPI_MakeCylinder cylinder(axis, 6.0, 8.0);
     const auto face = StoreShape(cylinder.Face());
     const auto box = MakeBox(10.0, 10.0, 10.0);
+    TopoDS_Shape source;
+    Require(kachakacha::v2::kernel::LookupShape(box, source), "box has native geometry");
+    source.Free(true);
     const auto preview = BuildBinaryStlForSelection({face}, 0.05);
     const auto faceMesh = OutputStl({face}, 0.05);
     Require(preview.HasValue() && faceMesh.HasValue(), "an open face can still be exported");
@@ -557,12 +560,19 @@ KACHA_V2_TEST(kernel_export, stl_selection_measures_only_solids)
     Require(preview.Value().componentCount == 1, "the face is counted");
     RequireNear(preview.Value().totalVolumeMm3, 0.0, 1e-10, "an open face encloses no volume");
 
-    const auto mixed = BuildBinaryStlForSelection({face, box}, 0.05);
     const auto raw = OutputStl({face, box}, 0.05);
+    const auto mixed = BuildBinaryStlForSelection({face, box}, 0.05);
     Require(mixed.HasValue() && raw.HasValue(), "the selected face and solid are both written");
     Require(mixed.Value().componentCount == 2, "both shapes are counted");
     RequireEqual(mixed.Value().content, raw.Value(), "the mesh bytes are identical");
-    RequireNear(mixed.Value().totalVolumeMm3, 1000.0, 1e-8, "only the solid adds volume");
+    RequireNear(mixed.Value().totalVolumeMm3, 1000.0, 1e-8,
+        "a previous raw export still provides the selected solid volume");
+    Require(source.Free(), "selection does not attach the editable solid to temporary topology");
+    const auto reverse = OutputStl({box, face}, 0.05);
+    const auto fine = OutputStl({face, box}, 0.002);
+    Require(reverse.HasValue() && reverse.Value() != raw.Value(), "selection order is preserved");
+    Require(fine.HasValue() && fine.Value().size() > raw.Value().size(),
+        "a change of meshing precision produces a different result");
 }
 
 KACHA_V2_TEST(kernel_export, 1つも選ばなければ出さずに断る)
@@ -652,6 +662,8 @@ KACHA_V2_TEST(kernel_export, validated_cache_detects_native_mutation_and_selecte
     Require(first.HasValue(),"first STEP: "+first.FirstSummaryJa());
     Require(repeated.HasValue(),"repeated STEP: "+repeated.FirstSummaryJa());
     Require(first.Value()==repeated.Value(),"same validated native shape is reusable");
+    const auto stl = BuildBinaryStl(handle, .05);
+    Require(stl.HasValue(), "valid box produces STL for the reuse check");
     const auto other=kachakacha::v2::kernel::StoreShape(BRepPrimAPI_MakeBox(5,3,4).Shape());
     const auto changed=kachakacha::v2::kernel::OutputStep({other});
     Require(changed.HasValue()&&changed.Value()!=first.Value(),"different geometry never reuses the old STEP");
@@ -661,6 +673,7 @@ KACHA_V2_TEST(kernel_export, validated_cache_detects_native_mutation_and_selecte
     const auto check=CheckSolidForExport(handle,1e-6);
     Require(!check.HasValue()||!check.Value().Ok(),"mutating a shared native shape invalidates the validation cache");
     Require(!kachakacha::v2::kernel::OutputStep({handle}).HasValue(),"a cached good STEP never hides new invalid geometry");
+    Require(!BuildBinaryStl(handle, .05).HasValue(), "a cached good STL never hides new invalid geometry");
     kachakacha::v2::kernel::ReleaseShape(handle);kachakacha::v2::kernel::ReleaseShape(other);
 }
 

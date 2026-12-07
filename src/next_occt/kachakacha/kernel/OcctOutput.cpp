@@ -267,6 +267,93 @@ bool ValidOutputShape(const TopoDS_Shape& shape)
     return BRepCheck_Analyzer(shape, true, parallel).IsValid();
 }
 
+struct ValidatedStl {
+    std::string key;
+    std::string content;
+    double volumeMm3;
+    std::size_t shapeCount;
+    double deflection;
+};
+
+constexpr std::size_t stlKeyLimit = 8 * 1024 * 1024;
+constexpr std::size_t stlCacheLimit = 16 * 1024 * 1024;
+
+struct StlCacheState {
+    std::mutex mutex;
+    std::optional<ValidatedStl> lastExport;
+};
+
+StlCacheState& StlCache()
+{
+    static StlCacheState state;
+    return state;
+}
+
+bool HasStlCandidate(std::size_t shapeCount, double deflection)
+{
+    auto& cache = StlCache();
+    std::lock_guard lock(cache.mutex);
+    return cache.lastExport && cache.lastExport->shapeCount == shapeCount
+        && cache.lastExport->deflection == deflection;
+}
+
+std::string StlKeyPrefix(double deflection)
+{
+    return std::isfinite(deflection)
+        ? std::string(reinterpret_cast<const char*>(&deflection), sizeof(deflection)) : std::string{};
+}
+
+std::string StlNativeBytes(const TopoDS_Shape& shape)
+{
+    if (shape.IsNull()) return {};
+    std::ostringstream stream;
+    BRepTools::Write(shape, stream, false, false, TopTools_FormatVersion_CURRENT);
+    return stream ? std::move(stream).str() : std::string{};
+}
+
+void AppendStlKey(std::string& key, const std::string& bytes)
+{
+    key += std::to_string(bytes.size()) + ":";
+    if (bytes.empty() || key.size() > stlKeyLimit || bytes.size() > stlKeyLimit - key.size()) {
+        key.clear();
+        return;
+    }
+    key += bytes;
+}
+
+std::string StlKey(const std::vector<KernelShapeHandle>& handles, double deflection)
+{
+    try {
+        auto key = StlKeyPrefix(deflection);
+        for (const auto handle : handles) {
+            TopoDS_Shape shape;
+            if (key.empty() || !LookupShape(handle, shape)) return {};
+            AppendStlKey(key, StlNativeBytes(shape));
+        }
+        return key;
+    } catch (...) {
+        return {};
+    }
+}
+
+std::optional<std::string> CachedStl(const std::string& key, double* volume)
+{
+    if (key.empty()) return std::nullopt;
+    auto& cache = StlCache();
+    std::lock_guard lock(cache.mutex);
+    if (!cache.lastExport || cache.lastExport->key != key) return std::nullopt;
+    auto content = cache.lastExport->content;
+    if (volume) *volume = cache.lastExport->volumeMm3;
+    return content;
+}
+
+void CacheStl(ValidatedStl entry)
+{
+    auto& cache = StlCache();
+    std::lock_guard lock(cache.mutex);
+    cache.lastExport = std::move(entry);
+}
+
 struct StepSolidFacts {
     int count=0;
     int firstInvalidSolid=0;
@@ -682,6 +769,14 @@ namespace {
 Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, double deflection,
     double* volumeMm3) {
     if(handles.empty())return Failed<std::string>();
+#ifdef KACHACAD_V2_WITH_OCCT
+    const auto mightReuse = HasStlCandidate(handles.size(), deflection);
+    auto key = mightReuse ? StlKey(handles, deflection) : StlKeyPrefix(deflection);
+    if (mightReuse) {
+        if (auto cached = CachedStl(key, volumeMm3))
+            return Result<std::string>::Success(std::move(*cached));
+    }
+#endif
     std::string bytes(84,'\0');std::uint32_t count=0;
     const auto append=[&](float f){std::uint32_t bits;std::memcpy(&bits,&f,4);for(int i=0;i<4;++i)bytes.push_back(static_cast<char>(bits>>(8*i)));};
     std::size_t outputIndex=0;
@@ -694,16 +789,26 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
         TopoDS_Shape shape;
         if(!LookupShape(handle,shape))return Failed<std::string>();
         requireClosed=TopExp_Explorer(shape,TopAbs_SOLID).More();
+        std::string nativeBytes;
         if(requireClosed) {
-            const auto check=CheckSolidForExport(handle,1e-6);
+            const auto check = !mightReuse && !key.empty() ? detail::CheckSolidForStl(handle, 1e-6, nativeBytes)
+                                                           : CheckSolidForExport(handle, 1e-6);
             if(!check.HasValue()||!check.Value().Ok())return Result<std::string>::Failure(base::MakeError("EXP-P001",
                 "不正な立体はSTLにできません。対象 " + std::to_string(outputIndex)
                 + (check.HasValue() ? " / volume="+std::to_string(check.Value().volumeMm3)
                     + " / closed="+std::to_string(check.Value().closed)
                     + " / intersectionFree="+std::to_string(check.Value().selfIntersectionFree) : ""),
                 "閉鎖性・内外の向き・自己交差を確認してください。"));
-            if (volumeMm3) volume += std::abs(check.Value().volumeMm3);
+            volume += std::abs(check.Value().volumeMm3);
             internalFaces = StlInternalFaces(shape);
+        }
+        if (!mightReuse && !key.empty()) {
+            try {
+                AppendStlKey(key, requireClosed ? nativeBytes : StlNativeBytes(shape));
+            } catch (...) {
+                // Key construction is optional; the ordinary export can proceed.
+                key.clear();
+            }
         }
 #endif
         const auto mesh=BuildShapeMesh(handle,deflection);
@@ -732,6 +837,14 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
     if(count==0)return Failed<std::string>();
     for(int i=0;i<4;++i)bytes[80+i]=static_cast<char>(count>>(8*i));
     if (volumeMm3) *volumeMm3=volume;
+#ifdef KACHACAD_V2_WITH_OCCT
+    try {
+        if (!key.empty() && bytes.size() <= stlCacheLimit - key.size())
+            CacheStl({std::move(key), bytes, volume, handles.size(), deflection});
+    } catch (...) {
+        // Failure to cache never makes a verified export fail.
+    }
+#endif
     return Result<std::string>::Success(std::move(bytes));
 }
 }

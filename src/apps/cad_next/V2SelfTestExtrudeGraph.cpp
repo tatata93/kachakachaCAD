@@ -464,6 +464,7 @@ using kachakacha::v2::domain::Visibility;
     std::vector<std::vector<EntityId>> outlines;
     for (const auto& feature : window.Session().GetDocument().Snapshot().features) {
         if (const auto* extrude = std::get_if<ExtrudeDefinition>(&feature.definition)) {
+            if(!Explain("独立した元輪郭には固定位置の区画指定を追加しない",extrude->profileSeeds.empty()))return false;
             outlines.push_back(extrude->profiles);
         }
     }

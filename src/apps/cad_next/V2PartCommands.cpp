@@ -140,10 +140,20 @@ using kachakacha::v2::modeling::SnapCurve;
 // IDs alone do not identify a region when several solids share a source wire.
 [[nodiscard]] kachakacha::v2::domain::ExtrudeDefinition DefinitionForRegion(
     kachakacha::v2::domain::ExtrudeDefinition definition,
-    const kachakacha::v2::app::ProfileRegion& region)
+    const kachakacha::v2::app::ProfileRegion& region,
+    const std::vector<kachakacha::v2::app::ProfileRegion>& regions)
 {
     definition.profiles=kachakacha::v2::app::ProfileRegionEntityIds(region);
-    definition.profileSeeds={kachakacha::v2::app::ProfileRegionInterior(region)};
+    const bool shared=std::any_of(regions.begin(),regions.end(),[&](const auto& other) {
+        if(&other==&region)return false;
+        const auto ids=kachakacha::v2::app::ProfileRegionEntityIds(other);
+        return std::any_of(ids.begin(),ids.end(),[&](const auto id) {
+            return std::find(definition.profiles.begin(),definition.profiles.end(),id)!=definition.profiles.end();
+        });
+    });
+    // Independent outlines need no world-space selector: their source wire may
+    // subsequently be moved. Keep the selector only for shared, ambiguous IDs.
+    if(shared)definition.profileSeeds={kachakacha::v2::app::ProfileRegionInterior(region)};
     return definition;
 }
 
@@ -822,7 +832,7 @@ bool V2MainWindow::AdoptExtrudeResult(const kachakacha::v2::app::ExtrudeChoice& 
         auto copy = definition;
         std::vector<EntityId> partInputs = inputs;
         if (perPart.size() == partCount) {
-            copy = DefinitionForRegion(std::move(copy), perPart[index]);
+            copy = DefinitionForRegion(std::move(copy), perPart[index], perPart);
             partInputs = copy.profiles;
             if (definition.extentTarget.has_value()) partInputs.push_back(*definition.extentTarget);
         }

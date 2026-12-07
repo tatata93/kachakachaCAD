@@ -707,8 +707,13 @@ base::Result<StoppedShape> FinalizeContactStop(StoppedShape result,
     return Result::Success(std::move(result));
 }
 
+struct SheetContactCheck {
+    TopoDS_Face face;
+    Contact result;
+};
 bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& sheet, const Bnd_Box& range,
-    const TopLoc_Location& frame, const Bnd_Box& localRange, double tolerance)
+    const TopLoc_Location& frame, const Bnd_Box& localRange, double tolerance,
+    std::vector<SheetContactCheck>& sheetChecks)
 {
     for (TopExp_Explorer faces(sheet, TopAbs_FACE); faces.More(); faces.Next()) {
         const auto face = TopoDS::Face(faces.Current());
@@ -716,7 +721,9 @@ bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& shee
         BRepBndLib::Add(face, bounds, false);
         if (range.IsOut(bounds) || localRange.IsOut(ContactBoundsInFrame(face, frame))) continue;
         TopoDS_Shape patch;
-        if (InsidePatch(stock, face, tolerance, patch, true) != Contact::None) return true;
+        const auto contact = InsidePatch(stock, face, tolerance, patch, true);
+        sheetChecks.push_back({face, contact});
+        if (contact != Contact::None) return true;
     }
     return false;
 }
@@ -785,7 +792,8 @@ try {
 namespace {
 std::optional<StoppedShape> TryWholeSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, const Bnd_Box& range,
-    const TopLoc_Location& frame, const Bnd_Box& localRange, double signedThickness, double tolerance)
+    const TopLoc_Location& frame, const Bnd_Box& localRange, double signedThickness, double tolerance,
+    std::vector<SheetContactCheck>& sheetChecks)
 try {
     if (std::any_of(targets.begin(), targets.end(), [](const auto& target) { return target.face.has_value(); }))
         return {};
@@ -807,7 +815,7 @@ try {
     // existing per-face contact checks. The regular path has no such limit.
     if (solids.size() < 2 || solids.size() > 5) return {};
     for (const auto& sheet : sheets) {
-        if (SheetTouchesNormalStock(stock, sheet, range, frame, localRange, tolerance)) return {};
+        if (SheetTouchesNormalStock(stock, sheet, range, frame, localRange, tolerance, sheetChecks)) return {};
     }
 
     SolidContactSet contacts;
@@ -829,11 +837,6 @@ try {
 } catch (const Standard_Failure&) {
     return {};
 }
-
-struct SheetContactCheck {
-    TopoDS_Face face;
-    Contact result;
-};
 
 enum class GuidePartitions { Try, Skip };
 
@@ -861,16 +864,16 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     const bool makesShadow = !std::holds_alternative<std::monostate>(sweep);
     const auto frame = makesShadow ? std::nullopt : ThicknessContactFrame(source);
     const auto localRange = frame ? ContactBoundsInFrame(nominal, *frame) : Bnd_Box{};
+    std::vector<SheetContactCheck> nominalSheetChecks(knownSheetChecks.begin(), knownSheetChecks.end());
     if (frame && fallbackThickness != 0) {
         if (auto clipped = TryWholeSolidEntrances(nominal, source, targets, range, *frame, localRange,
-                fallbackThickness, tolerance))
+                fallbackThickness, tolerance, nominalSheetChecks))
             return Result::Success(std::move(*clipped));
     }
     std::vector<TopoDS_Shape> solidTargets;
     std::vector<TopoDS_Face> separators;
     SolidContactSet solidContacts;
     std::vector<base::EntityId> contactOwners;
-    std::vector<SheetContactCheck> nominalSheetChecks;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (!LookupShape(target.shape, obstacle))
@@ -902,12 +905,15 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             if (frame && localRange.IsOut(ContactBoundsInFrame(face, *frame))) continue;
             TopoDS_Shape patch;
             const bool occupiedEntrance = atEntrance(i);
-            const auto alreadyChecked = std::find_if(knownSheetChecks.begin(), knownSheetChecks.end(),
-                [&](const auto& entry) { return entry.face.IsEqual(face); });
-            const auto contact = alreadyChecked != knownSheetChecks.end() ? alreadyChecked->result
+            // Only whole sheets against the untouched stock use these classifications.
+            const bool checkNominalSheet = frame && fallbackThickness != 0 && !solidBoundary && !target.face
+                && handling != ContactHandling::RequireClear;
+            const auto cached = std::find_if(nominalSheetChecks.begin(), nominalSheetChecks.end(),
+                [&](const auto& entry) { return checkNominalSheet && entry.face.IsEqual(face); });
+            const auto contact = cached != nominalSheetChecks.end() ? cached->result
                 : InsidePatch(result.shape, face, tolerance, patch, !makesShadow, occupiedEntrance,
                     handling == ContactHandling::RequireClear);
-            if (!makesShadow && fallbackThickness != 0 && !solidBoundary && !target.face && knownSheetChecks.empty())
+            if (checkNominalSheet && cached == nominalSheetChecks.end())
                 nominalSheetChecks.push_back({face, contact});
             if (contact == Contact::None) continue;
             if (contact == Contact::Failed)

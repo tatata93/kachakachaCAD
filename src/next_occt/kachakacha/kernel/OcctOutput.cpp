@@ -303,12 +303,51 @@ std::string StlKeyPrefix(double deflection)
         ? std::string(reinterpret_cast<const char*>(&deflection), sizeof(deflection)) : std::string{};
 }
 
-std::string StlNativeBytes(const TopoDS_Shape& shape)
+std::string OutputNativeBytes(const TopoDS_Shape& shape)
 {
     if (shape.IsNull()) return {};
     std::ostringstream stream;
     BRepTools::Write(shape, stream, false, false, TopTools_FormatVersion_CURRENT);
     return stream ? std::move(stream).str() : std::string{};
+}
+
+struct PlacedOutputChecks {
+    std::mutex mutex;
+    std::deque<std::string> validated;
+    std::size_t bytes = 0;
+};
+
+bool ValidPlacedOutputShape(const TopoDS_Shape& shape)
+{
+    // A placed result is still an independent native copy. Only reuse its
+    // validation when the complete, oriented BRep matches a checked result.
+    constexpr std::size_t limit = 8 * 1024 * 1024;
+    static PlacedOutputChecks checks;
+    std::string key;
+    try {
+        key = OutputNativeBytes(shape);
+    } catch (...) {
+        return ValidOutputShape(shape);
+    }
+    if (key.empty() || key.size() > limit) return ValidOutputShape(shape);
+    {
+        std::lock_guard lock(checks.mutex);
+        if (std::ranges::find(checks.validated, key) != checks.validated.end()) return true;
+    }
+    if (!ValidOutputShape(shape)) return false;
+    std::lock_guard lock(checks.mutex);
+    if (std::ranges::find(checks.validated, key) != checks.validated.end()) return true;
+    while (!checks.validated.empty() && (checks.validated.size() >= 8 || checks.bytes + key.size() > limit)) {
+        checks.bytes -= checks.validated.front().size();
+        checks.validated.pop_front();
+    }
+    try {
+        checks.validated.push_back(std::move(key));
+        checks.bytes += checks.validated.back().size();
+    } catch (...) {
+        // The completed validation remains usable if the cache cannot grow.
+    }
+    return true;
 }
 
 void AppendStlKey(std::string& key, const std::string& bytes)
@@ -328,7 +367,7 @@ std::string StlKey(const std::vector<KernelShapeHandle>& handles, double deflect
         for (const auto handle : handles) {
             TopoDS_Shape shape;
             if (key.empty() || !LookupShape(handle, shape)) return {};
-            AppendStlKey(key, StlNativeBytes(shape));
+            AppendStlKey(key, OutputNativeBytes(shape));
         }
         return key;
     } catch (...) {
@@ -633,7 +672,7 @@ Result<KernelShapeHandle> PlaceOutputShape(KernelShapeHandle handle,const Output
         BRepBuilderAPI_Copy copy(shape,true,false);
         if(!copy.IsDone())return Failed<KernelShapeHandle>();
         BRepBuilderAPI_Transform moved(copy.Shape(),Placement(placement),false);
-        if(!moved.IsDone()||!ValidOutputShape(moved.Shape()))return Failed<KernelShapeHandle>();
+        if(!moved.IsDone()||!ValidPlacedOutputShape(moved.Shape()))return Failed<KernelShapeHandle>();
         return Result<KernelShapeHandle>::Success(StoreShape(moved.Shape()));
     }catch(...){return Failed<KernelShapeHandle>();}
 #else
@@ -804,7 +843,7 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
         }
         if (!mightReuse && !key.empty()) {
             try {
-                AppendStlKey(key, requireClosed ? nativeBytes : StlNativeBytes(shape));
+                AppendStlKey(key, requireClosed ? nativeBytes : OutputNativeBytes(shape));
             } catch (...) {
                 // Key construction is optional; the ordinary export can proceed.
                 key.clear();

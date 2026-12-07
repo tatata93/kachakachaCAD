@@ -691,11 +691,25 @@ KACHA_V2_TEST(kernel_export, rigid_output_copy_preserves_geometry_and_ownership)
     const auto center=placement.Point({1,1.5,2});
     RequireNear(facts.CentreOfMass().Distance(gp_Pnt(center.x,center.y,center.z)),0,1e-8,"native centroid follows frame placement");
     Require(kernel::OutputStep({moved.Value()}).HasValue(),"placed native copy survives STEP readback");
+    const auto repeated=kernel::PlaceOutputShape(source,placement);
+    Require(repeated.HasValue()&&repeated.Value().value!=moved.Value().value,
+        "cached validation still produces an independent native result");
+    const auto repeatedBefore=kernel::CaptureOutputShape(repeated.Value());
     TopExp_Explorer vertices(shape,TopAbs_VERTEX);Require(vertices.More(),"copy has a vertex");
     BRep_Builder builder;builder.UpdateVertex(TopoDS::Vertex(vertices.Current()),gp_Pnt(100,100,100),1e-6);
     const auto after=kernel::CaptureOutputShape(source);
     Require(after.HasValue()&&before.Value()==after.Value(),"mutating output copy never changes source topology or geometry");
+    const auto repeatedAfter=kernel::CaptureOutputShape(repeated.Value());
+    Require(repeatedBefore.HasValue()&&repeatedAfter.HasValue()&&repeatedBefore.Value()==repeatedAfter.Value(),
+        "a reused check does not share editable topology between two results");
+    TopoDS_Shape nativeSource;
+    Require(kernel::LookupShape(source,nativeSource),"source still exists");
+    TopExp_Explorer sourceVertices(nativeSource,TopAbs_VERTEX);Require(sourceVertices.More(),"source has a vertex");
+    builder.UpdateVertex(TopoDS::Vertex(sourceVertices.Current()),gp_Pnt(100,100,100),1e-6);
+    Require(!kernel::PlaceOutputShape(source,placement).HasValue(),
+        "mutating the native source cannot reuse the former validation");
     kernel::ReleaseShape(source);kernel::ReleaseShape(moved.Value());
+    kernel::ReleaseShape(repeated.Value());
 }
 
 KACHA_V2_TEST(kernel_export, mesh_reuse_checks_geometry_quality_and_handle_lifetime)

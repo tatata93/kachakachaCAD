@@ -621,6 +621,8 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, TrimmedPlaneMakesSolidUnreachable)
     Require(baseline.HasValue(),FailureOf(baseline));
     const auto volume = kernel::ShapeVolume(baseline.Value());
     Require(volume.HasValue(),FailureOf(volume));
+    const auto nativeSource = kernel::CaptureOutputShape(input);
+    Require(nativeSource.HasValue(),FailureOf(nativeSource));
     for (const auto& stops : {std::vector{nearSheet,farSheet,afterSheet},
              std::vector{distantSheet,afterSheet,farSheet,nearSheet}}) {
         const auto result = Run(Operation::Thickness,input,stops);
@@ -639,6 +641,10 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, TrimmedPlaneMakesSolidUnreachable)
         VerifyRays(source,{near,far,earlier},crossed.Value(),Operation::Thickness,true);
         kernel::ReleaseShape(crossed.Value());
     }
+    const auto actualSource = kernel::CaptureOutputShape(input);
+    Require(actualSource.HasValue(),FailureOf(actualSource));
+    Require(actualSource.Value() == nativeSource.Value(),
+        "both the clear and obstructed paths preserve the source surface");
     kernel::ClearShapeCache();
 }
 

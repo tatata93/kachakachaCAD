@@ -8,6 +8,7 @@
 #include <QEvent>
 #include <QEventLoop>
 #include <QLabel>
+#include <QMetaObject>
 #include <QObject>
 #include <QProgressBar>
 #include <QPushButton>
@@ -79,24 +80,33 @@ bool Execute(const QWidget* parent, const char* title, const std::function<void(
         phase->setText(QStringLiteral("取消中 — 実行中の処理が終わり次第、結果を破棄します…"));
     };
     QObject::connect(cancel, &QPushButton::clicked, &dialog, [&] { dialog.reject(); });
+    QEventLoop loop;
     std::atomic<bool> finished = false;
+    QElapsedTimer clock;
+    clock.start();
+    const auto updateElapsed = [&] {
+        elapsed->setText(QStringLiteral("経過 %1 秒 — 完了するまで文書は変更しません").arg(clock.elapsed() / 1000));
+    };
+    QTimer elapsedTimer;
+    elapsedTimer.setInterval(1000);
+    QObject::connect(&elapsedTimer, &QTimer::timeout, &loop, updateElapsed);
+    // Avoid flashing dialogs for an ordinary instantaneous calculation.
+    QTimer::singleShot(200, Qt::PreciseTimer, &loop, [&] {
+        if (finished.load()) return;
+        updateElapsed();
+        dialog.show();
+        elapsedTimer.start();
+    });
     std::exception_ptr exception;
     std::thread worker([&] {
         try { work(); } catch (...) { exception = std::current_exception(); }
         finished.store(true);
+        QMetaObject::invokeMethod(&loop, &QEventLoop::quit, Qt::QueuedConnection);
     });
-    QElapsedTimer clock; clock.start(); QTimer timer; timer.setInterval(25);
-    QEventLoop loop;
-    QObject::connect(&timer, &QTimer::timeout, &dialog, [&] {
-        if (finished.load()) { dialog.done(QDialog::Accepted); loop.quit(); return; }
-        // Avoid flashing dialogs for an ordinary instantaneous calculation.
-        if (clock.elapsed() >= 200 && !dialog.isVisible()) dialog.show();
-        elapsed->setText(QStringLiteral("経過 %1 秒 — 完了するまで文書は変更しません").arg(clock.elapsed() / 1000));
-    });
-    timer.start();
     if (!finished.load()) loop.exec();
     // Shutdown also joins the private worker before any captured input is destroyed.
     worker.join();
+    if (dialog.isVisible()) dialog.done(QDialog::Accepted);
     if (exception) std::rethrow_exception(exception);
     return cancelled;
 }

@@ -50,6 +50,7 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS.hxx>
 #include <BRep_Tool.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 #include <STEPControl_Reader.hxx>
@@ -539,6 +540,41 @@ KACHA_V2_TEST(kernel_export, 選んだ部材だけをSTLへ出す)
     RequireNear(exported.Value().totalVolumeMm3, expected, 1e-6, "選んだ2つぶん");
 }
 
+KACHA_V2_TEST(kernel_export, stl_selection_measures_only_solids)
+{
+    using kachakacha::v2::kernel::BuildBinaryStlForSelection;
+    using kachakacha::v2::kernel::OutputStl;
+    using kachakacha::v2::kernel::StoreShape;
+    ClearShapeCache();
+    const gp_Ax2 axis(gp_Pnt(0.0, 0.0, 20.0), gp_Dir(0.0, 0.0, 1.0));
+    BRepPrimAPI_MakeCylinder cylinder(axis, 6.0, 8.0);
+    const auto face = StoreShape(cylinder.Face());
+    const auto box = MakeBox(10.0, 10.0, 10.0);
+    TopoDS_Shape source;
+    Require(kachakacha::v2::kernel::LookupShape(box, source), "box has native geometry");
+    source.Free(true);
+    const auto preview = BuildBinaryStlForSelection({face}, 0.05);
+    const auto faceMesh = OutputStl({face}, 0.05);
+    Require(preview.HasValue() && faceMesh.HasValue(), "an open face can still be exported");
+    RequireEqual(preview.Value().content, faceMesh.Value(), "the face mesh bytes are identical");
+    Require(preview.Value().componentCount == 1, "the face is counted");
+    RequireNear(preview.Value().totalVolumeMm3, 0.0, 1e-10, "an open face encloses no volume");
+
+    const auto raw = OutputStl({face, box}, 0.05);
+    const auto mixed = BuildBinaryStlForSelection({face, box}, 0.05);
+    Require(mixed.HasValue() && raw.HasValue(), "the selected face and solid are both written");
+    Require(mixed.Value().componentCount == 2, "both shapes are counted");
+    RequireEqual(mixed.Value().content, raw.Value(), "the mesh bytes are identical");
+    RequireNear(mixed.Value().totalVolumeMm3, 1000.0, 1e-8,
+        "a previous raw export still provides the selected solid volume");
+    Require(source.Free(), "selection does not attach the editable solid to temporary topology");
+    const auto reverse = OutputStl({box, face}, 0.05);
+    const auto fine = OutputStl({face, box}, 0.002);
+    Require(reverse.HasValue() && reverse.Value() != raw.Value(), "selection order is preserved");
+    Require(fine.HasValue() && fine.Value().size() > raw.Value().size(),
+        "a change of meshing precision produces a different result");
+}
+
 KACHA_V2_TEST(kernel_export, 1つも選ばなければ出さずに断る)
 {
     using kachakacha::v2::kernel::BuildStepForSelection;
@@ -553,12 +589,16 @@ KACHA_V2_TEST(kernel_export, 1つも選ばなければ出さずに断る)
 
 KACHA_V2_TEST(kernel_export, 同じ部材を2度選んだら断る)
 {
+    using kachakacha::v2::kernel::BuildBinaryStlForSelection;
     using kachakacha::v2::kernel::BuildStepForSelection;
     ClearShapeCache();
     const KernelShapeHandle box = MakeBox(10.0, 10.0, 10.0);
     const auto refused = BuildStepForSelection({box, box}, Tolerance().modelLinearMm);
     Require(!refused.HasValue(), "断る");
     RequireEqual(FirstCode(refused.Diagnostics()), "EXP-013", "2度選んだ");
+    const auto stl = BuildBinaryStlForSelection({box, box}, 0.05);
+    Require(!stl.HasValue(), "STLも同じ部材の重複を拒否する");
+    RequireEqual(FirstCode(stl.Diagnostics()), "EXP-013", "STLの重複選択");
 }
 
 KACHA_V2_TEST(kernel_export, 表にない部材を選んだら断る)
@@ -622,6 +662,8 @@ KACHA_V2_TEST(kernel_export, validated_cache_detects_native_mutation_and_selecte
     Require(first.HasValue(),"first STEP: "+first.FirstSummaryJa());
     Require(repeated.HasValue(),"repeated STEP: "+repeated.FirstSummaryJa());
     Require(first.Value()==repeated.Value(),"same validated native shape is reusable");
+    const auto stl = BuildBinaryStl(handle, .05);
+    Require(stl.HasValue(), "valid box produces STL for the reuse check");
     const auto other=kachakacha::v2::kernel::StoreShape(BRepPrimAPI_MakeBox(5,3,4).Shape());
     const auto changed=kachakacha::v2::kernel::OutputStep({other});
     Require(changed.HasValue()&&changed.Value()!=first.Value(),"different geometry never reuses the old STEP");
@@ -631,6 +673,7 @@ KACHA_V2_TEST(kernel_export, validated_cache_detects_native_mutation_and_selecte
     const auto check=CheckSolidForExport(handle,1e-6);
     Require(!check.HasValue()||!check.Value().Ok(),"mutating a shared native shape invalidates the validation cache");
     Require(!kachakacha::v2::kernel::OutputStep({handle}).HasValue(),"a cached good STEP never hides new invalid geometry");
+    Require(!BuildBinaryStl(handle, .05).HasValue(), "a cached good STL never hides new invalid geometry");
     kachakacha::v2::kernel::ReleaseShape(handle);kachakacha::v2::kernel::ReleaseShape(other);
 }
 
@@ -648,11 +691,25 @@ KACHA_V2_TEST(kernel_export, rigid_output_copy_preserves_geometry_and_ownership)
     const auto center=placement.Point({1,1.5,2});
     RequireNear(facts.CentreOfMass().Distance(gp_Pnt(center.x,center.y,center.z)),0,1e-8,"native centroid follows frame placement");
     Require(kernel::OutputStep({moved.Value()}).HasValue(),"placed native copy survives STEP readback");
+    const auto repeated=kernel::PlaceOutputShape(source,placement);
+    Require(repeated.HasValue()&&repeated.Value().value!=moved.Value().value,
+        "cached validation still produces an independent native result");
+    const auto repeatedBefore=kernel::CaptureOutputShape(repeated.Value());
     TopExp_Explorer vertices(shape,TopAbs_VERTEX);Require(vertices.More(),"copy has a vertex");
     BRep_Builder builder;builder.UpdateVertex(TopoDS::Vertex(vertices.Current()),gp_Pnt(100,100,100),1e-6);
     const auto after=kernel::CaptureOutputShape(source);
     Require(after.HasValue()&&before.Value()==after.Value(),"mutating output copy never changes source topology or geometry");
+    const auto repeatedAfter=kernel::CaptureOutputShape(repeated.Value());
+    Require(repeatedBefore.HasValue()&&repeatedAfter.HasValue()&&repeatedBefore.Value()==repeatedAfter.Value(),
+        "a reused check does not share editable topology between two results");
+    TopoDS_Shape nativeSource;
+    Require(kernel::LookupShape(source,nativeSource),"source still exists");
+    TopExp_Explorer sourceVertices(nativeSource,TopAbs_VERTEX);Require(sourceVertices.More(),"source has a vertex");
+    builder.UpdateVertex(TopoDS::Vertex(sourceVertices.Current()),gp_Pnt(100,100,100),1e-6);
+    Require(!kernel::PlaceOutputShape(source,placement).HasValue(),
+        "mutating the native source cannot reuse the former validation");
     kernel::ReleaseShape(source);kernel::ReleaseShape(moved.Value());
+    kernel::ReleaseShape(repeated.Value());
 }
 
 KACHA_V2_TEST(kernel_export, mesh_reuse_checks_geometry_quality_and_handle_lifetime)

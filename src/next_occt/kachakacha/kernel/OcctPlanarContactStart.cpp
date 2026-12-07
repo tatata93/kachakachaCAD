@@ -10,7 +10,9 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepGProp.hxx>
@@ -33,10 +35,12 @@
 #include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Pnt2d.hxx>
 #include <gp_Trsf.hxx>
 #include <gp_Vec.hxx>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numeric>
 
@@ -388,6 +392,46 @@ std::optional<StoppedShape> TrimOccupiedPlanarStart(const TopoDS_Shape& stock, c
     return result;
 } catch (const Standard_Failure&) {
     return {};
+}
+
+bool HasPlanarInteriorDisk(const TopoDS_Shape& solid, const TopoDS_Face& face, double tolerance)
+try {
+    const BRepAdaptor_Surface support(face);
+    if (support.GetType() != GeomAbs_Plane) return false;
+
+    const double margin = 4 * std::max(tolerance, Precision::Confusion());
+    double u0, u1, v0, v1;
+    BRepTools::UVBounds(face, u0, u1, v0, v1);
+    if (!(std::isfinite(u0) && std::isfinite(u1) && std::isfinite(v0) && std::isfinite(v1))
+        || std::min(u1 - u0, v1 - v0) <= 2 * margin) return false;
+
+    const auto boundary = FacesOf(solid);
+    BRepClass3d_SolidClassifier material(solid);
+    Bnd_Box bounds;
+    BRepBndLib::Add(solid, bounds, false);
+    TopoDS_Compound trim;
+    BRep_Builder builder;
+    builder.MakeCompound(trim);
+    for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next())
+        builder.Add(trim, edges.Current());
+
+    constexpr std::array fractions{.5, .25, .75, .1, .9};
+    for (const double v : fractions) for (const double u : fractions) {
+        const gp_Pnt2d uv(std::lerp(u0, u1, u), std::lerp(v0, v1, v));
+        const auto point = support.Value(uv.X(), uv.Y());
+        if (bounds.IsOut(point)
+            || BRepClass_FaceClassifier(face, uv, Precision::PConfusion()).State() != TopAbs_IN) continue;
+        material.Perform(point, tolerance);
+        if (material.State() != TopAbs_IN) continue;
+        const auto vertex = BRepBuilderAPI_MakeVertex(point).Vertex();
+        const BRepExtrema_DistShapeShape toTrim(vertex, trim);
+        if (!toTrim.IsDone() || toTrim.Value() <= margin) continue;
+        const BRepExtrema_DistShapeShape toBoundary(vertex, boundary);
+        if (toBoundary.IsDone() && toBoundary.Value() > margin) return true;
+    }
+    return false;
+} catch (const Standard_Failure&) {
+    return false;
 }
 
 } // namespace kachakacha::v2::kernel::detail

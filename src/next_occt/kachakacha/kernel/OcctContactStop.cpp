@@ -107,16 +107,16 @@ using detail::StoppedShape;
 enum class Contact { None, Hit, Failed };
 
 bool HasInteriorWitness(const TopoDS_Shape& solid, const TopoDS_Shape& boundary,
-    const TopoDS_Face& face, double tolerance)
+    const TopoDS_Face& face, double tolerance, const TopoDS_Face* parameterRegion = nullptr)
 {
     double u0,u1,v0,v1;
-    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    BRepTools::UVBounds(parameterRegion ? *parameterRegion : face,u0,u1,v0,v1);
     if (!(std::isfinite(u0) && std::isfinite(u1) && std::isfinite(v0) && std::isfinite(v1))) return false;
     BRepAdaptor_Surface surface(face);
     BRepClass3d_SolidClassifier solidClassifier(solid);
     Bnd_Box bounds;
     BRepBndLib::Add(solid,bounds,false);
-    constexpr int samples = 9;
+    const int samples = parameterRegion ? 3 : 9;
     for (int u = 0; u < samples; ++u) {
         for (int v = 0; v < samples; ++v) {
             const gp_Pnt2d uv(std::lerp(u0,u1,(u+.5)/samples),std::lerp(v0,v1,(v+.5)/samples));
@@ -132,10 +132,33 @@ bool HasInteriorWitness(const TopoDS_Shape& solid, const TopoDS_Shape& boundary,
     return false;
 }
 
+bool HasOverlapWitness(const TopoDS_Shape& solid, const TopoDS_Shape& boundary,
+    const TopoDS_Face& face, const TopoDS_Shape& overlap, double tolerance)
+{
+    TopLoc_Location faceLocation;
+    const auto& support = BRep_Tool::Surface(face, faceLocation);
+    constexpr int maxPatchProbes = 8;
+    int checked = 0;
+    for (TopExp_Explorer patches(overlap, TopAbs_FACE); patches.More() && checked < maxPatchProbes; patches.Next()) {
+        const auto patch = TopoDS::Face(patches.Current());
+        TopLoc_Location patchLocation;
+        if (BRep_Tool::Surface(patch, patchLocation) != support || patchLocation != faceLocation) continue;
+        ++checked;
+        if (HasInteriorWitness(solid, boundary, face, tolerance, &patch)) return true;
+    }
+    return false;
+}
+
 Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
-    double tolerance, TopoDS_Shape& inside, bool verifyCoincidence = false, bool occupiedEntrance = false)
+    double tolerance, TopoDS_Shape& inside, bool verifyCoincidence = false, bool occupiedEntrance = false,
+    bool classificationOnly = false)
 {
     const double areaLimit = tolerance * tolerance;
+    // The normal-thickness path needs only the classification. A disk that
+    // stays inside both boundaries proves more than the minimum contact area,
+    // including when a Boolean would erase the thin gap near the start.
+    if (verifyCoincidence && !occupiedEntrance && detail::HasPlanarInteriorDisk(solid, face, tolerance))
+        return Contact::Hit;
     BRepAlgoAPI_Common intersection;
     if (!Perform(intersection, solid, face)) return Contact::Failed;
     if (Area(intersection.Shape()) <= areaLimit) return Contact::None;
@@ -147,15 +170,21 @@ Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face,
     }
     // Coincident joins at the beginning, along the sides or at the nominal
     // end are already in contact. They must not shadow their own sweep.
-    BRepAlgoAPI_Cut interior;
     const auto boundary = FacesOf(solid);
+    // Use the overlap to choose probe coordinates on the original face.
+    // A positive witness establishes contact when no trimmed patch is needed.
+    if (verifyCoincidence && (HasOverlapWitness(solid, boundary, face, intersection.Shape(), tolerance)
+        || (classificationOnly && HasInteriorWitness(solid,boundary,face,tolerance))))
+        return Contact::Hit;
+    BRepAlgoAPI_Cut interior;
     if (!Perform(interior, intersection.Shape(), boundary)) return Contact::Failed;
     inside = interior.Shape();
     if (Area(inside) > areaLimit) return Contact::Hit;
     // A close, separately fitted surface can be treated as coincident by a
     // Boolean even with points inside the material. Check a witness before
     // accepting that classification in the general normal-thickness path.
-    if (verifyCoincidence && HasInteriorWitness(solid,boundary,face,tolerance)) return Contact::Hit;
+    if (!classificationOnly && verifyCoincidence && HasInteriorWitness(solid,boundary,face,tolerance))
+        return Contact::Hit;
     return Contact::None;
 }
 
@@ -801,14 +830,21 @@ try {
     return {};
 }
 
+struct SheetContactCheck {
+    TopoDS_Face face;
+    Contact result;
+};
+
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const std::vector<ContactStopTarget>& targets, double tolerance, double thickness);
+    const std::vector<ContactStopTarget>& targets, double tolerance, double thickness,
+    std::span<const SheetContactCheck> nominalSheetChecks);
 
 enum class ContactHandling { Trim, RequireClear };
 
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
-    double fallbackThickness = 0, ContactHandling handling = ContactHandling::Trim)
+    double fallbackThickness = 0, ContactHandling handling = ContactHandling::Trim,
+    std::span<const SheetContactCheck> knownSheetChecks = {})
 {
     using Result = base::Result<StoppedShape>;
     StoppedShape result{nominal};
@@ -833,6 +869,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     std::vector<TopoDS_Face> separators;
     SolidContactSet solidContacts;
     std::vector<base::EntityId> contactOwners;
+    std::vector<SheetContactCheck> nominalSheetChecks;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (!LookupShape(target.shape, obstacle))
@@ -864,7 +901,13 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             if (frame && localRange.IsOut(ContactBoundsInFrame(face, *frame))) continue;
             TopoDS_Shape patch;
             const bool occupiedEntrance = atEntrance(i);
-            const auto contact = InsidePatch(result.shape, face, tolerance, patch, !makesShadow, occupiedEntrance);
+            const auto alreadyChecked = std::find_if(knownSheetChecks.begin(), knownSheetChecks.end(),
+                [&](const auto& entry) { return entry.face.IsEqual(face); });
+            const auto contact = alreadyChecked != knownSheetChecks.end() ? alreadyChecked->result
+                : InsidePatch(result.shape, face, tolerance, patch, !makesShadow, occupiedEntrance,
+                    handling == ContactHandling::RequireClear);
+            if (!makesShadow && fallbackThickness != 0 && !solidBoundary && !target.face && knownSheetChecks.empty())
+                nominalSheetChecks.push_back({face, contact});
             if (contact == Contact::None) continue;
             if (contact == Contact::Failed)
                 return Result::Failure(ContactFailure("停止面と生成範囲の交差を計算できません。", {target.owner}));
@@ -922,7 +965,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     }
     if (!separators.empty()) {
         if (frame && fallbackThickness != 0 && solidContacts.touchesSheet && !solidContacts.obstacles.IsEmpty()) {
-            if (auto clipped = TryPlanesBeforeUnreachedStops(nominal, source, targets, tolerance, fallbackThickness))
+            if (auto clipped = TryPlanesBeforeUnreachedStops(nominal, source, targets, tolerance, fallbackThickness,
+                    nominalSheetChecks))
                 return Result::Success(std::move(*clipped));
             if (!solidContacts.usesFaceFilter) {
                 if (auto clipped = TryFinitePlanarStops(nominal, source, separators, fallbackThickness, tolerance, &solidContacts.allowedFaces)) {
@@ -948,7 +992,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
 }
 
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
-    const std::vector<ContactStopTarget>& targets, double tolerance, double thickness) try
+    const std::vector<ContactStopTarget>& targets, double tolerance, double thickness,
+    std::span<const SheetContactCheck> nominalSheetChecks) try
 {
     std::vector<ContactStopTarget> planes, remaining;
     for (const auto& target : targets) {
@@ -966,7 +1011,10 @@ std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& st
         group->push_back(target);
     }
     if (planes.empty() || remaining.empty()) return {};
-    const auto stopped = TrimAtContacts(stock, source, {}, planes, tolerance, thickness);
+    // The plane-only attempt uses the same untouched stock, faces and tolerance.
+    // It needs only the contact classification for each face.
+    const auto stopped = TrimAtContacts(stock, source, {}, planes, tolerance, thickness,
+        ContactHandling::Trim, nominalSheetChecks);
     if (!stopped.HasValue() || !stopped.Value().changed) return {};
     // The candidate is usable only when the remaining stops leave this stock
     // intact. A positive interior contact already disqualifies it; when no

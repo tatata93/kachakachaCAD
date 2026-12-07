@@ -68,6 +68,7 @@ std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::spa
 
 double Area(const TopoDS_Shape& shape);
 TopoDS_Shape FacesOf(const TopoDS_Shape& shape);
+bool HasPlanarInteriorDisk(const TopoDS_Shape& solid, const TopoDS_Face& face, double tolerance);
 std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);

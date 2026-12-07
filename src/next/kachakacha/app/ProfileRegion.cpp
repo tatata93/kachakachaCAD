@@ -1,5 +1,7 @@
 #include "kachakacha/app/ProfileRegion.h"
 #include "kachakacha/app/ProfileNetwork.h"
+#include "kachakacha/app/ProfilePlaneIndex.h"
+#include "kachakacha/app/ProfilePolygonIndex.h"
 #include "kachakacha/geometry/CurveControlBounds.h"
 
 #include "kachakacha/geometry/WireChain.h"
@@ -60,9 +62,27 @@ std::vector<std::vector<SnapCurve>> ConnectedComponents(std::vector<SnapCurve> c
 {
     std::vector<std::size_t> parents(curves.size());
     std::iota(parents.begin(), parents.end(), 0);
+    std::vector<Vector3> endpoints;
+    endpoints.reserve(curves.size() * 2);
+    for (const auto& curve : curves) {
+        endpoints.push_back(curve.segment.StartPoint());
+        endpoints.push_back(curve.segment.EndPoint());
+    }
+    const detail::ProfilePlaneIndex endpointIndex(endpoints);
     for (std::size_t first = 0; first < curves.size(); ++first) {
-        for (std::size_t second = first + 1; second < curves.size(); ++second) {
-            if (EndpointsTouch(curves[first], curves[second], toleranceMm)) {
+        // Candidate pruning only. Retain the exact endpoint distance and the
+        // former pair order so coincident sources and component priority agree.
+        std::vector<std::size_t> candidates;
+        for (const auto endpoint : {first * 2, first * 2 + 1})
+            for (const auto found : endpointIndex.Near(endpoints[endpoint], toleranceMm))
+                if (found / 2 > first) candidates.push_back(found / 2);
+        std::sort(candidates.begin(), candidates.end());
+        candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+        for (const auto second : candidates) {
+            if (Distance(endpoints[first * 2], endpoints[second * 2]) <= toleranceMm
+                || Distance(endpoints[first * 2], endpoints[second * 2 + 1]) <= toleranceMm
+                || Distance(endpoints[first * 2 + 1], endpoints[second * 2]) <= toleranceMm
+                || Distance(endpoints[first * 2 + 1], endpoints[second * 2 + 1]) <= toleranceMm) {
                 Join(parents, first, second);
             }
         }
@@ -277,9 +297,19 @@ std::vector<FlatLoop> ClosedLoops(const modeling::SnapScene& scene,
 void ResolveNesting(std::vector<FlatLoop>& loops,
     const geometry::GeometryTolerance& tolerance)
 {
+    std::vector<detail::ProfilePolygonIndex> polygons;
+    polygons.reserve(loops.size());
+    for (const auto& loop : loops) polygons.emplace_back(loop.boundary.planar);
+    std::vector<std::size_t> byArea;
+    for (std::size_t i = 0; i < loops.size(); ++i)
+        if (loops[i].area < std::numeric_limits<double>::max()) byArea.push_back(i);
+    std::stable_sort(byArea.begin(), byArea.end(), [&](auto a, auto b) {
+        return loops[a].area < loops[b].area;
+    });
     for (std::size_t child = 0; child < loops.size(); ++child) {
-        double parentArea = std::numeric_limits<double>::max();
-        for (std::size_t outer = 0; outer < loops.size(); ++outer) {
+        // The first containing loop in stable increasing area order is exactly
+        // the smallest parent selected by the former exhaustive scan.
+        for (const auto outer : byArea) {
             if (child == outer || loops[outer].area <= loops[child].area
                 || !Coplanar(loops[outer], loops[child], tolerance.interactiveJoinMm,
                     tolerance.modelAngularRad * 10.0)) {
@@ -287,13 +317,11 @@ void ResolveNesting(std::vector<FlatLoop>& loops,
             }
             const bool inside = std::all_of(loops[child].boundary.sampled.begin(),
                 loops[child].boundary.sampled.end(), [&](const auto& point) {
-                    return geometry::ContainsPoint(loops[outer].boundary.planar,
-                        ProjectPoint(point, loops[outer].frame));
+                    return polygons[outer].Contains(ProjectPoint(point, loops[outer].frame));
                 });
-            if (inside
-                && loops[outer].area < parentArea) {
+            if (inside) {
                 loops[child].parent = outer;
-                parentArea = loops[outer].area;
+                break;
             }
         }
     }

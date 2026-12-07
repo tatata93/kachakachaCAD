@@ -137,6 +137,16 @@ using kachakacha::v2::modeling::SnapCurve;
     return regions;
 }
 
+// IDs alone do not identify a region when several solids share a source wire.
+[[nodiscard]] kachakacha::v2::domain::ExtrudeDefinition DefinitionForRegion(
+    kachakacha::v2::domain::ExtrudeDefinition definition,
+    const kachakacha::v2::app::ProfileRegion& region)
+{
+    definition.profiles=kachakacha::v2::app::ProfileRegionEntityIds(region);
+    definition.profileSeeds={kachakacha::v2::app::ProfileRegionInterior(region)};
+    return definition;
+}
+
 //! 決めた組と輪郭から、カーネルへ渡す頼みを作る。確定と、平面ごとの確定が同じ道を通る。
 //! カーネルには輪郭も側面も常に頼む(画面に出す辺と、型紙に要る「平らな1枚」がそこから
 //! 取れる。文書のワイヤーにするかどうかは別で、利用者が選んだとおりにする)。
@@ -812,10 +822,7 @@ bool V2MainWindow::AdoptExtrudeResult(const kachakacha::v2::app::ExtrudeChoice& 
         auto copy = definition;
         std::vector<EntityId> partInputs = inputs;
         if (perPart.size() == partCount) {
-            copy.profiles = kachakacha::v2::app::ProfileRegionEntityIds(perPart[index]);
-            // Several material regions may share a source wire. IDs alone would
-            // rebuild all regions and silently select the first solid again.
-            copy.profileSeeds = {kachakacha::v2::app::ProfileRegionInterior(perPart[index])};
+            copy = DefinitionForRegion(std::move(copy), perPart[index]);
             partInputs = copy.profiles;
             if (definition.extentTarget.has_value()) partInputs.push_back(*definition.extentTarget);
         }

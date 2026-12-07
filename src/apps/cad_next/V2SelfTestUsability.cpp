@@ -37,6 +37,8 @@
 #include <QPixmap>
 namespace kachakacha::v2::selftest {
 std::vector<SelfTestCase> ToolContractCases();
+bool WireOcclusionControls(V2MainWindow&);
+bool SharedWireRegionsReopen(V2MainWindow&);
 namespace {
 using T=modeling::DrawingTool;
 QPointF PlanePixel(V2Viewport& v,geometry::Vector3 p) {
@@ -382,5 +384,7 @@ std::vector<SelfTestCase> UsabilityCases(){auto cases=ToolContractCases(); const
     {"HP-PLANE-DRAW-04 offset and tilted planes visibility picking snapping",PlaneTiltedDrawing},
     {"HP-PLANE-DRAW-05 delete Undo Redo hidden state save reopen",PlaneDrawingHistory},
     {"HP-PLANE-DRAW-06 direct numeric entry and actual off-plane exclusion",PlaneDirectAndSpatial},
+    {"HP-EXTRUDE-REGION shared source regions retain their own solids after reopening",&SharedWireRegionsReopen},
+    {"HP-WIRE-OCCLUSION rear wire display toggle preserves openings and document settings",&WireOcclusionControls},
     {"HP-UX-04 permanent grid and plane wire display controls",&QuickDisplay},{"HP-GPU display cache parity",&GpuParity},{"HP-ERGO-01 illustrated responsive controls",&Ergonomics},{"HP-ERGO-02 compact tool search",&CompactSearch},{"HP-UX-01 cross-mode tool search",&Search},{"HP-UX-02 persistent local view picking snapping restore",&Isolation},{"HP-UX-03 solid selection focus",&ShapeFocus}};cases.insert(cases.end(),existing.begin(),existing.end());return cases;}
 }

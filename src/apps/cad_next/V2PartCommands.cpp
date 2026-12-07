@@ -12,6 +12,7 @@
 //! 文書は「どう作ったか」だけを持ち、形は作り直す。
 
 #include "V2MainWindow.h"
+#include "kachakacha/app/ExtrudeHoleBoundaries.h"
 #include "V2GeneratedBoundaryOutput.h"
 #include "V2GeneratedBoundaryLinks.h"
 #include "V2ParameterDock.h"
@@ -83,7 +84,7 @@ using kachakacha::v2::modeling::SnapCurve;
         };
         for (const auto& region : regions) {
             append(region.outer);
-            for (const auto& hole : region.holes) {
+            for (const auto& hole : kachakacha::v2::app::detail::ExtrudeHoleBoundaries(region,tolerance)) {
                 append(hole);
             }
         }
@@ -115,23 +116,25 @@ using kachakacha::v2::modeling::SnapCurve;
 
 //! 新しい部品を N 個作るときの、部品ごとの輪郭(外周と穴)。作り方と同じ領域の読み方を
 //! 通すので、部品の並び(外周の並び)と同じになる。数が合わなければ空(全部を持たせる)。
-[[nodiscard]] std::vector<std::vector<EntityId>> ProfilesPerPart(
+[[nodiscard]] std::vector<kachakacha::v2::app::ProfileRegion> ProfilesPerPart(
     const std::vector<EntityId>& profiles, std::size_t partCount,
-    const kachakacha::v2::modeling::SnapScene& scene,
-    const kachakacha::v2::geometry::GeometryTolerance& tolerance)
+    const kachakacha::v2::document::Document& document,
+    const kachakacha::v2::modeling::SnapScene& source,
+    const kachakacha::v2::geometry::GeometryTolerance& tolerance,
+    const std::vector<kachakacha::v2::geometry::Vector3>& seeds)
 {
-    if (partCount < 2) {
-        return {};
+    if (partCount < 2) return {};
+    // Use the same source order and explicit regions as ExtrudeProfilesFor.
+    kachakacha::v2::modeling::SnapScene scene;
+    for(const auto id:profiles) {
+        if(std::any_of(scene.curves.begin(),scene.curves.end(),[&](const auto& c){return c.entityId==id;}))continue;
+        auto curves=v2ui::SourceWireCurves(document,source,id);
+        scene.curves.insert(scene.curves.end(),curves.begin(),curves.end());
     }
-    const auto regions = kachakacha::v2::app::DetectProfileRegions(scene, profiles, tolerance);
-    if (regions.size() != partCount) {
-        return {};
-    }
-    std::vector<std::vector<EntityId>> perPart;
-    for (const auto& region : regions) {
-        perPart.push_back(kachakacha::v2::app::ProfileRegionEntityIds(region));
-    }
-    return perPart;
+    auto regions=kachakacha::v2::app::DetectProfileRegions(scene,profiles,tolerance);
+    kachakacha::v2::app::FilterProfileRegions(regions,seeds,tolerance.modelLinearMm);
+    if(regions.size()!=partCount)return {};
+    return regions;
 }
 
 //! 決めた組と輪郭から、カーネルへ渡す頼みを作る。確定と、平面ごとの確定が同じ道を通る。
@@ -798,9 +801,9 @@ bool V2MainWindow::AdoptExtrudeResult(const kachakacha::v2::app::ExtrudeChoice& 
     const bool newParts = !facePushPull_
         && choice.booleanMode == kachakacha::v2::modeling::ExtrudeBooleanMode::NewPart;
     const auto perPart = newParts
-        ? ProfilesPerPart(definition.profiles, partCount, session_->Scene(),
-              session_->GetDocument().Snapshot().settings.tolerance)
-        : std::vector<std::vector<EntityId>>{};
+        ? ProfilesPerPart(definition.profiles, partCount, session_->GetDocument(), session_->Scene(),
+              session_->GetDocument().Snapshot().settings.tolerance, definition.profileSeeds)
+        : std::vector<kachakacha::v2::app::ProfileRegion>{};
     for (std::size_t index = 0; index < partCount; ++index) {
         if (extrudeSnapshot_) {
             const auto mesh = extrudeSnapshot_->nativePreviewMeshes.find(built.parts[index].handle.value);
@@ -809,8 +812,11 @@ bool V2MainWindow::AdoptExtrudeResult(const kachakacha::v2::app::ExtrudeChoice& 
         auto copy = definition;
         std::vector<EntityId> partInputs = inputs;
         if (perPart.size() == partCount) {
-            copy.profiles = perPart[index];
-            partInputs = perPart[index];
+            copy.profiles = kachakacha::v2::app::ProfileRegionEntityIds(perPart[index]);
+            // Several material regions may share a source wire. IDs alone would
+            // rebuild all regions and silently select the first solid again.
+            copy.profileSeeds = {kachakacha::v2::app::ProfileRegionInterior(perPart[index])};
+            partInputs = copy.profiles;
             if (definition.extentTarget.has_value()) partInputs.push_back(*definition.extentTarget);
         }
         const std::string label = built.parts.size() > 1

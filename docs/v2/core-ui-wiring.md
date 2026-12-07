@@ -100,3 +100,10 @@ OCCT の宣言だけのスタブを作れば雲でも見られるが、使って
 
 2026-10-13: `kernel/OcctCorrectedThicken.h` は `OcctThicken.cpp` から明示補正時だけ呼ぶ内部実装。
 UIの厚みペイン → V2GeometryJob → OcctThicken → CorrectedThickenへ到達する。
+
+2026-12-08: `app/ExtrudeHoleBoundaries.h` は通常押し出しの入力変換
+`V2PartCommands::ProfilesOfImpl` から呼び、重複する穴区画と反対向きの共有辺を整理する。
+元の曲線定義・参照IDを保持し、包含・予測面数とネイティブ立体検査を共に通す。
+`V2WireOcclusion` は常設の「ワイヤー透過」から `V2ViewportDraw` へ接続し、
+表示中の面・ソリッドの深度で奥のワイヤー部分を隠す表示専用処理。
+保存は既存の図面UI表示設定拡張を使い、形状・選択・吸着と出力は変更しない。

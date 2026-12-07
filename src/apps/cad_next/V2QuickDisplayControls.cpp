@@ -1,4 +1,5 @@
 #include "V2QuickDisplayControls.h"
+#include "V2WireOcclusion.h"
 #include "V2ToolSelection.h"
 #include "V2Viewport.h"
 #include "V2MainWindow.h"
@@ -48,6 +49,10 @@ void InstallQuickDisplayControls(V2Viewport& view,QToolBar& bar,app::DrawingSess
         QStringLiteral("オン: 面やソリッド越しにグリッドを表示。オフ: 形状の後ろにあるグリッドを隠す。"));
     grid->setChecked(true);
     QObject::connect(grid,&QToolButton::toggled,&view,[&view](bool on){view.SetGridOnTop(on);});
+    auto* wires=Button(bar,"quickWireThrough",QStringLiteral("ワイヤー透過"),
+        QStringLiteral("オン: 面やソリッドの裏のワイヤーも表示。オフ: 奥に隠れた部分を表示しません。"));
+    wires->setChecked(true);
+    QObject::connect(wires,&QToolButton::toggled,&view,[&view](bool on){V2SetWireThrough(view,on);});
     auto* plane=Button(bar,"quickPlaneWiresOnly",QStringLiteral("平面ワイヤのみ"),
         QStringLiteral("現在の作図面内のワイヤー・補助線・点を表示。作図に使う面とその境界は残します。オフで元の表示に戻ります。"));
     QObject::connect(plane,&QToolButton::toggled,&view,[&view,state](bool on){

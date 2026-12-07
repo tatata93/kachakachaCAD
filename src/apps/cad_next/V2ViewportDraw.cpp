@@ -3,6 +3,8 @@
 //! 分けたのは、ファイルの長さの門(1500行)を守るため。
 
 #include "V2Viewport.h"
+#include "V2WireOcclusion.h"
+#include "kachakacha/geometry/CurveRange.h"
 #include "V2RenderSelection.h"
 #include "V2TransformPreview.h"
 #include "V2ToolSelection.h"
@@ -464,7 +466,13 @@ void V2Viewport::DrawDocument(QPainter& painter) const
         if(!EntityShown(curve.entityId)||(curve.construction&&!display_.constructionVisible))return;
         QPainterPath path;
         bool started = false;
-        AppendCurve(path, curve.segment, started);
+        if(V2WireThroughEnabled(*this))AppendCurve(path,curve.segment,started);
+        else for(const auto& interval:V2VisibleWireIntervals(*this,curve.segment)) {
+            const auto pieces=kachakacha::v2::geometry::ExtractCurveRange(curve.segment,interval.first,interval.second);
+            if(pieces.HasValue())for(const auto& piece:pieces.Value()){
+                bool first=false;AppendCurve(path,piece,first);started|=first;
+            }
+        }
         if (!started) return;
         const bool entitySelected = selection.Entity(curve.entityId);
         // 意味状態は core が決める(app/SemanticState)。

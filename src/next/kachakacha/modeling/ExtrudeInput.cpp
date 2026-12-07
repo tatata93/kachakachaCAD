@@ -90,24 +90,54 @@ struct SampledProfile {
 
 // ---------------------------------------------------------------- 輪郭の分類
 
-//! 平面上へ落とした輪郭から、外周と穴を決める。
+//! Shared endpoints are not evidence of nesting. Check the whole sampled
+//! boundary, including edge interiors, and require a strictly interior point.
+[[nodiscard]] bool EnclosesProfile(const SampledProfile& outer,
+    const SampledProfile& inner, double toleranceMm)
+{
+    if (std::abs(outer.signedArea) <= std::abs(inner.signedArea)
+        || outer.planar.size() < 3 || inner.planar.size() < 3) return false;
+    bool interior = false;
+    const auto check = [&](const Point2& p) {
+        for (std::size_t i = 0; i < outer.planar.size(); ++i) {
+            const auto& a = outer.planar[i];
+            const auto& b = outer.planar[(i + 1) % outer.planar.size()];
+            const double u = b.u - a.u, v = b.v - a.v;
+            const double length2 = u*u + v*v;
+            const double t = length2 > 0
+                ? std::clamp(((p.u-a.u)*u+(p.v-a.v)*v)/length2, 0.0, 1.0) : 0.0;
+            const double du = p.u-a.u-t*u, dv = p.v-a.v-t*v;
+            if (du*du+dv*dv <= toleranceMm*toleranceMm) return true;
+        }
+        if (!geometry::ContainsPoint(outer.planar, p)) return false;
+        interior = true;
+        return true;
+    };
+    for (std::size_t i = 0; i < inner.planar.size(); ++i) {
+        const auto& a = inner.planar[i];
+        const auto& b = inner.planar[(i + 1) % inner.planar.size()];
+        if (!check(a) || !check({(a.u+b.u)*.5, (a.v+b.v)*.5})) return false;
+    }
+    return interior;
+}
+
+//! Build one containment tree, then use the same parent for parity and hole
+//! ownership. Counting first-vertex hits independently could orphan a hole.
 [[nodiscard]] std::vector<ExtrudeLoop> ClassifyLoops(
     const std::vector<SampledProfile>& sampled, double toleranceMm)
 {
     const std::size_t count = sampled.size();
-    std::vector<std::size_t> depth(count, 0);
+    std::vector<std::size_t> parent(count, count), depth(count, 0);
     for (std::size_t inner = 0; inner < count; ++inner) {
         for (std::size_t outer = 0; outer < count; ++outer) {
-            if (inner == outer || sampled[inner].planar.empty()
-                || sampled[outer].planar.empty()) {
-                continue;
-            }
-            if (geometry::ContainsPoint(sampled[outer].planar,
-                sampled[inner].planar.front())) {
-                ++depth[inner];
-            }
+            if (inner == outer || (parent[inner] != count
+                && std::abs(sampled[outer].signedArea) >= std::abs(sampled[parent[inner]].signedArea))) continue;
+            if (EnclosesProfile(sampled[outer], sampled[inner], toleranceMm)) parent[inner] = outer;
         }
     }
+    // Parent area is strictly larger, so cycles cannot occur.
+    for (std::size_t i = 0; i < count; ++i)
+        for (auto p = parent[i]; p != count; p = parent[p]) ++depth[i];
     std::vector<ExtrudeLoop> loops;
     loops.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
@@ -123,29 +153,8 @@ struct SampledProfile {
         if (!loops[hole].isHole) {
             continue;
         }
-        std::size_t best = count;
-        double bestArea = 0.0;
-        for (std::size_t outer = 0; outer < count; ++outer) {
-            if (loops[outer].isHole || outer == hole || sampled[outer].planar.empty()) {
-                continue;
-            }
-            if (depth[outer] + 1 != depth[hole]) {
-                continue;
-            }
-            if (!geometry::ContainsPoint(sampled[outer].planar,
-                sampled[hole].planar.front())) {
-                continue;
-            }
-            if (best == count || loops[outer].areaMm2 < bestArea) {
-                best = outer;
-                bestArea = loops[outer].areaMm2;
-            }
-        }
-        if (best != count) {
-            loops[best].holes.push_back(hole);
-        }
+        if (parent[hole] != count) loops[parent[hole]].holes.push_back(hole);
     }
-    (void)toleranceMm;
     return loops;
 }
 

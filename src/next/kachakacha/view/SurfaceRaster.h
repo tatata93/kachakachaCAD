@@ -17,6 +17,7 @@ public:
     void DrawEdge(const std::vector<geometry::Vector3>& points,
         const geometry::ScreenMapping& mapping, std::uint32_t rgb, int radius = 0);
     [[nodiscard]] const std::vector<std::uint32_t>& Pixels() const { return pixels_; }
+    [[nodiscard]] const std::vector<double>& Depths() const { return depths_; }
 private:
     struct Vertex {
         double x, y, z, inverseW;

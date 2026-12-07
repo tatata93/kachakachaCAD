@@ -218,6 +218,7 @@ public:
     void SetSectionView(bool enabled, bool reverse = false);
     bool SectionViewActive() const noexcept { return sectionView_; }
     void SetGridOnTop(bool enabled) { gridOnTop_=enabled; update(); }
+    std::uint64_t ShapeViewRevision() const noexcept { return shapeViewRevision_; }
     void SetDeletionPreview(std::vector<kachakacha::v2::base::EntityId> ids);
     bool DeletionPreviewContains(kachakacha::v2::base::EntityId id) const;
 

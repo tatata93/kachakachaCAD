@@ -1,4 +1,5 @@
 #include "V2DocumentOpen.h"
+#include "V2WireOcclusion.h"
 #include "V2Autosave.h"
 #include "V2ToolSelection.h"
 #include "V2DocumentTiming.h"
@@ -50,7 +51,7 @@ const io::JsonValue* DocumentGrid(const io::JsonValue* state)
     return extensions ? extensions->Find(kDocumentGridKey) : nullptr;
 }
 
-void StoreGrid(io::JsonValue& state, const V2GridChoice& choice, base::EntityId plane, bool gridOnTop)
+void StoreGrid(io::JsonValue& state, const V2GridChoice& choice, base::EntityId plane, bool gridOnTop, bool wireThrough)
 {
     using J = io::JsonValue;
     if (!state.IsObject()) state = J::Object({});
@@ -65,6 +66,7 @@ void StoreGrid(io::JsonValue& state, const V2GridChoice& choice, base::EntityId 
         {"workPlaneVisible", J::Bool(choice.workPlaneVisible)},
         {"shapesVisible", J::Bool(choice.shapesVisible)},
         {"gridOnTop", J::Bool(gridOnTop)},
+        {"wireThrough", J::Bool(wireThrough)},
         {"spacingMm", J::Number(choice.grid.majorSpacingMm)},
         {"subdivision", J::Number(choice.grid.subdivision)},
         {"originUmm", J::Number(choice.grid.originUmm)},
@@ -276,7 +278,7 @@ bool DocumentGridOnTop(V2MainWindow& window)
 std::string V2DocumentOpen::GridSaveStamp(V2MainWindow& window)
 {
     io::JsonValue grid;
-    StoreGrid(grid, window.CurrentGridChoice(), window.ActiveWorkPlaneId(), DocumentGridOnTop(window));
+    StoreGrid(grid, window.CurrentGridChoice(), window.ActiveWorkPlaneId(), DocumentGridOnTop(window), V2WireThroughEnabled(window.Viewport()));
     return io::WriteJson(grid, 0);
 }
 std::string V2DocumentOpen::NativeArchivePath(const QString& path)
@@ -304,8 +306,8 @@ kachakacha::v2::io::DocumentFile V2DocumentOpen::FileForSave(V2MainWindow& windo
     const auto defaultPlane = app::OriginPlaneId(file.snapshot, modeling::StandardPlaneKind::XY);
     const bool onTop = DocumentGridOnTop(window);
     if (DocumentGrid(&file.uiState) || (defaultPlane && window.activeWorkPlaneId_ != *defaultPlane)
-        || !onTop || !SameGrid(choice, RestoreGrid(window, nullptr)))
-        StoreGrid(file.uiState, choice, window.activeWorkPlaneId_, onTop);
+        || !onTop || !V2WireThroughEnabled(window.Viewport()) || !SameGrid(choice, RestoreGrid(window, nullptr)))
+        StoreGrid(file.uiState, choice, window.activeWorkPlaneId_, onTop, V2WireThroughEnabled(window.Viewport()));
     return file;
 }
 bool V2DocumentOpen::Adopt(V2MainWindow& w,kachakacha::v2::document::DocumentSnapshot snapshot,
@@ -358,6 +360,9 @@ bool V2DocumentOpen::Adopt(V2MainWindow& w,kachakacha::v2::document::DocumentSna
         if (auto* control = w.findChild<QAbstractButton*>(QStringLiteral("quickGridOnTop")))
             control->setChecked(onTop);
         w.viewport_->SetGridOnTop(onTop);
+        const bool wireThrough = GridFlag(savedGrid, "wireThrough", true);
+        if(auto* control=w.findChild<QAbstractButton*>(QStringLiteral("quickWireThrough")))control->setChecked(wireThrough);
+        V2SetWireThrough(*w.viewport_,wireThrough);
         w.gridDock_->SetChoice(w.CurrentGridChoice(), true);
         w.AdoptCurrentDocument(bool(install));
     }

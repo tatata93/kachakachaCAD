@@ -1115,6 +1115,7 @@ kachakacha_add_v2_test(sub_document_tests tests_v2/sub_document_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_wire_projection_tests tests_v2/kernel_wire_projection_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_surface_analysis_tests tests_v2/kernel_surface_analysis_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_extrude_tests tests_v2/kernel_extrude_tests.cpp)
+    kachakacha_add_v2_kernel_test(kernel_extrude_topology_tests tests_v2/kernel_extrude_topology_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_contact_stop_matrix_tests tests_v2/kernel_contact_stop_matrix_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_plane_closure_tests tests_v2/kernel_plane_closure_tests.cpp)
     target_compile_definitions(kachakacha_v2_kernel_plane_closure_tests PRIVATE
@@ -1260,6 +1261,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2SelfTestToolContinuity.cpp
         src/apps/cad_next/V2CurvePointsTool.cpp
         src/apps/cad_next/V2SelfTestUsability.cpp
+        src/apps/cad_next/V2SelfTestWireOcclusion.cpp
         src/apps/cad_next/V2ImageTool.cpp
         src/apps/cad_next/V2InstructionWorkspace.cpp
         src/apps/cad_next/V2InstructionControls.cpp
@@ -1375,6 +1377,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2GpuImages.cpp
           src/apps/cad_next/V2NativeCanvas.cpp
         src/apps/cad_next/V2SurfaceRendering.cpp
+        src/apps/cad_next/V2WireOcclusion.cpp
         src/apps/cad_next/V2GptFabricationTool.cpp
     src/apps/cad_next/V2GptFabricationIntegration.cpp
     src/apps/cad_next/V2GptSurfaceTool.cpp

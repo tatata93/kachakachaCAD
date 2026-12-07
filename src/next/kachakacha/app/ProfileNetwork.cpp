@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <map>
 
@@ -17,10 +18,24 @@ using geometry::Vector3;
 using geometry::CurveSegment;
 using modeling::SnapCurve;
 
-void EndpointCuts(const CurveSegment& a, const CurveSegment& b,
+void EndpointCuts(const CurveSegment& a, const CurveSegment& b, const geometry::Bounds3& aBounds,
     std::vector<double>& cuts, double eps)
 {
     for (const auto point : {b.StartPoint(), b.EndPoint()}) {
+        // Overlapping curve hulls do not imply either endpoint can touch the
+        // other curve. Reject only endpoints outside its conservative hull.
+        geometry::Bounds3 pointBounds;
+        pointBounds.Add(point);
+        const auto& low = aBounds.minimum;
+        const auto& high = aBounds.maximum;
+        const double scale = 1 + std::abs(point.x) + std::abs(point.y) + std::abs(point.z)
+            + std::abs(low.x) + std::abs(low.y) + std::abs(low.z)
+            + std::abs(high.x) + std::abs(high.y) + std::abs(high.z);
+        const double envelope = eps + 64 * std::numeric_limits<double>::epsilon() * scale;
+        // Protect the broad phase at large coordinates and tolerance boundaries;
+        // the closest-point comparison below still uses the original eps.
+        if (std::isfinite(envelope)
+            && !geometry::detail::BoundsMayTouch(aBounds, pointBounds, envelope)) continue;
         const auto closest = a.ClosestPoint(point);
         if (closest.distance <= eps) cuts.push_back(closest.parameter);
     }
@@ -65,8 +80,8 @@ std::vector<SnapCurve> SplitNetwork(const std::vector<SnapCurve>& curves,
     for (std::size_t a = 0; a < curves.size(); ++a) {
         for (std::size_t b = a + 1; b < curves.size(); ++b) {
             if (!geometry::detail::BoundsMayTouch(bounds[a], bounds[b], eps)) continue;
-            EndpointCuts(curves[a].segment, curves[b].segment, cuts[a], eps);
-            EndpointCuts(curves[b].segment, curves[a].segment, cuts[b], eps);
+            EndpointCuts(curves[a].segment, curves[b].segment, bounds[a], cuts[a], eps);
+            EndpointCuts(curves[b].segment, curves[a].segment, bounds[b], cuts[b], eps);
             for (const auto& hit : geometry::IntersectCurves(
                      curves[a].segment, curves[b].segment, tolerance)) {
                 cuts[a].push_back(hit.firstParameter);
@@ -122,10 +137,21 @@ std::vector<geometry::PlaneFit> NetworkPlanes(const std::vector<LoopEdge>& edges
 {
     std::vector<geometry::PlaneFit> planes;
     for (const auto& edge : edges) AddPlane(planes, edge.points, eps);
+    std::map<std::size_t, std::vector<std::size_t>> incident;
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        incident[edges[i].from].push_back(i);
+        if (edges[i].to != edges[i].from) incident[edges[i].to].push_back(i);
+    }
     for (std::size_t a = 0; a < edges.size(); ++a) {
-        for (std::size_t b = a + 1; b < edges.size(); ++b) {
-            if (edges[a].from != edges[b].from && edges[a].from != edges[b].to
-                && edges[a].to != edges[b].from && edges[a].to != edges[b].to) continue;
+        // Preserve pair order and plane priority while visiting only actual
+        // shared nodes, rather than every unrelated edge in the whole model.
+        auto adjacent = incident[edges[a].from];
+        const auto& other = incident[edges[a].to];
+        adjacent.insert(adjacent.end(), other.begin(), other.end());
+        std::sort(adjacent.begin(), adjacent.end());
+        adjacent.erase(std::unique(adjacent.begin(), adjacent.end()), adjacent.end());
+        for (const auto b : adjacent) {
+            if (b <= a) continue;
             auto points = edges[a].points;
             points.insert(points.end(), edges[b].points.begin(), edges[b].points.end());
             AddPlane(planes, points, eps);

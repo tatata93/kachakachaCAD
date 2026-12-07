@@ -178,8 +178,14 @@ std::vector<kachakacha::v2::app::ProfileRegion> CachedProfileRegions(
         V2DocumentTiming("profile-cache").Mark("hit");
         return entry.regions;
     }
+    V2DocumentTiming timing("profile-detection");
+    timing.Mark("begin");
     auto result = app::DetectProfileRegions(scene, tolerance);
-    if (includeSpatial) for (auto boundary : app::DetectSpatialBoundaries(scene, tolerance)) {
+    timing.Mark("planar");
+    const auto spatial = includeSpatial ? app::DetectSpatialBoundaries(scene, tolerance)
+        : std::vector<app::ProfileBoundary>{};
+    timing.Mark("spatial-boundaries");
+    for (auto boundary : spatial) {
         const auto plane = geometry::FitPlane(boundary.sampled);
         if (!plane.valid || plane.maximumDeviationMm <= tolerance.modelLinearMm) continue;
         app::ProfileRegion region;
@@ -187,6 +193,7 @@ std::vector<kachakacha::v2::app::ProfileRegion> CachedProfileRegions(
         boundary.planar = geometry::ProjectToFrame(boundary.sampled, region.frame);
         region.outer = std::move(boundary);result.push_back(std::move(region));
     }
+    timing.Mark("complete");
     entry.key = std::move(key);entry.regions = result;
     V2DocumentTiming("profile-cache").Mark("miss");
     return result;

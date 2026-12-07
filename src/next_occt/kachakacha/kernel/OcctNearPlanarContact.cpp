@@ -422,6 +422,16 @@ std::optional<double> ValidateExport(const TopoDS_Shape& shape, const std::vecto
     return volume;
 }
 
+TopoDS_Shape PrepareDirectedCut(const TopoDS_Shape& stock, const TopoDS_Face& source, const gp_Vec& direction,
+    const std::vector<ContactStopTarget>& targets, double tolerance, double signedThickness)
+try {
+    const auto trimmed = TrimDirectionalContact(stock, source, direction, targets, tolerance, signedThickness);
+    if (!trimmed.HasValue()) return {};
+    return PreparedCutOperand(trimmed.Value().shape);
+} catch (const Standard_Failure&) {
+    return {};
+}
+
 } // namespace
 
 std::optional<StoppedShape> TryNearPlanarThicknessContact(modeling::KernelShapeHandle sourceId, double depth,
@@ -492,11 +502,18 @@ try {
         if (direction.Magnitude() <= tolerance) return {};
         edgeDrift += (direction - band->planeDirection * depth).Magnitude();
         if (edgeDrift > kContactJunctionReliefMm) return {};
-        const auto directed =
-            TrimDirectionalContact(stock, source, direction, directionTargets, tolerance, signedThickness);
-        if (!directed.HasValue()) return {};
-        retained = Cut(PreparedCutOperand(directed.Value().shape), masks, fuzzy);
-        if (!columns.IsEmpty()) retained = Cut(retained, columns, fuzzy);
+        const auto directed = PrepareDirectedCut(stock, source, direction, directionTargets, tolerance, signedThickness);
+        if (!directed.IsNull()) {
+            retained = Cut(directed, masks, fuzzy);
+            if (!columns.IsEmpty()) retained = Cut(retained, columns, fuzzy);
+        } else {
+            // Stage the guide cuts before subtracting the solids when a single
+            // Boolean cannot parameterize their shared vertices. The same
+            // overlap and first-contact tests still apply to the result.
+            const auto sheets = PrepareDirectedCut(stock, source, direction, local->guides, tolerance, signedThickness);
+            if (sheets.IsNull()) return {};
+            retained = Cut(Cut(sheets, obstacles, 0.), masks, fuzzy);
+        }
     }
     if (retained.IsNull()) return {};
     const auto volume = ValidateExport(retained, NearbyTargets(retained, nearby), tolerance, separate);

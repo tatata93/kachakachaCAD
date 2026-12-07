@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <map>
 
@@ -25,7 +26,16 @@ void EndpointCuts(const CurveSegment& a, const CurveSegment& b, const geometry::
         // other curve. Reject only endpoints outside its conservative hull.
         geometry::Bounds3 pointBounds;
         pointBounds.Add(point);
-        if (!geometry::detail::BoundsMayTouch(aBounds, pointBounds, eps)) continue;
+        const auto& low = aBounds.minimum;
+        const auto& high = aBounds.maximum;
+        const double scale = 1 + std::abs(point.x) + std::abs(point.y) + std::abs(point.z)
+            + std::abs(low.x) + std::abs(low.y) + std::abs(low.z)
+            + std::abs(high.x) + std::abs(high.y) + std::abs(high.z);
+        const double envelope = eps + 64 * std::numeric_limits<double>::epsilon() * scale;
+        // Protect the broad phase at large coordinates and tolerance boundaries;
+        // the closest-point comparison below still uses the original eps.
+        if (std::isfinite(envelope)
+            && !geometry::detail::BoundsMayTouch(aBounds, pointBounds, envelope)) continue;
         const auto closest = a.ClosestPoint(point);
         if (closest.distance <= eps) cuts.push_back(closest.parameter);
     }

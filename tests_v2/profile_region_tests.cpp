@@ -511,6 +511,31 @@ KACHA_V2_TEST(profile_region, nested_islands_use_the_smallest_containing_parent)
     }
 }
 
+KACHA_V2_TEST(profile_region, endpoint_on_contact_tolerance_keeps_network_split_at_large_coordinates)
+{
+    for (const double shift : {0., 1e9, -1e9}) {
+        Bench bench;
+        const auto rail = bench.Line({shift, 0, 0}, {shift + 10, 0, 0});
+        bench.Line({shift + 3, .01, 0}, {shift + 3, 4, 0});
+        auto tolerance = GeometryTolerance::Default();
+        tolerance.interactiveJoinMm = bench.scene.curves[0].segment.ClosestPoint(
+            bench.scene.curves[1].segment.StartPoint()).distance;
+        const auto pieces = app::detail::SplitProfileNetwork(bench.scene.curves, tolerance);
+        Require(std::count_if(pieces.begin(), pieces.end(), [&](const auto& piece) {
+                    return piece.entityId == rail;
+                }) == 2,
+            "接触許容差ちょうどの端点を大きな座標でも失わず元の線を分ける");
+        for (const auto& piece : pieces)
+            if (piece.entityId == rail) {
+                Require(piece.segmentId == bench.scene.curves[0].segmentId,
+                    "分割後も元の区間IDを保持する");
+                for (const auto p : {piece.segment.StartPoint(), piece.segment.EndPoint()})
+                    Require(std::abs(p.y) < 1e-12 && std::abs(p.z) < 1e-12,
+                        "許容差内の相手へ元の線を動かさない");
+            }
+    }
+}
+
 int main()
 {
     return test::Registry::Instance().RunAll("profile_region_tests");

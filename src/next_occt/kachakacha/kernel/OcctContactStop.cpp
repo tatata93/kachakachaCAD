@@ -835,6 +835,8 @@ struct SheetContactCheck {
     Contact result;
 };
 
+enum class GuidePartitions { Try, Skip };
+
 std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const std::vector<ContactStopTarget>& targets, double tolerance, double thickness,
     std::span<const SheetContactCheck> nominalSheetChecks);
@@ -842,7 +844,8 @@ std::optional<StoppedShape> TryPlanesBeforeUnreachedStops(const TopoDS_Shape& st
 base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const TopoDS_Shape& source,
     const SweepDirection& sweep, const std::vector<ContactStopTarget>& targets, double tolerance,
     double fallbackThickness = 0, ContactHandling handling = ContactHandling::Trim,
-    std::span<const SheetContactCheck> knownSheetChecks = {})
+    std::span<const SheetContactCheck> knownSheetChecks = {}, const detail::GuideJunctionRepair& repair = {},
+    GuidePartitions guidePartitions = GuidePartitions::Try)
 {
     using Result = base::Result<StoppedShape>;
     StoppedShape result{nominal};
@@ -850,8 +853,8 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
     Bnd_Box range;
     BRepBndLib::Add(nominal, range, false);
     const auto* travel = std::get_if<gp_Vec>(&sweep);
-    if (travel) {
-        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, range, *travel, targets, tolerance))
+    if (travel && guidePartitions == GuidePartitions::Try) {
+        if (auto stopped = detail::TryPartitionedGuideStops(nominal, source, range, *travel, targets, tolerance, repair))
             return Result::Success(std::move(*stopped));
     }
     const auto starts = SweepEntrancePlanes(nominal, travel);
@@ -1144,12 +1147,15 @@ std::string CorrectionBeforeContact(const ThickenedSolid& stock, fabrication::Th
 
 base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape> stopped,
     const TopoDS_Shape& contactStock, const TopoDS_Shape& source, const gp_Vec& travel,
-    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness)
+    const std::vector<ContactStopTarget>& targets, double linear, double fallbackThickness,
+    GuidePartitions guidePartitions = GuidePartitions::Try)
 {
     using Result = base::Result<StoppedShape>;
     if (source.ShapeType() != TopAbs_FACE || !stopped.HasValue() || !stopped.Value().changed) return stopped;
     const auto relief = FindContactRelief(stopped.Value().shape, source, travel, linear);
     if (!relief) return stopped;
+    if (guidePartitions == GuidePartitions::Skip && !detail::HasFullHeightContactJunctions(*relief, travel.Magnitude(), linear))
+        return stopped;
     // Open multiple zero-width junctions in the valid stock before trimming
     // it again. Cutting the non-manifold result can leave imprinted edges.
     const bool cutStock = relief->uprightCount > 1;
@@ -1160,7 +1166,8 @@ base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape
     if (!cut) return stopped;
     auto candidate = *cut;
     if (cutStock) {
-        const auto retry = TrimAtContacts(candidate, source, travel, targets, linear, fallbackThickness);
+        const auto retry = TrimAtContacts(candidate, source, travel, targets, linear, fallbackThickness,
+            ContactHandling::Trim, {}, {}, guidePartitions);
         if (!retry.HasValue() || !retry.Value().changed) return stopped;
         // Merge Boolean subdivisions before checking the complete boundary.
         ShapeUpgrade_UnifySameDomain unify(retry.Value().shape, true, true, false);
@@ -1337,7 +1344,15 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     }
     const bool splitResult = separate && !correct && !std::holds_alternative<RadialSweep>(sweep);
     const auto handling = splitResult ? ContactHandling::TrimAndSeparate : ContactHandling::Trim;
-    auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness, handling);
+    detail::GuideJunctionRepair repair;
+    if (travel && oneSided && !correct) {
+        repair = [&](StoppedShape junction) -> std::optional<StoppedShape> {
+            auto verified = RepairPlanarContactJunction(Result::Success(std::move(junction)), shape, source,
+                *travel, targets, linear, fallbackThickness, GuidePartitions::Skip);
+            return verified.HasValue() && verified.Value().relievedJunction ? std::optional(verified.Value()) : std::nullopt;
+        };
+    }
+    auto stopped = TrimAtContacts(shape, source, sweep, targets, linear, fallbackThickness, handling, {}, repair);
     if (!stopped.HasValue() && correctedTargets) {
         auto retry = TrimAtContacts(shape,source,correctedTravel,correctedTargets->targets,linear);
         if (retry.HasValue() && retry.Value().changed) return retry;
@@ -1346,7 +1361,7 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         if (auto retry = TrimAfterRemovingOccupiedStart(shape, source, *travel, targets, linear, fallbackThickness))
             return std::move(*retry);
     }
-    if (travel && (!stopped.HasValue() || OnlySolid(stopped.Value().shape)))
+    if (travel && (!stopped.HasValue() || (OnlySolid(stopped.Value().shape) && !stopped.Value().relievedJunction)))
         return RepairPlanarContactJunction(std::move(stopped), shape, source, *travel, targets, linear,
         fallbackThickness);
     return stopped;

@@ -70,6 +70,7 @@ struct ContactRelief {
 
 std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const TopoDS_Shape& source,
     const gp_Vec& travel, double tolerance);
+bool HasFullHeightContactJunctions(const ContactRelief& relief, double height, double tolerance);
 std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::span<const ContactSegment> axes,
     double tolerance, double seamAngle);
 
@@ -122,9 +123,11 @@ std::optional<std::vector<base::EntityId>> FindDisconnectedPlanarStart(
     const TopoDS_Shape& source, const std::vector<ContactStopTarget>& targets, double tolerance,
     const std::function<bool(const TopoDS_Face&)>& keepsProbe);
 
+using GuideJunctionRepair = std::function<std::optional<StoppedShape>(StoppedShape)>;
+
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
-    double tolerance);
+    double tolerance, const GuideJunctionRepair& repair);
 
 std::optional<StoppedShape> TryLinearSolidEntrances(const TopoDS_Shape& stock, const gp_Vec& travel,
     const std::vector<ContactStopTarget>& targets, double tolerance);

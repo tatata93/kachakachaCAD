@@ -1,6 +1,7 @@
 #include "kachakacha/app/ProfileRegion.h"
 #include "kachakacha/app/ProfileNetwork.h"
 #include "kachakacha/app/ProfilePlaneIndex.h"
+#include "kachakacha/app/ProfilePolygonIndex.h"
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/base/Ids.h"
 #include "kachakacha/base/TestHarness.h"
@@ -10,6 +11,7 @@
 #include <cmath>
 #include <string>
 #include <numbers>
+#include <limits>
 
 using namespace kachakacha::v2;
 using base::IdKind;
@@ -430,6 +432,108 @@ KACHA_V2_TEST(profile_region, dense_spatial_panel_rails_do_not_poison_planar_pro
     const auto regions = app::DetectProfileRegions(bench.scene, GeometryTolerance::Default());
     Require(regions.size() == 1 && std::abs(regions[0].areaMm2 - 80) < 1e-6,
         "千区間以上の隣接する3D輪郭を平面へ混ぜず、選べる矩形を保つ");
+}
+
+KACHA_V2_TEST(profile_region, indexed_polygon_crossings_preserve_vertices_and_concavities)
+{
+    std::vector<geometry::Point2> ring;
+    for (int i = 0; i < 128; ++i) {
+        const double angle = i * 2 * std::numbers::pi / 128;
+        const double radius = i % 2 ? 8 : 20;
+        ring.push_back({radius * std::cos(angle), radius * std::sin(angle)});
+    }
+    // Include horizontal, zero-length and retraced edges. Such boundaries must
+    // retain the same ray convention even when containment is not a valid face.
+    ring.insert(ring.end(), {{20, 0}, {20, 0}, {18, 0}, {20, 0}});
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        const app::detail::ProfilePolygonIndex index(ring);
+        for (int u = -24; u <= 24; ++u)
+            for (int v = -24; v <= 24; ++v) {
+                const geometry::Point2 point{u * .91, v * .83};
+                Require(index.Contains(point) == geometry::ContainsPoint(ring, point),
+                    "凹部と長い辺を含む輪郭の内外を変えない");
+            }
+        for (const auto vertex : ring)
+            for (const double v : {vertex.v, std::nextafter(vertex.v, -std::numeric_limits<double>::infinity()),
+                     std::nextafter(vertex.v, std::numeric_limits<double>::infinity())}) {
+                const geometry::Point2 point{vertex.u, v};
+                Require(index.Contains(point) == geometry::ContainsPoint(ring, point),
+                    "頂点と隣接する浮動小数点で境界の扱いを変えない");
+            }
+        std::reverse(ring.begin(), ring.end());
+    }
+    const std::vector<geometry::Point2> noPoints;
+    const app::detail::ProfilePolygonIndex empty(noPoints);
+    Require(!empty.Contains({0, 0}), "空の輪郭から領域を作らない");
+}
+
+KACHA_V2_TEST(profile_region, disconnected_loops_in_one_wire_keep_holes_and_source_order)
+{
+    Bench bench;
+    const auto wire = bench.ClosedWireRectangle(0, 0, 20, 20);
+    bench.ClosedWireRectangle(5, 5, 15, 15);
+    bench.ClosedWireRectangle(40, 0, 50, 10);
+    // One Wire may own several disconnected loops, with other entities nested
+    // inside only one of them. Do not partition away that separate hole.
+    for (auto& curve : bench.scene.curves)
+        if (curve.segment.StartPoint().x >= 40) curve.entityId = wire;
+    for (int i = 0; i < 128; ++i)
+        bench.Line({100 + i * 3., 0, 50}, {101 + i * 3., 1, 50});
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        const auto regions = app::DetectProfileRegions(bench.scene, GeometryTolerance::Default());
+        Require(regions.size() == 2, "同じWireの離れた閉輪郭と別Wireの穴を保持");
+        Require(std::abs(regions[0].areaMm2 - 100) < 1e-6
+                && std::abs(regions[1].areaMm2 - 300) < 1e-6
+                && regions[1].holes.size() == 1,
+            "未接続の線を混ぜず、二つの領域の面積と穴を維持");
+        Require(!app::ProfileRegionContains(regions[1], {10, 10, 0}, 1e-6),
+            "穴の中を押し出し領域にしない");
+        std::reverse(bench.scene.curves.begin(), bench.scene.curves.end());
+    }
+}
+
+KACHA_V2_TEST(profile_region, nested_islands_use_the_smallest_containing_parent)
+{
+    Bench bench;
+    bench.ClosedWireRectangle(5, 5, 15, 15); // hole, listed before its parent
+    bench.ClosedWireRectangle(0, 0, 20, 20);
+    bench.ClosedWireRectangle(8, 8, 12, 12); // hole in the island
+    bench.ClosedWireRectangle(6, 6, 14, 14);
+    for (int reverse = 0; reverse < 2; ++reverse) {
+        const auto regions = app::DetectProfileRegions(bench.scene, GeometryTolerance::Default());
+        Require(regions.size() == 2 && regions[0].holes.size() == 1
+                && regions[1].holes.size() == 1,
+            "四重の輪郭から穴のある外板と穴のある島を作る");
+        Require(std::abs(regions[0].areaMm2 - 48) < 1e-6
+                && std::abs(regions[1].areaMm2 - 300) < 1e-6,
+            "入力順によらず最小の外周を親にし、穴の深さと面積を保持");
+        std::reverse(bench.scene.curves.begin(), bench.scene.curves.end());
+    }
+}
+
+KACHA_V2_TEST(profile_region, endpoint_on_contact_tolerance_keeps_network_split_at_large_coordinates)
+{
+    for (const double shift : {0., 1e9, -1e9}) {
+        Bench bench;
+        const auto rail = bench.Line({shift, 0, 0}, {shift + 10, 0, 0});
+        bench.Line({shift + 3, .01, 0}, {shift + 3, 4, 0});
+        auto tolerance = GeometryTolerance::Default();
+        tolerance.interactiveJoinMm = bench.scene.curves[0].segment.ClosestPoint(
+            bench.scene.curves[1].segment.StartPoint()).distance;
+        const auto pieces = app::detail::SplitProfileNetwork(bench.scene.curves, tolerance);
+        Require(std::count_if(pieces.begin(), pieces.end(), [&](const auto& piece) {
+                    return piece.entityId == rail;
+                }) == 2,
+            "接触許容差ちょうどの端点を大きな座標でも失わず元の線を分ける");
+        for (const auto& piece : pieces)
+            if (piece.entityId == rail) {
+                Require(piece.segmentId == bench.scene.curves[0].segmentId,
+                    "分割後も元の区間IDを保持する");
+                for (const auto p : {piece.segment.StartPoint(), piece.segment.EndPoint()})
+                    Require(std::abs(p.y) < 1e-12 && std::abs(p.z) < 1e-12,
+                        "許容差内の相手へ元の線を動かさない");
+            }
+    }
 }
 
 int main()

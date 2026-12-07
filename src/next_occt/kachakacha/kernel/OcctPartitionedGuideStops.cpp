@@ -210,7 +210,7 @@ std::optional<std::vector<TopoDS_Face>> ShadowProfilesAlongDirection(const TopoD
 
 std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const Bnd_Box& stockRange, const gp_Vec& travel, const std::vector<ContactStopTarget>& targets,
-    double tolerance) try
+    double tolerance, const GuideJunctionRepair& repair) try
 {
     if (targets.empty() || source.IsNull() || source.ShapeType() != TopAbs_FACE ||
         BRepAdaptor_Surface(TopoDS::Face(source)).GetType() != GeomAbs_Plane) return {};
@@ -304,7 +304,17 @@ std::optional<StoppedShape> TryPartitionedGuideStops(const TopoDS_Shape& stock, 
         if (!solid) return {};
         const ShapeGuard handle{StoreShape(*solid)};
         const auto checked = CheckSolidForExport(handle.handle, tolerance);
-        if (!checked.HasValue() || !checked.Value().Ok()) return {};
+        if (!checked.HasValue()) return {};
+        if (!checked.Value().Ok()) {
+            // A full-depth contact junction can persist across every slab layout.
+            // Attempt the usual junction relief before building more partitions.
+            if (sectionCount == 4 && repair && !checked.Value().closed && checked.Value().selfIntersectionFree) {
+                result.shape = *solid;
+                result.changed = true;
+                return repair(std::move(result));
+            }
+            return {};
+        }
         GProp_GProps nominalVolume;
         BRepGProp::VolumeProperties(stock, nominalVolume);
         if (nominalVolume.Mass() - checked.Value().volumeMm3 <= tolerance*tolerance*tolerance) return {};

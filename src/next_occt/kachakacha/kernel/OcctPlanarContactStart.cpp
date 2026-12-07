@@ -140,6 +140,14 @@ std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const 
     return ContactRelief{std::move(axes), uprights.size()};
 }
 
+bool HasFullHeightContactJunctions(const ContactRelief& relief, double height, double tolerance)
+{
+    const auto uprights = std::span{relief.axes}.first(relief.uprightCount);
+    return uprights.size() > 1 && std::all_of(uprights.begin(), uprights.end(), [&](const auto& segment) {
+        return std::abs(segment.first.Distance(segment.second) - height) <= tolerance;
+    });
+}
+
 std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::span<const ContactSegment> axes,
     double tolerance, double seamAngle)
 {

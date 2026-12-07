@@ -63,6 +63,15 @@ std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape)
     return solids.More() ? std::nullopt : std::optional(solid);
 }
 
+std::vector<TopoDS_Shape> ContactPieces(const TopoDS_Shape& shape, bool separate)
+{
+    if (OnlySolid(shape)) return {shape};
+    std::vector<TopoDS_Shape> pieces;
+    if (separate) for (TopExp_Explorer solids(shape,TopAbs_SOLID); solids.More(); solids.Next())
+        pieces.push_back(solids.Current());
+    return pieces;
+}
+
 TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape)
 {
     TopExp_Explorer solids(shape, TopAbs_SOLID);

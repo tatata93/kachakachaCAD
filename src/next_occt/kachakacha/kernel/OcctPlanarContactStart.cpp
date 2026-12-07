@@ -2,6 +2,7 @@
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctSolidExport.h"
 
 #include <BOPAlgo_PaveFiller.hxx>
 #include <BRepAdaptor_Curve.hxx>
@@ -56,6 +57,7 @@ bool HasOverlapVolume(const TopoDS_Shape& intersection, double tolerance)
 struct ContactEdgeUse {
     int exterior = 0;
     bool internalOnStart = false;
+    bool exteriorOnStart = false;
 };
 
 bool IsStraightContactSegment(const BRepAdaptor_Curve& curve, const gp_Pnt& a, const gp_Pnt& b, double tolerance)
@@ -79,7 +81,7 @@ bool IsStraightContactSegment(const BRepAdaptor_Curve& curve, const gp_Pnt& a, c
 } // namespace
 
 std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const TopoDS_Shape& source,
-    const gp_Vec& travel, double tolerance)
+    const gp_Vec& travel, double tolerance, bool allowStandalone)
 {
     if (travel.Magnitude() < 100 * kContactJunctionReliefMm) return {};
     const BRepAdaptor_Surface sourceSurface(TopoDS::Face(source));
@@ -96,12 +98,16 @@ std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const 
         for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More(); e.Next()) {
             auto& use = counts[static_cast<std::size_t>(edges.FindIndex(e.Current()))];
             if (e.Current().Orientation() == TopAbs_INTERNAL) use.internalOnStart |= onStart;
-            else ++use.exterior;
+            else {
+                ++use.exterior;
+                use.exteriorOnStart |= onStart;
+            }
         }
     }
 
     std::vector<ContactSegment> uprights;
     std::vector<ContactSegment> atStart;
+    std::vector<ContactSegment> standalone;
     for (int i = 1; i <= edges.Extent(); ++i) {
         const auto& use = counts[static_cast<std::size_t>(i)];
         const auto edge = TopoDS::Edge(edges(i));
@@ -114,7 +120,10 @@ std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const 
         const auto b = curve.Value(curve.LastParameter());
         if (onStart) {
             if (start.Distance(a) <= tolerance && start.Distance(b) <= tolerance
-                && IsStraightContactSegment(curve,a,b,tolerance)) atStart.emplace_back(a,b);
+                && IsStraightContactSegment(curve,a,b,tolerance)) {
+                atStart.emplace_back(a,b);
+                if (allowStandalone && !use.exteriorOnStart) standalone.emplace_back(a,b);
+            }
         } else {
             if (curve.GetType() != GeomAbs_Line
                 || !curve.Line().Direction().IsParallel(advance, Precision::Angular())) return {};
@@ -123,7 +132,10 @@ std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const 
             uprights.push_back(upright);
         }
     }
-    if (uprights.empty()) return {};
+    if (uprights.empty()) {
+        if (!standalone.empty()) return ContactRelief{std::move(standalone),0};
+        return {};
+    }
     auto axes = uprights;
     std::vector<bool> used(atStart.size());
     for (const auto& upright : uprights) {
@@ -169,6 +181,39 @@ std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::spa
         relieved = *solid;
     }
     return relieved;
+}
+
+bool RelieveStandalonePlanarStart(StoppedShape& stopped, const TopoDS_Shape& stock,
+    const gp_Vec& travel, double tolerance)
+try {
+    if (!stopped.changed || stopped.relievedJunction || !OnlySolid(stopped.shape)) return false;
+    TopoDS_Face entrance;
+    const gp_Dir advance(travel);
+    for (TopExp_Explorer faces(stock,TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() != GeomAbs_Plane) continue;
+        const auto plane = surface.Plane();
+        auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+        if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+        if (!gp_Dir(normal).IsOpposite(advance,Precision::Angular())) continue;
+        if (!entrance.IsNull()) return false;
+        entrance = face;
+    }
+    if (entrance.IsNull()) return false;
+    const auto seams = FindContactRelief(stopped.shape, entrance, travel, tolerance, true);
+    if (!seams || seams->uprightCount != 0) return false;
+    const auto relieved = CutContactRelief(stopped.shape,seams->axes,tolerance,0.);
+    if (!relieved) return false;
+    const ShapeGuard guard{StoreShape(*relieved)};
+    const auto check = CheckSolidForExport(guard.handle,tolerance);
+    if (!check.HasValue() || !check.Value().Ok()) return false;
+    stopped.shape = *relieved;
+    stopped.relievedJunction = true;
+    stopped.verifiedVolumeMm3 = check.Value().volumeMm3;
+    return true;
+} catch (const Standard_Failure&) {
+    return false;
 }
 
 bool OverlapsSolid(const TopoDS_Shape& stock, const TopoDS_Shape& obstacle, double tolerance)

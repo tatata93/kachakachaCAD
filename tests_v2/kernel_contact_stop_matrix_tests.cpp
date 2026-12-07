@@ -360,8 +360,14 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, FiniteCylinderCrossingTheStartUsesTheF
             const kernel::detail::ShapeGuard result{built.Value()};
             const auto check = kernel::CheckSolidForExport(result.handle, 1e-6);
             Require(check.HasValue() && check.Value().Ok(), "closed native part around the finite cylinder");
-            RequireNear(check.Value().volumeMm3, 18. * freeEnd + tubeVolume, 1e-6,
-                "material ends at the first forward cylindrical root");
+            const auto unrelievedVolume = 18. * freeEnd + tubeVolume;
+            const auto reliefRadius = kernel::detail::kContactJunctionReliefMm;
+            const auto maxRemovedVolume = 2. * std::numbers::pi * reliefRadius * reliefRadius * (3. + 20. * reliefRadius);
+            Require(check.Value().volumeMm3 <= unrelievedVolume + 1e-6 &&
+                check.Value().volumeMm3 >= unrelievedVolume - maxRemovedVolume - 1e-6,
+                "the two small relief cuts only remove material near the cylindrical contact");
+            const auto stl = kernel::OutputStl({result.handle}, .008);
+            Require(stl.HasValue(),FailureOf(stl));
 
             TopoDS_Shape solid;
             Require(kernel::LookupShape(result.handle, solid), "read the contact result");

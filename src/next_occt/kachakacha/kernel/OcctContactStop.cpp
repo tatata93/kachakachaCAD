@@ -1159,7 +1159,7 @@ base::Result<StoppedShape> RepairPlanarContactJunction(base::Result<StoppedShape
 {
     using Result = base::Result<StoppedShape>;
     if (source.ShapeType() != TopAbs_FACE || !stopped.HasValue() || !stopped.Value().changed) return stopped;
-    const auto relief = FindContactRelief(stopped.Value().shape, source, travel, linear);
+    const auto relief = FindContactRelief(stopped.Value().shape, source, travel, linear, guidePartitions == GuidePartitions::Try);
     if (!relief) return stopped;
     if (guidePartitions == GuidePartitions::Skip && !detail::HasFullHeightContactJunctions(*relief, travel.Magnitude(), linear))
         return stopped;
@@ -1410,6 +1410,7 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
     using Result = base::Result<ExtrudeBuildResult>;
 #ifdef KACHACAD_V2_WITH_OCCT
     ExtrudeBuildResult result;
+    bool relieved = false;
     const auto refuse = [&](const auto& diagnostics) {
         for (const auto& part : result.parts) ReleaseShape(part.handle);
         return Result::Failure(diagnostics);
@@ -1432,23 +1433,18 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
                     stopped = base::Result<StoppedShape>::Success(*cut);
             }
             if (!stopped.HasValue()) return refuse(stopped.Diagnostics());
-            const auto& retained = stopped.Value().shape;
-            std::vector<TopoDS_Shape> components;
-            if (OnlySolid(retained)) {
-                components.push_back(retained);
-            } else {
-                for (TopExp_Explorer solids(retained, TopAbs_SOLID); solids.More(); solids.Next())
-                    components.push_back(solids.Current());
-            }
+            auto retained = stopped.Value();
+            relieved |= detail::RelieveStandalonePlanarStart(retained,shape,travel,tolerance.modelLinearMm);
+            const auto components = detail::ContactPieces(retained.shape,true);
             if (components.empty())
-                return refuse(ContactFailure("接触停止後に立体が残りません。", stopped.Value().contactOwners));
-            const auto verifiedVolume = components.size() == 1 ? stopped.Value().verifiedVolumeMm3 : std::nullopt;
+                return refuse(ContactFailure("接触停止後に立体が残りません。", retained.contactOwners));
+            const auto verifiedVolume = components.size() == 1 ? retained.verifiedVolumeMm3 : std::nullopt;
             for (const auto& component : components) {
                 ShapeGuard owned{StoreShape(component)};
                 const auto volume = verifiedVolume ? base::Result<double>::Success(*verifiedVolume)
-                    : StoppedVolume(owned.handle, tolerance.modelLinearMm, stopped.Value().changed);
+                    : StoppedVolume(owned.handle, tolerance.modelLinearMm, retained.changed);
                 if (!volume.HasValue())
-                    return refuse(WithContactOwners(volume.FirstDiagnostic(), stopped.Value().contactOwners));
+                    return refuse(WithContactOwners(volume.FirstDiagnostic(), retained.contactOwners));
                 NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
                 TopExp::MapShapes(component, TopAbs_FACE, faces);
                 result.parts.push_back({owned.handle, volume.Value(), static_cast<std::size_t>(faces.Extent()), {}});
@@ -1457,6 +1453,8 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
                 result.totalFaceCount += result.parts.back().faceCount;
             }
         }
+        if (relieved) return Result::Success(std::move(result),
+            {base::MakeInformation("KER-I006", "線で接していた箇所に、半径0.001 mmの逃げを設けました。")});
         return Result::Success(std::move(result));
     } catch (const Standard_Failure&) {
         return refuse(Failure("形状の演算中にエラーが起きました。"));

@@ -10,8 +10,6 @@
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <Standard_Failure.hxx>
-#include <TopAbs.hxx>
-#include <TopExp_Explorer.hxx>
 #include <TopoDS_Shape.hxx>
 #endif
 
@@ -82,19 +80,13 @@ PartsResult BuildThicknessParts(modeling::KernelShapeHandle source, double thick
         if (!stopped.HasValue()) return PartsResult::Failure(stopped.Diagnostics());
 
         const auto& value = stopped.Value();
-        const bool single = detail::OnlySolid(value.shape).has_value();
-        std::vector<TopoDS_Shape> components;
-        if (single) {
-            components.push_back(value.shape);
-        } else if (separate) {
-            for (TopExp_Explorer solids(value.shape, TopAbs_SOLID); solids.More(); solids.Next())
-                components.push_back(solids.Current());
-        }
+        const auto components = detail::ContactPieces(value.shape,separate);
         if (components.empty())
             return PartsResult::Failure(detail::ContactFailure("接触停止後に立体が残りません。", value.contactOwners));
 
         PendingThicknessParts pending;
         pending.parts.reserve(components.size());
+        const bool single = components.size() == 1;
         const bool validate = value.changed || placement == fabrication::ThicknessPlacement::Centered || !single;
         for (const auto& component : components) {
             if (auto error = AppendStoppedPart(pending.parts, component, thickness, tolerance.modelLinearMm,

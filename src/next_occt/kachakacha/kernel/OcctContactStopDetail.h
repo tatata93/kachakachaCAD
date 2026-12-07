@@ -69,6 +69,8 @@ struct ContactRelief {
 };
 
 std::optional<ContactRelief> FindContactRelief(const TopoDS_Shape& shape, const TopoDS_Shape& source,
+    const gp_Vec& travel, double tolerance, bool allowStandalone = false);
+bool RelieveStandalonePlanarStart(StoppedShape& stopped, const TopoDS_Shape& stock,
     const gp_Vec& travel, double tolerance);
 bool HasFullHeightContactJunctions(const ContactRelief& relief, double height, double tolerance);
 std::optional<TopoDS_Shape> CutContactRelief(const TopoDS_Shape& shape, std::span<const ContactSegment> axes,
@@ -78,6 +80,7 @@ double Area(const TopoDS_Shape& shape);
 TopoDS_Shape FacesOf(const TopoDS_Shape& shape);
 bool HasPlanarInteriorDisk(const TopoDS_Shape& solid, const TopoDS_Face& face, double tolerance);
 std::optional<TopoDS_Solid> OnlySolid(const TopoDS_Shape& shape);
+std::vector<TopoDS_Shape> ContactPieces(const TopoDS_Shape& shape, bool separate);
 TopoDS_Shape MaterialPieces(const TopoDS_Shape& shape);
 void AddContactOwner(std::vector<base::EntityId>& owners, base::EntityId owner);
 Bnd_Box ContactBoundsInFrame(const TopoDS_Shape& shape, const TopLoc_Location& frame);

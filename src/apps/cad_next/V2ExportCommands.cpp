@@ -284,7 +284,7 @@ kachakacha::v2::base::Result<std::string> V2MainWindow::MakeSolidContent(
     if (!built.HasValue()) {
         return Out::Failure(built.Diagnostics());
     }
-    return Out::Success(built.Value().content);
+    return Out::Success(built.Value().content, built.Diagnostics());
 }
 
 void V2MainWindow::RefreshExportCounts()

@@ -183,7 +183,7 @@ Result<ExportOutcome> RunExport(const ExportRequest& request,
     outcome.path = path.Value();
     outcome.byteCount = content.Value().size();
     outcome.keptBackup = !written.Value().backupPath.empty();
-    return Out::Success(std::move(outcome));
+    return Out::Success(std::move(outcome), content.Diagnostics());
 }
 
 } // namespace kachakacha::v2::app

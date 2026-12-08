@@ -286,9 +286,31 @@ KACHA_V2_TEST(kernel_export, stl_refuses_edge_touching_solids_but_keeps_independ
     const auto joined=StoreShape(compound),first=StoreShape(a),second=StoreShape(b);
     Require(!OutputStl({joined},.03).HasValue(), "an edge-only material contact is not one printable boundary");
     Require(!BuildBinaryStl(joined,.03).HasValue(), "the other STL entry point applies the same check");
-    Require(OutputStl({first,second},.03).HasValue(), "explicit independent parts remain separately validated");
+    const auto independent = OutputStl({first,second},.03);
+    Require(independent.HasValue(), "explicit independent parts remain separately validated");
+    RequireEqual(FirstCode(independent.Diagnostics()), "EXP-STL-CONTACT", "edge contact is reported in the output file");
+    const auto cached = BuildBinaryStlForSelection({first,second},.03);
+    Require(cached.HasValue() && cached.Value().content == independent.Value(), "cache preserves the original STL");
+    RequireEqual(FirstCode(cached.Diagnostics()), "EXP-STL-CONTACT", "cached geometry preserves the contact warning");
     Require(OutputStl({first},.03).HasValue(), "a closed ordinary box exports");
     ReleaseShape(joined);ReleaseShape(first);ReleaseShape(second);
+}
+
+KACHA_V2_TEST(kernel_export, stl_reports_face_and_vertex_contacts_without_merging_parts)
+{
+    using namespace kachakacha::v2::kernel;
+    const auto first = StoreShape(BRepPrimAPI_MakeBox(10,10,10).Shape());
+    for (const auto& origin : {gp_Pnt(10,0,0), gp_Pnt(10,10,10)}) {
+        const auto second = StoreShape(BRepPrimAPI_MakeBox(origin,10,10,10).Shape());
+        const auto result = OutputStl({first,second},.03);
+        Require(result.HasValue(), "the two parts remain available in their original positions");
+        RequireEqual(FirstCode(result.Diagnostics()), "EXP-STL-CONTACT", "contact at a shared vertex or face is reported");
+        ReleaseShape(second);
+    }
+    const auto separated = StoreShape(BRepPrimAPI_MakeBox(gp_Pnt(10.01,0,0),10,10,10).Shape());
+    const auto result = OutputStl({first,separated},.03);
+    Require(result.HasValue() && result.Diagnostics().empty(), "parts with a gap export without a warning");
+    ReleaseShape(separated);ReleaseShape(first);
 }
 
 KACHA_V2_TEST(kernel_export, stl_omits_internal_splitter_from_closed_material)

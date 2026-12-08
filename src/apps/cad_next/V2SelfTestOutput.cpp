@@ -247,6 +247,10 @@ bool PartStlArchive(V2MainWindow& window)
 
     window.Viewport().SetSelection(app::SelectionSet{{made.part, made.visiblePart}});
     output->TakeSelection();
+    if (!Explain("single STL for contacting parts reports the individual ZIP option",
+            output->SaveTo(folder.filePath("coincident.stl"))
+            && window.StatusText().startsWith(QStringLiteral("STL内で部品が接しています"))
+            && window.StatusText().contains(QStringLiteral("部品ごとのSTL（ZIP）")))) return false;
     output->ChooseFormat(V2OutputTool::PartStlArchiveFormat);
     const auto archivePath = folder.filePath(QStringLiteral("おでこ.zip"));
     if (!Explain("coincident solids can be saved as independent STL entries", output->SaveTo(archivePath))) return false;
@@ -277,9 +281,18 @@ bool PartStlArchive(V2MainWindow& window)
     const auto subsetBytes = io::ReadWholeFile(subsetPath.toStdString());
     if (!subsetBytes.HasValue()) return false;
     const auto subset = io::ReadZip(subsetBytes.Value());
-    return Explain("retry writes only the checked part and leaves document geometry alone",
+    if (!Explain("retry writes only the checked part and leaves document geometry alone",
         subset.HasValue() && subset.Value().size() == 1 && subset.Value().front().data == separateStls[0]
-        && document.Revision() == revision);
+        && document.Revision() == revision)) return false;
+
+    window.SetMode(app::UiMode::Output);
+    window.Viewport().SetSelection(app::SelectionSet{{made.part, made.visiblePart}});
+    auto& dock = window.ExportDock();
+    if (!dock.ChooseTarget(app::ExportTarget::SelectedParts) || !dock.ChooseFormat(app::ExportFormat::Stl)) return false;
+    dock.ChoosePath(folder.filePath("selected-parts.stl"));
+    return Explain("the output shelf carries the same warning through the successful save",
+        dock.RunNow() && dock.LastMessage().contains(QStringLiteral("部品ごとのSTL（ZIP）"))
+        && QFile::exists(folder.filePath("selected-parts.stl")) && document.Revision() == revision);
 }
 bool OutputPreviewReuse(V2MainWindow& window) {
     const auto model=qEnvironmentVariable("KACHACAD_OUTPUT_PERF_MODEL");

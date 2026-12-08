@@ -57,6 +57,7 @@
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopAbs.hxx>
+#include <TopAbs_Orientation.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
@@ -1029,6 +1030,21 @@ std::string SurfaceDefinition(const TopoDS_Face& face)
     return definition.str();
 }
 
+bool OnSameCylinderSide(const gp_Cylinder& start, TopAbs_Orientation exterior, const TopoDS_Face& patch)
+{
+    const BRepAdaptor_Surface surface(patch);
+    const auto orientation = patch.Orientation();
+    if (surface.GetType() != GeomAbs_Cylinder || (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED))
+        return false;
+    const auto stop = surface.Cylinder();
+    const bool startPointsOut = start.Direct() == (exterior == TopAbs_FORWARD);
+    const bool stopPointsOut = stop.Direct() == (orientation == TopAbs_FORWARD);
+    return startPointsOut == stopPointsOut
+        && std::abs(start.Radius() - stop.Radius()) <= Precision::Confusion()
+        && start.Axis().Direction().IsParallel(stop.Axis().Direction(), Precision::Angular())
+        && gp_Lin(start.Axis()).Distance(stop.Location()) <= Precision::Confusion();
+}
+
 std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets)
 {
@@ -1043,6 +1059,7 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
     const auto exterior = placement == fabrication::ThicknessPlacement::Outside
         ? TopAbs::Reverse(start.Orientation()) : start.Orientation();
     const auto startPlane = startSurface == GeomAbs_Plane ? std::optional(support.Plane()) : std::nullopt;
+    const auto startCylinder = startSurface == GeomAbs_Cylinder ? std::optional(support.Cylinder()) : std::nullopt;
     gp_Vec planarTravel;
     if (startPlane) {
         planarTravel = gp_Vec(startPlane->XAxis().Direction()).Crossed(gp_Vec(startPlane->YAxis().Direction()));
@@ -1066,6 +1083,8 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
                 if (patch.Orientation() != TopAbs_FORWARD && patch.Orientation() != TopAbs_REVERSED) continue;
                 const std::span<const gp_Pln> planes(&startPlane.value(), 1);
                 if (!OnOccupiedEntrance(patch, planarTravel, planes, Precision::Confusion())) continue;
+            } else if (startCylinder) {
+                if (!OnSameCylinderSide(*startCylinder, exterior, patch)) continue;
             } else if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) {
                 continue;
             }
@@ -1074,7 +1093,7 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
                 AddContactOwner(owners, target.owner);
                 return owners;
             }
-            if (!startPlane) {
+            if (!startPlane && !startCylinder) {
                 if (definition.empty()) definition = SurfaceDefinition(start);
                 if (definition != SurfaceDefinition(patch)) continue;
             }

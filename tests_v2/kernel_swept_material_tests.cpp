@@ -1,6 +1,7 @@
 // AT-EXT-009: native swept-material exterior; UI/persistence checks are separate.
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/kernel/OcctSweptMaterial.h"
+#include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
@@ -37,6 +38,9 @@
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Circ.hxx>
+#include <gp_Ax2.hxx>
+#include <algorithm>
+#include <array>
 #include <sstream>
 #include <cmath>
 using namespace kachakacha::v2;
@@ -99,6 +103,66 @@ KACHA_V2_TEST(swept_material, full_cylinder_optimization_never_completes_a_parti
     const auto partial=BRepBuilderAPI_MakeFace(support,0,1.5,0,4,1e-7).Face();
     Require(!kernel::detail::CylindricalNormalMaterial(partial,0,-3,1e-6),"partial cylinder must not become a full cylinder");
 }
+
+KACHA_V2_TEST(swept_material, centered_thickness_stops_on_coincident_cylinders_with_independent_frames)
+{
+    using fabrication::ThicknessPlacement;
+    const double angle = std::acos(-1.) / 2.;
+    constexpr double radius = 5., height = 10., half = .15;
+    const geometry::GeometryTolerance tolerance;
+    const occ::handle<Geom_Surface> support = new Geom_CylindricalSurface(gp_Ax3(), radius);
+    const auto face = BRepBuilderAPI_MakeFace(support, 0, angle, 0, height, 1e-7).Face();
+    const auto source = kernel::StoreShape(face);
+    const gp_Ax2 first({0, 0, -1}, {0, 0, 1}, {1, 0, 0});
+    const gp_Ax2 second({0, 0, height + 1}, {0, 0, -1}, {0, 1, 0});
+    base::DeterministicIdGenerator ids;
+    const auto stop = [&](const gp_Ax2& axis, double inner, double outer, double width) {
+        const auto stock = BRepPrimAPI_MakeCylinder(axis, outer, height + 2, width).Shape();
+        const auto bore = BRepPrimAPI_MakeCylinder(axis, inner, height + 2, width).Shape();
+        BRepAlgoAPI_Cut cut(stock, bore);
+        Require(cut.IsDone() && !cut.HasErrors() && BRepCheck_Analyzer(cut.Shape()).IsValid(), "valid sector of an annular solid");
+        const auto handle = kernel::StoreShape(cut.Shape());
+        const auto frozen = kernel::CaptureOutputShape(handle);
+        kernel::ReleaseShape(handle);
+        Require(frozen.HasValue(), frozen.FirstMessageJa());
+        const auto restored = kernel::RestoreOutputShape(frozen.Value());
+        Require(restored.HasValue(), restored.FirstMessageJa());
+        return kernel::ContactStopTarget{restored.Value(), {}, ids.NextTyped<base::IdKind::Entity>()};
+    };
+    const auto volume = [&](double inner, double outer) { return angle * height * (outer * outer - inner * inner) / 2.; };
+    for (const bool coverOutside : {true, false}) {
+        const double inner = coverOutside ? radius : radius - 2 * half;
+        const double outer = coverOutside ? radius + 2 * half : radius;
+        const std::vector stops{stop(first, inner, outer, angle / 2.), stop(second, inner, outer, angle / 2.)};
+        const auto centered = kernel::ThickenPartsUntilContact(source, 2 * half, ThicknessPlacement::Centered,
+            stops, tolerance, false);
+        Require(centered.HasValue() && centered.Value().parts.size() == 1,
+            "independently defined cylinders cover one half and leave the other: " + centered.FirstDiagnostic().detailsJa);
+        const auto& part = centered.Value().parts.front();
+        TopoDS_Shape shape;
+        Require(kernel::LookupShape(part.handle, shape), "closed material is stored");
+        CheckVolumeAndExports(shape, coverOutside ? volume(radius - half, radius) : volume(radius, radius + half));
+        const auto covered = kernel::ThickenPartsUntilContact(source, half,
+            coverOutside ? ThicknessPlacement::Outside : ThicknessPlacement::Inside, stops, tolerance, false);
+        const std::array owners{stops[0].owner, stops[1].owner};
+        Require(!covered.HasValue() && std::ranges::is_permutation(covered.FirstDiagnostic().entityIds, owners),
+            "the covered side identifies both stops, regardless of radial direction");
+        for (const auto& target : stops) kernel::ReleaseShape(target.shape);
+        kernel::ReleaseShape(part.handle);
+    }
+    const auto later = stop(first, radius + .06, radius + .30, angle);
+    const auto clipped = kernel::ThickenPartsUntilContact(source, half, ThicknessPlacement::Outside,
+        {later}, tolerance, false);
+    Require(clipped.HasValue() && clipped.Value().parts.size() == 1, clipped.FirstDiagnostic().detailsJa);
+    const auto& part = clipped.Value().parts.front();
+    TopoDS_Shape shape;
+    Require(kernel::LookupShape(part.handle, shape), "material before the later contact is stored");
+    CheckVolumeAndExports(shape, volume(radius, radius + .06));
+    kernel::ReleaseShape(part.handle);
+    kernel::ReleaseShape(later.shape);
+    kernel::ReleaseShape(source);
+}
+
 KACHA_V2_TEST(swept_material, public_extrude_returns_material_and_an_explicit_warning)
 {
     const auto source=kernel::StoreShape(Curved());

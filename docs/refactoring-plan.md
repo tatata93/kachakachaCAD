@@ -1,5 +1,9 @@
 # 構造改修計画
 
+## 2026-12-09 接する部品を個別STLで一括保存
+
+状態: 進行中（学校PC、WP-11の選択部品出力と回帰だけを担当）。公開統合版のER1左おでこ2部品を単一STLへ出すと、非多様体の辺が58本生じ、立体の和を取っても2部品のままだった。配置と形状が同じ個別STLを一つのZIPへ格納する出力を追加する。通常のSTLとSTEP、元の文書と選択部品の位置、既存出力の動作を維持する。日本語・同名部品、選択から外した部品、面・線の混在、保存失敗と再試行、実ER1の個別閉鎖性を照合する。
+
 ## 2026-12-09 検証済み統合ZIPを両PCへ公開共有
 
 状態: 完了。オーナーの両PC共有指示に基づき、既にWindows全体200件・開発版と配布版の画面各1,189件を通して自宅へ導入した、ソース `b37553542bbe6697ab4e55bac747df84921ef802` の既存ZIPを再ビルド・再圧縮せず公開した。[統合プレリリース](https://github.com/tatata93/kachakachaCAD/releases/tag/v0.1.0-20261209-integrated-preview1)、[Windows ZIP](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/kachakachaCAD-windows-x64.zip)、[SHA-256一覧](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/SHA256SUMS.txt) を提供する。新しい版別タグは検証済みコミットへ固定し、既存タグ・main・既存版を変更していない。

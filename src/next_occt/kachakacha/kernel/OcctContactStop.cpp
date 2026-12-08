@@ -1029,20 +1029,23 @@ std::string SurfaceDefinition(const TopoDS_Face& face)
     return definition.str();
 }
 
-const ContactStopTarget* FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
+std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets)
 {
     TopExp_Explorer faces(source, TopAbs_FACE);
-    if (!faces.More()) return nullptr;
+    if (!faces.More()) return std::nullopt;
     const auto start = TopoDS::Face(faces.Current());
     faces.Next();
-    if (faces.More()) return nullptr;
+    if (faces.More()) return std::nullopt;
     const auto startSurface = BRepAdaptor_Surface(start).GetType();
     const auto exterior = placement == fabrication::ThicknessPlacement::Outside
         ? TopAbs::Reverse(start.Orientation()) : start.Orientation();
     Bnd_Box sourceBounds;
     BRepBndLib::Add(start, sourceBounds, false);
     std::string definition;
+    TopoDS_Shape uncovered = start;
+    std::optional<double> uncoveredArea;
+    std::vector<base::EntityId> owners;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (target.face || !LookupShape(target.shape, obstacle) || !OnlySolid(obstacle)) continue;
@@ -1052,17 +1055,31 @@ const ContactStopTarget* FindOccupiedStart(const TopoDS_Shape& source, fabricati
         for (TopExp_Explorer boundary(obstacle, TopAbs_FACE); boundary.More(); boundary.Next()) {
             const auto patch = TopoDS::Face(boundary.Current());
             if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) continue;
-            if (start.IsSame(patch)) return &target;
+            if (start.IsSame(patch)) {
+                owners.clear();
+                AddContactOwner(owners, target.owner);
+                return owners;
+            }
             if (definition.empty()) definition = SurfaceDefinition(start);
-            // A separately restored extrusion can share the exact support and trim.
-            // Verify the trimmed coverage before treating its entrance as distance zero.
             if (definition != SurfaceDefinition(patch)) continue;
+            // Subtract only trimmed patches on the exact support. Several solids may
+            // cover the source together, and any face left over still admits material.
             BRepAlgoAPI_Cut leftover;
-            if (Perform(leftover, start, patch) && !TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More())
-                return &target;
+            if (!Perform(leftover, uncovered, patch) || leftover.Shape().IsNull()) continue;
+            if (!TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More()) {
+                AddContactOwner(owners, target.owner);
+                return owners;
+            }
+            if (!uncoveredArea) uncoveredArea = detail::Area(uncovered);
+            const double remainingArea = detail::Area(leftover.Shape());
+            if (remainingArea < *uncoveredArea) {
+                uncovered = leftover.Shape();
+                uncoveredArea = remainingArea;
+                AddContactOwner(owners, target.owner);
+            }
         }
     }
-    return nullptr;
+    return std::nullopt;
 }
 
 std::string CorrectionBeforeContact(const ThickenedSolid& stock, fabrication::ThicknessPlacement placement)
@@ -1222,16 +1239,16 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     bool oneSided, bool separate, std::string& correctionReport)
 {
     using Result = base::Result<StoppedShape>;
-    if (const auto* start = FindOccupiedStart(source, placement, targets)) {
+    if (auto owners = FindOccupiedStart(source, placement, targets)) {
         if (!oneSided) {
             // For centered thickness, a proven empty half can leave material on the other side.
             StoppedShape empty;
             empty.changed = true;
-            AddContactOwner(empty.contactOwners, start->owner);
+            empty.contactOwners = std::move(*owners);
             return Result::Success(std::move(empty));
         }
         auto diagnostic = Failure("元の面全体から厚みを増やす側が既存部品に占有され、残る部分がありません。");
-        if (!start->owner.IsNil()) diagnostic.entityIds.push_back(start->owner);
+        diagnostic.entityIds = std::move(*owners);
         return Result::Failure(std::move(diagnostic));
     }
     std::optional<geometry::Vector3> correctionSweep;

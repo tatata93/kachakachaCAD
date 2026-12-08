@@ -1,5 +1,13 @@
 # 構造改修計画
 
+## 2026-12-09 部品別STL ZIP付き統合検証版2を自宅へ配置
+
+状態: 配布バイナリの版別導入・通常Windows起動を完了。学校の[統合検証版2](https://github.com/tatata93/kachakachaCAD/releases/tag/v0.1.0-20261209-integrated-preview2)、ソース `c2f228ef76da2893265706651e1e5a1bae80ad2f` のタグ参照、公開添付のダイジェストと取得ZIPを照合した。ZIP SHA-256 `9a6c3b0a4f36659ba92bc1f422cec350556f0ea7c74d78f0d2f1f13dd10c0085`、EXE SHA-256 `01b60d8383681d20c73a7d7f84ec0252fffc729b689102313fb6c5bad8032939` が一致。1,017ファイルをCRC・SHA-256で照合して別フォルダーへ配置し、同一バイト列の981ファイルだけを既存の統合版から再利用、異なる36ファイルをコピーした。OCCT 26 DLL、静的インポート756件の欠落0と64ビットPE、Qtの通常Windows起動で描画・正常終了を確認した。
+
+前回統合ソース `b37553542` がこの版の祖先であることと、押し出し・透過切替・左ペイン状態保存の対象4ファイルに差分がないことを確認。版別起動リンクの参照先・空の引数・作業フォルダーを照合した。原図2件・設定181ファイル、作業中CAD、従来2版のEXEとリンク計6ファイルを保持した。今回の自宅範囲は配布ファイル・実行環境・通常起動・リンクだけで、図面編集と全体試験を重ねていない。学校のWindows全200件・開発版と配布版GUI各1,190件・実ER1の個別閉STLの成功報告は、自宅の追加受入とは区別する。
+
+新しい「部品ごとのSTL（ZIP）」と、開始面全体が覆われて材料が残らない場合の表示は学校側の修正・実試験であり、この導入作業で再実装・再検証したとは扱わない。詳細は版別フォルダーの `home-prerelease-installation.json` と `out/home-integrated-preview2-20261209/home-prerelease-installation.json` に保存した。
+
 ## 2026-12-09 検証済み統合ZIPを両PCへ公開共有
 
 状態: 完了。オーナーの両PC共有指示に基づき、既にWindows全体200件・開発版と配布版の画面各1,189件を通して自宅へ導入した、ソース `b37553542bbe6697ab4e55bac747df84921ef802` の既存ZIPを再ビルド・再圧縮せず公開した。[統合プレリリース](https://github.com/tatata93/kachakachaCAD/releases/tag/v0.1.0-20261209-integrated-preview1)、[Windows ZIP](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/kachakachaCAD-windows-x64.zip)、[SHA-256一覧](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/SHA256SUMS.txt) を提供する。新しい版別タグは検証済みコミットへ固定し、既存タグ・main・既存版を変更していない。

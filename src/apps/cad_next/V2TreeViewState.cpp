@@ -1,6 +1,7 @@
 #include "V2TreeViewState.h"
 #include "V2EntityTree.h"
 #include "kachakacha/io/Json.h"
+#include <QString>
 #include <utility>
 
 namespace {

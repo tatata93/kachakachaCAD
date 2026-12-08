@@ -4,6 +4,7 @@
 #include "V2DocumentOpen.h"
 #include "kachakacha/io/AtomicFile.h"
 #include <QApplication>
+#include <QString>
 #include <QTemporaryDir>
 #include <QTreeWidgetItem>
 

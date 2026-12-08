@@ -859,6 +859,12 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
         if(!problem.empty()) {
             auto candidate = RetryClosedStl(handle, deflection, internalFaces);
             if (candidate.empty()) candidate = ClosedStlFromLocalCoordinates(shape, deflection, internalFaces);
+            if (candidate.empty()) {
+                const auto repaired = detail::RepairStlCurvedDiagonals(shape, mesh.Value(), deflection, internalFaces);
+                auto repairedTriangles = StlTriangles(repaired, internalFaces);
+                if (!repairedTriangles.empty() && ClosedStlProblem(repairedTriangles).empty())
+                    candidate = std::move(repairedTriangles);
+            }
             if (!candidate.empty()) {
                 triangles = std::move(candidate);
                 problem.clear();

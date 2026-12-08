@@ -34,6 +34,8 @@
 #include <Geom_Circle.hxx>
 #include <gp_Circ.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <GC_MakeSegment2d.hxx>
 #include <Geom2d_Curve.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
@@ -47,11 +49,14 @@
 #include <BRepTools.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Shell.hxx>
+#include <TopoDS_Solid.hxx>
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS.hxx>
 #include <BRep_Tool.hxx>
 #include <gp_Ax2.hxx>
 #include <gp_Pnt.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <STEPControl_Reader.hxx>
 #include <IFSelect_ReturnStatus.hxx>
@@ -214,6 +219,60 @@ KACHA_V2_TEST(kernel_export, stl_keeps_planar_tip_between_tangent_curves)
     RequireNear(signedVolume, exact.Value().volumeMm3, 2e-5, "both caps retain the exact solid's volume");
     const auto after = CaptureOutputShape(handle);
     Require(after.HasValue() && after.Value() == source.Value(), "meshing leaves the native shape unchanged");
+    ReleaseShape(handle);
+}
+
+KACHA_V2_TEST(kernel_export, stl_resamples_curved_diagonals_over_a_planar_cap)
+{
+    using namespace kachakacha::v2::kernel;
+    constexpr double sag = 0.008;
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int u = 1; u <= 3; ++u) for (int v = 1; v <= 3; ++v) {
+        poles(u, v) = gp_Pnt(12. + .5 * (u - 1), 7. + .5 * (v - 1), 4. + (u == 2 && v == 2 ? 4. * sag : 0.));
+    }
+    NCollection_Array1<double> knots(1, 2);
+    knots(1) = 0.;
+    knots(2) = 1.;
+    NCollection_Array1<int> multiplicities(1, 2);
+    multiplicities.Init(3);
+    const occ::handle<Geom_BSplineSurface> support =
+        new Geom_BSplineSurface(poles, knots, knots, multiplicities, multiplicities, 2, 2);
+    const std::array corners{gp_Pnt2d(0, 0), gp_Pnt2d(1, 0), gp_Pnt2d(1, 1), gp_Pnt2d(0, 1)};
+    BRepBuilderAPI_MakeWire wire;
+    for (std::size_t side = 0; side < corners.size(); ++side) {
+        const auto a = corners[side], b = corners[(side + 1) % corners.size()];
+        const auto station = [&](int index) {
+            return gp_Pnt2d(std::lerp(a.X(), b.X(), index / 4.), std::lerp(a.Y(), b.Y(), index / 4.));
+        };
+        for (int edge = 0; edge < 4; ++edge) {
+            const auto parametric = GC_MakeSegment2d(station(edge), station(edge + 1)).Value();
+            wire.Add(BRepBuilderAPI_MakeEdge(parametric, support).Edge());
+        }
+    }
+    const auto border = wire.Wire();
+    BRepLib::BuildCurves3d(border);
+    const auto cap = BRepBuilderAPI_MakeFace(support, border, true).Face();
+    const auto base = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, 4), gp_Dir(0, 0, 1)), BRepTools::OuterWire(cap)).Face();
+    BRep_Builder builder;
+    TopoDS_Shell shell;
+    builder.MakeShell(shell);
+    builder.Add(shell, cap);
+    builder.Add(shell, base.Reversed());
+    TopoDS_Solid solid;
+    builder.MakeSolid(solid);
+    builder.Add(solid, shell);
+    BRepLib::OrientClosedSolid(solid);
+    const auto handle = StoreShape(solid);
+    const auto input = CaptureOutputShape(handle);
+    const auto check = CheckSolidForExport(handle, 1.e-6);
+    Require(input.HasValue() && check.HasValue() && check.Value().Ok(), "the shallow cap bounds a valid exact solid");
+    RequireNear(check.Value().volumeMm3, 4. * sag / 9., 1.e-9, "the exact cap volume is preserved");
+    for (const double deflection : {.02, .008}) {
+        const auto stl = BuildBinaryStl(handle, deflection);
+        Require(stl.HasValue(), "interior diagonals on the upper and lower faces no longer share a four-triangle edge");
+    }
+    const auto after = CaptureOutputShape(handle);
+    Require(after.HasValue() && after.Value() == input.Value(), "STL retry leaves the native boundary unchanged");
     ReleaseShape(handle);
 }
 

@@ -1200,6 +1200,60 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, FittedThicknessRemovesTheFullOccupiedS
         "an obstacle that still intersects the rest of the wall must use the regular stop path");
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, FittedThicknessKeepsFirstContactWithSeveralFiniteTargets)
+{
+    const auto source = GeomConvert::SurfaceToBSplineSurface(BRep_Tool::Surface(TestFace(ShapeKind::Curved, 0, 10, 0)));
+    const auto face = BRepBuilderAPI_MakeFace(source,0,1,0,1,1e-7).Face();
+    const auto opposite = occ::handle<Geom_BSplineSurface>::DownCast(source->Translated(gp_Vec(0,0,1)));
+    const kernel::detail::CorrectedFitBoundary fit{face,opposite};
+    const auto nominal = BRepPrimAPI_MakePrism(face,gp_Vec(0,0,1)).Shape();
+    const auto occupied = BRepPrimAPI_MakeBox(gp_Pnt(-1,-1,-.2),gp_Pnt(4,11,.25)).Solid();
+    const auto farSlab = BRepPrimAPI_MakeBox(gp_Pnt(-1,-1,.65),gp_Pnt(11,11,.75)).Solid();
+    const auto nearPatch = TestFace(ShapeKind::Plane,5,7,.35);
+    const auto middlePatch = TestFace(ShapeKind::Plane,6.5,7.75,.45);
+    const auto missed = TestFace(ShapeKind::Plane,5,7,1.4);
+    base::DeterministicIdGenerator ids;
+    const base::EntityId occupiedId{ids.Next()}, farId{ids.Next()}, nearId{ids.Next()}, middleId{ids.Next()}, missedId{ids.Next()};
+    const std::vector expectedContacts{occupiedId, nearId, middleId, farId};
+    std::vector<kernel::ContactStopTarget> targets;
+    for (const auto& [shape, owner] : std::array<std::pair<TopoDS_Shape, base::EntityId>, 5>{{
+             {occupied, occupiedId}, {farSlab, farId}, {nearPatch, nearId}, {middlePatch, middleId}, {missed, missedId}}})
+        targets.push_back({kernel::StoreShape(shape), {}, owner});
+
+    std::string frozen;
+    for (int order=0;order<2;++order) {
+        std::string report;
+        const auto stopped=kernel::detail::TryFittedThicknessContact(nominal,fit,targets,1e-6,report);
+        Require(stopped.has_value() && stopped->changed,"the fitted wall is closed and both stops are applied");
+        Require(stopped->contactOwners == expectedContacts, "the same contacts are applied in the same order");
+        const auto components = kernel::detail::ContactPieces(stopped->shape,true);
+        Require(components.size()==1,"the local cuts leave one connected part");
+        const kernel::detail::ShapeGuard result{kernel::StoreShape(components.front())};
+        const auto saved = kernel::CaptureOutputShape(result.handle);
+        Require(saved.HasValue(), FailureOf(saved));
+        if (order == 0) frozen = saved.Value();
+        else Require(saved.Value() == frozen, "selecting the same stops in reverse gives the same native solid");
+        Require(kernel::BuildStepForSelection({result.handle},1e-6).HasValue(),"the fitted result exports to STEP");
+        Require(kernel::BuildBinaryStlForSelection({result.handle},.02).HasValue(),"the fitted result exports to closed STL");
+        BRepClass3d_SolidClassifier piece(components.front());
+        const auto verify = [&](double x, double y, double z, TopAbs_State wanted) {
+            piece.Perform(gp_Pnt(x,y,z),1e-7);
+            Require(piece.State()==wanted,"material ends at the first finite stop on the tested path");
+        };
+        verify(2,5,.1,TopAbs_OUT);
+        verify(2,5,.9,TopAbs_OUT);
+        verify(6,6,.2,TopAbs_IN);
+        verify(6,6,.5,TopAbs_OUT);
+        verify(7.5,7.2,.4,TopAbs_IN);
+        verify(7.5,7.2,.5,TopAbs_OUT);
+        verify(8,6,.5,TopAbs_IN);
+        verify(8,6,.7,TopAbs_OUT);
+        verify(8,6,.9,TopAbs_OUT);
+        std::reverse(targets.begin(),targets.end());
+    }
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, RefusedContactsIdentifyTheRelevantTarget)
 {
     base::DeterministicIdGenerator ids;

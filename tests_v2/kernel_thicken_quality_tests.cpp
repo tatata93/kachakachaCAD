@@ -43,6 +43,7 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Circ.hxx>
 #include <Geom_CylindricalSurface.hxx>
@@ -85,6 +86,129 @@ modeling::KernelShapeHandle Revolved(const std::vector<geometry::Vector3>& point
     Require(made.HasValue(),"revolved surface built");return made.Value().handle;
 }
 }
+KACHA_V2_TEST(thicken_quality, centered_thickness_keeps_the_unoccupied_half)
+{
+    using fabrication::ThicknessPlacement;
+    const geometry::GeometryTolerance tolerance;
+    base::DeterministicIdGenerator ids;
+    const auto plane = [](double z, double low, double high) {
+        return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), low, high, low, high).Face();
+    };
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int u = 0; u < 3; ++u) {
+        for (int v = 0; v < 3; ++v) {
+            const double z = .025 * (u == 2) + .020 * (v == 2) + .012 * (u == 2 && v == 2);
+            poles.SetValue(u + 1, v + 1, gp_Pnt(5. * u, 5. * v, z));
+        }
+    }
+    const auto curved = BRepBuilderAPI_MakeFace(new Geom_BezierSurface(poles), 0, 1, 0, 1, 1e-7).Face();
+    const auto flat = plane(0, 0, 10);
+    for (const auto& face : {flat, curved}) {
+        const auto source = kernel::StoreShape(face);
+        const auto blocker = [&](const TopoDS_Face& region, double height) {
+            const auto native = kernel::StoreShape(BRepPrimAPI_MakePrism(region, gp_Vec(0, 0, height)).Shape());
+            const auto frozen = kernel::CaptureOutputShape(native);
+            kernel::ReleaseShape(native);
+            Require(frozen.HasValue(), frozen.FirstDiagnostic().detailsJa);
+            const auto restored = kernel::RestoreOutputShape(frozen.Value());
+            Require(restored.HasValue(), restored.FirstDiagnostic().detailsJa);
+            return kernel::ContactStopTarget{restored.Value(), {}, ids.NextTyped<base::IdKind::Entity>()};
+        };
+        const std::vector occupied{blocker(face, .30), blocker(face, -.30)};
+        for (const auto opposite : {ThicknessPlacement::Inside, ThicknessPlacement::Outside}) {
+            const std::vector target{occupied[opposite == ThicknessPlacement::Inside ? 0 : 1]};
+            const auto expected = kernel::ThickenUntilContact(source, .15, opposite, target, tolerance, false);
+            Require(expected.HasValue(), expected.FirstDiagnostic().detailsJa);
+            const auto centered = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered, target, tolerance, false);
+            Require(centered.HasValue(), "an occupied half must leave the other half: " + centered.FirstDiagnostic().detailsJa);
+            Require(centered.Value().parts.size() == 1, "the unoccupied half is one closed part");
+            const auto& part = centered.Value().parts.front();
+            test::RequireNear(part.volumeMm3, expected.Value().volumeMm3, 1e-7, "the remaining half keeps its specified thickness");
+            const auto actual = kernel::CaptureOutputShape(part.handle);
+            const auto reference = kernel::CaptureOutputShape(expected.Value().handle);
+            Require(actual.HasValue() && reference.HasValue() && actual.Value() == reference.Value(),
+                "the surviving solid is the same as the corresponding one-sided thickness");
+            Require(kernel::BuildStepForSelection({part.handle}, 1e-6).HasValue(), "the surviving half exports to STEP");
+            Require(kernel::BuildBinaryStlForSelection({part.handle}, .02).HasValue(), "the surviving half exports to closed STL");
+        }
+        const auto fullyOccupied = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+            occupied, tolerance, false);
+        const std::array owners{occupied[0].owner, occupied[1].owner};
+        Require(!fullyOccupied.HasValue() && std::ranges::is_permutation(fullyOccupied.FirstDiagnostic().entityIds, owners),
+            "an occupied start on both sides rejects the operation and identifies both solids");
+
+        double u0, u1, v0, v1;
+        BRepTools::UVBounds(face, u0, u1, v0, v1);
+        const auto support = BRep_Tool::Surface(face);
+        const auto region = [&](double lower, double upper) {
+            return BRepBuilderAPI_MakeFace(support, std::lerp(u0, u1, lower), std::lerp(u0, u1, upper), v0, v1, 1e-7).Face();
+        };
+        const auto inside = kernel::ThickenUntilContact(source, .15, ThicknessPlacement::Inside, {}, tolerance, false);
+        Require(inside.HasValue(), inside.FirstDiagnostic().detailsJa);
+        for (const double overlap : {0., .10}) {
+            const std::vector stops{blocker(region(0., .50 + overlap), .30), blocker(region(.50 - overlap, 1.), .30)};
+            const auto stopped = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered, stops, tolerance, false);
+            Require(stopped.HasValue() && stopped.Value().parts.size() == 1,
+                "several blockers covering the entire start must leave the opposite half: " + stopped.FirstDiagnostic().detailsJa);
+            const auto& part = stopped.Value().parts.front();
+            test::RequireNear(part.volumeMm3, inside.Value().volumeMm3, 1e-7, "the other half retains the requested thickness");
+            const auto expectedShape = kernel::CaptureOutputShape(inside.Value().handle);
+            const auto actualShape = kernel::CaptureOutputShape(part.handle);
+            Require(expectedShape.HasValue() && actualShape.HasValue() && expectedShape.Value() == actualShape.Value(),
+                "collective coverage leaves the exact one-sided shape");
+            Require(kernel::BuildStepForSelection({part.handle}, 1e-6).HasValue(), "the other half exports to STEP");
+            Require(kernel::BuildBinaryStlForSelection({part.handle}, .02).HasValue(), "the other half exports to closed STL");
+            const auto outside = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside, stops, tolerance, false);
+            const std::array blockingIds{stops[0].owner, stops[1].owner};
+            Require(!outside.HasValue() && std::ranges::is_permutation(outside.FirstDiagnostic().entityIds, blockingIds),
+                "a fully occupied side identifies both solid stops");
+        }
+        if (face.IsSame(flat)) {
+            const auto rotatedStops = [&](double z, double depth) {
+                const gp_Pln left(gp_Ax3({5, 10, z}, {0, 0, 1}, {0, -1, 0}));
+                const gp_Pln right(gp_Ax3({10, 0, z}, {0, 0, -1}, {0, 1, 0}));
+                return std::vector{blocker(BRepBuilderAPI_MakeFace(left, 0, 10, -5, 0).Face(), depth),
+                    blocker(BRepBuilderAPI_MakeFace(right, 0, 10, -5, 0).Face(), depth)};
+            };
+            const auto coplanarStops = rotatedStops(0, .30);
+            const auto centered = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+                coplanarStops, tolerance, false);
+            Require(centered.HasValue() && centered.Value().parts.size() == 1,
+                "stops made on independent plane frames cover the same start: " + centered.FirstDiagnostic().detailsJa);
+            const auto& piece = centered.Value().parts.front();
+            test::RequireNear(piece.volumeMm3, 15., 1e-7, "independent plane frames leave the inward half");
+            Require(kernel::BuildStepForSelection({piece.handle}, 1e-6).HasValue(), "the remaining material exports to STEP");
+            Require(kernel::BuildBinaryStlForSelection({piece.handle}, .02).HasValue(), "the remaining material exports to closed STL");
+            const auto blocked = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside,
+                coplanarStops, tolerance, false);
+            const std::array stopIds{coplanarStops[0].owner, coplanarStops[1].owner};
+            Require(!blocked.HasValue() && std::ranges::is_permutation(blocked.FirstDiagnostic().entityIds, stopIds),
+                "coverage identifies both stops despite their different plane frames");
+            const auto delayed = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside,
+                rotatedStops(.06, .30), tolerance, false);
+            Require(delayed.HasValue() && delayed.Value().parts.size() == 1, delayed.FirstDiagnostic().detailsJa);
+            test::RequireNear(delayed.Value().parts.front().volumeMm3, 6., 1e-7, "a parallel face ahead leaves the material before contact");
+            const auto away = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside,
+                rotatedStops(0, -.30), tolerance, false);
+            Require(away.HasValue() && away.Value().parts.size() == 1, away.FirstDiagnostic().detailsJa);
+            test::RequireNear(away.Value().parts.front().volumeMm3, 15., 1e-7, "solids on the opposite side leave the requested thickness");
+            const std::vector gapped{blocker(region(0., .30), .30), blocker(region(.70, 1.), .30)};
+            const auto gap = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside, gapped, tolerance, false);
+            Require(gap.HasValue() && gap.Value().parts.size() == 1,
+                "material can grow through a gap between stops: " + gap.FirstDiagnostic().detailsJa);
+            test::RequireNear(gap.Value().parts.front().volumeMm3, 6., 1e-7, "the gap retains the requested thickness");
+            Require(kernel::BuildBinaryStlForSelection({gap.Value().parts.front().handle}, .02).HasValue(),
+                "the material in the gap exports to closed STL");
+            const auto cap = kernel::StoreShape(plane(-.06, -1, 11));
+            const auto clipped = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+                {occupied.front(), {cap, {}}}, tolerance, false);
+            Require(clipped.HasValue() && clipped.Value().parts.size() == 1, clipped.FirstDiagnostic().detailsJa);
+            test::RequireNear(clipped.Value().parts.front().volumeMm3, 6., 1e-7, "the remaining side also stops at its first boundary");
+        }
+        kernel::ClearShapeCache();
+    }
+}
+
 KACHA_V2_TEST(thicken_quality, focal_inside_a_trim_corner_stops_the_normal_sweep)
 {
     // x=.03u, z=u². Curvature for +Z exceeds 1/.01 near u=.03,

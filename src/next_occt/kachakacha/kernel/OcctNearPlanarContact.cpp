@@ -67,7 +67,9 @@ gp_Vec PlaneAxis(const TopoDS_Face& source, const gp_Pln& plane)
     return axis.Dot(MidNormal(source)) < 0 ? axis.Reversed() : axis;
 }
 
-TopoDS_Shape RecheckTolerances(TopoDS_Shape shape)
+} // namespace
+
+TopoDS_Shape TightenContactTolerances(TopoDS_Shape shape)
 {
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges, vertices;
     TopExp::MapShapes(shape, TopAbs_EDGE, edges);
@@ -121,6 +123,8 @@ TopoDS_Shape RecheckTolerances(TopoDS_Shape shape)
     }
     return shape;
 }
+
+namespace {
 
 enum class CapZone { Approach, Coincident, Behind, Uncertain };
 
@@ -316,7 +320,7 @@ TopoDS_Shape PreparedCutOperand(const TopoDS_Shape& original)
     // sharing an edge. Work on a copy and measure the tolerances of the retained edges.
     auto copy = BRepBuilderAPI_Copy(original, true, false).Shape();
     BRepTools::RemoveInternals(copy);
-    return RecheckTolerances(std::move(copy));
+    return TightenContactTolerances(std::move(copy));
 }
 
 TopoDS_Shape Cut(const TopoDS_Shape& stock, const Shapes& cutters, double fuzzy)
@@ -422,6 +426,16 @@ std::optional<double> ValidateExport(const TopoDS_Shape& shape, const std::vecto
     return volume;
 }
 
+TopoDS_Shape PrepareDirectedCut(const TopoDS_Shape& stock, const TopoDS_Face& source, const gp_Vec& direction,
+    const std::vector<ContactStopTarget>& targets, double tolerance, double signedThickness)
+try {
+    const auto trimmed = TrimDirectionalContact(stock, source, direction, targets, tolerance, signedThickness);
+    if (!trimmed.HasValue()) return {};
+    return PreparedCutOperand(trimmed.Value().shape);
+} catch (const Standard_Failure&) {
+    return {};
+}
+
 } // namespace
 
 std::optional<StoppedShape> TryNearPlanarThicknessContact(modeling::KernelShapeHandle sourceId, double depth,
@@ -492,11 +506,25 @@ try {
         if (direction.Magnitude() <= tolerance) return {};
         edgeDrift += (direction - band->planeDirection * depth).Magnitude();
         if (edgeDrift > kContactJunctionReliefMm) return {};
-        const auto directed =
-            TrimDirectionalContact(stock, source, direction, directionTargets, tolerance, signedThickness);
-        if (!directed.HasValue()) return {};
-        retained = Cut(PreparedCutOperand(directed.Value().shape), masks, fuzzy);
-        if (!columns.IsEmpty()) retained = Cut(retained, columns, fuzzy);
+        const auto directed = PrepareDirectedCut(stock, source, direction, directionTargets, tolerance, signedThickness);
+        if (!directed.IsNull()) {
+            retained = Cut(directed, masks, fuzzy);
+            if (!columns.IsEmpty()) retained = Cut(retained, columns, fuzzy);
+        } else {
+            // Stage the guide cuts before subtracting the solids when a single
+            // Boolean cannot parameterize their shared vertices. The same
+            // overlap and first-contact tests still apply to the result.
+            const auto sheets = PrepareDirectedCut(stock, source, direction, local->guides, tolerance, signedThickness);
+            if (sheets.IsNull()) return {};
+            Shapes nonColumnObstacles;
+            for (const auto& obstacle : entrances.obstacles) nonColumnObstacles.Append(obstacle);
+            const auto beforeColumns = nonColumnObstacles.IsEmpty() ? sheets : Cut(sheets, nonColumnObstacles, 0.);
+            retained = Cut(beforeColumns, masks, fuzzy);
+            // Introduce the axial boundaries after applying the near-start
+            // band. Sharing the same intersections with the curved stops can
+            // leave short edges that defeat subsequent overlap checks.
+            if (!columns.IsEmpty()) retained = Cut(retained, columns, 0.);
+        }
     }
     if (retained.IsNull()) return {};
     const auto volume = ValidateExport(retained, NearbyTargets(retained, nearby), tolerance, separate);

@@ -54,6 +54,16 @@ struct StoppedShape {
     std::vector<base::EntityId> contactOwners;
 };
 
+enum class Contact { None, Hit, Failed };
+Contact InsidePatch(const TopoDS_Shape& solid, const TopoDS_Face& face, double tolerance, TopoDS_Shape& inside,
+                    bool verifyCoincidence = false, bool occupiedEntrance = false, bool classificationOnly = false);
+
+struct CorrectedFitBoundary;
+
+std::optional<StoppedShape> TryFittedThicknessContact(const TopoDS_Shape& stock, const CorrectedFitBoundary& fit,
+    const std::vector<ContactStopTarget>& targets, double tolerance, std::string& correctionReport);
+TopoDS_Shape TightenContactTolerances(TopoDS_Shape shape);
+
 base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners);
 base::Diagnostic ContactFailure(const char* detail, const std::vector<base::EntityId>& owners);
 base::Result<double> StoppedVolume(modeling::KernelShapeHandle handle, double tolerance, bool changed);

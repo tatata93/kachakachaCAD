@@ -67,7 +67,9 @@ gp_Vec PlaneAxis(const TopoDS_Face& source, const gp_Pln& plane)
     return axis.Dot(MidNormal(source)) < 0 ? axis.Reversed() : axis;
 }
 
-TopoDS_Shape RecheckTolerances(TopoDS_Shape shape)
+} // namespace
+
+TopoDS_Shape TightenContactTolerances(TopoDS_Shape shape)
 {
     NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> edges, vertices;
     TopExp::MapShapes(shape, TopAbs_EDGE, edges);
@@ -121,6 +123,8 @@ TopoDS_Shape RecheckTolerances(TopoDS_Shape shape)
     }
     return shape;
 }
+
+namespace {
 
 enum class CapZone { Approach, Coincident, Behind, Uncertain };
 
@@ -316,7 +320,7 @@ TopoDS_Shape PreparedCutOperand(const TopoDS_Shape& original)
     // sharing an edge. Work on a copy and measure the tolerances of the retained edges.
     auto copy = BRepBuilderAPI_Copy(original, true, false).Shape();
     BRepTools::RemoveInternals(copy);
-    return RecheckTolerances(std::move(copy));
+    return TightenContactTolerances(std::move(copy));
 }
 
 TopoDS_Shape Cut(const TopoDS_Shape& stock, const Shapes& cutters, double fuzzy)

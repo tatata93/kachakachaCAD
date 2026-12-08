@@ -823,6 +823,11 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctBilinearSupport.cpp
     src/next_occt/kachakacha/kernel/OcctThickenToFace.cpp
     src/next_occt/kachakacha/kernel/OcctCorrectedThicken.cpp
+    src/next_occt/kachakacha/kernel/OcctFittedContactPaths.cpp
+    src/next_occt/kachakacha/kernel/OcctFittedContactShadow.cpp
+    src/next_occt/kachakacha/kernel/OcctFittedConeContact.cpp
+    src/next_occt/kachakacha/kernel/OcctFittedThicknessContact.cpp
+    src/next_occt/kachakacha/kernel/OcctContactPatches.cpp
     src/next_occt/kachakacha/kernel/OcctDirectionalThicken.cpp
     src/next_occt/kachakacha/kernel/OcctOppositeSkinFit.cpp
     src/next_occt/kachakacha/kernel/OcctFoldedBandThicken.cpp

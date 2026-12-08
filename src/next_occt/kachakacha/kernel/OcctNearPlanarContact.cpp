@@ -512,7 +512,14 @@ try {
             // overlap and first-contact tests still apply to the result.
             const auto sheets = PrepareDirectedCut(stock, source, direction, local->guides, tolerance, signedThickness);
             if (sheets.IsNull()) return {};
-            retained = Cut(Cut(sheets, obstacles, 0.), masks, fuzzy);
+            Shapes nonColumnObstacles;
+            for (const auto& obstacle : entrances.obstacles) nonColumnObstacles.Append(obstacle);
+            const auto beforeColumns = nonColumnObstacles.IsEmpty() ? sheets : Cut(sheets, nonColumnObstacles, 0.);
+            retained = Cut(beforeColumns, masks, fuzzy);
+            // Introduce the axial boundaries after applying the near-start
+            // band. Sharing the same intersections with the curved stops can
+            // leave short edges that defeat subsequent overlap checks.
+            if (!columns.IsEmpty()) retained = Cut(retained, columns, 0.);
         }
     }
     if (retained.IsNull()) return {};

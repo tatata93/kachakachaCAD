@@ -1244,8 +1244,8 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, FittedThicknessKeepsFirstContactWithSe
         verify(2,5,.9,TopAbs_OUT);
         verify(6,6,.2,TopAbs_IN);
         verify(6,6,.5,TopAbs_OUT);
-        verify(7.5,6,.4,TopAbs_IN);
-        verify(7.5,6,.5,TopAbs_OUT);
+        verify(7.5,7.2,.4,TopAbs_IN);
+        verify(7.5,7.2,.5,TopAbs_OUT);
         verify(8,6,.5,TopAbs_IN);
         verify(8,6,.7,TopAbs_OUT);
         verify(8,6,.9,TopAbs_OUT);

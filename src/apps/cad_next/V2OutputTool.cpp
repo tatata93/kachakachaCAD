@@ -59,6 +59,7 @@ void V2OutputTool::BuildUi(int format) {
     QObject::connect(scope,&QComboBox::currentIndexChanged,this,[this]{TakeSelection();});
     targets_=new QListWidget(this);targets_->setObjectName("outputTargets");targets_->setMaximumHeight(145);settings->addWidget(targets_);
     format_=new QComboBox(this);format_->setObjectName("outputFormat");format_->addItems({QStringLiteral("STL（面の近似三角形）"),QStringLiteral("STEP（立体・面・線）"),QStringLiteral("別KCD2（現在形状の独立コピー）"),QStringLiteral("同一KCD（現在形状の独立コピー）"),QStringLiteral("別のKCD2とまとめて新規保存")});
+    format_->insertItem(PartStlArchiveFormat, QStringLiteral("部品ごとのSTL（ZIP）"));
     format_->setCurrentIndex(format<0?2:format);settings->addWidget(format_);BuildPlacement(settings);
     mergeTarget_=new V2OutputMergeTarget(this,[this]{
         return window_.pathChooser_?window_.pathChooser_(false):QFileDialog::getOpenFileName(this,QStringLiteral("組み合わせる既存ファイル"),QString(),QStringLiteral("KCD2 (*.kcd2)"));
@@ -139,25 +140,36 @@ bool V2OutputTool::Prepare() {
 }
 void V2OutputTool::RefreshPreview() {
     if(loading_||status_==nullptr)return;
-    mergeTarget_->setVisible(format_->currentIndex()==4);
+    const int format = format_->currentIndex();
+    mergeTarget_->setVisible(format==4);
     if(window_.session_->GetDocument().Revision()!=revision_||window_.session_->GetDocument().Snapshot().id!=documentId_){SetProblem(QStringLiteral("文書が変更されています。対象を取り込み直してください。"));return;}
     if(!PreparePreview())return;
     QString notes;
     for(const auto& asset:prepared_) {
+        if (format == PartStlArchiveFormat && asset.entity.kind != domain::EntityKind::Part) {
+            status_->setText(QStringLiteral("部品ごとのSTLは閉じた立体部品を対象にします。選択を確認してください。"));
+            save_->setEnabled(false);
+            return;
+        }
         if(asset.entity.kind==domain::EntityKind::GuideSurface)notes=QStringLiteral("厚みのない面を含みます。STLでも厚みはありません。");
         if(asset.entity.kind==domain::EntityKind::Part||asset.entity.kind==domain::EntityKind::GuideSurface)continue;
         QString error;
-        if(format_->currentIndex()==0)error=QString::fromStdString(asset.entity.displayName)+QStringLiteral(": 線・点・作業平面はSTLにできません。対象を外すか形式を変更してください。");
-        if(format_->currentIndex()==1&&asset.curves.empty())error=QString::fromStdString(asset.entity.displayName)+QStringLiteral(": STEPには形状のある対象を選んでください。");
+        if(format==0)error=QString::fromStdString(asset.entity.displayName)+QStringLiteral(": 線・点・作業平面はSTLにできません。対象を外すか形式を変更してください。");
+        if(format==1&&asset.curves.empty())error=QString::fromStdString(asset.entity.displayName)+QStringLiteral(": STEPには形状のある対象を選んでください。");
         if(!error.isEmpty()){status_->setText(error);save_->setEnabled(false);return;}
     }
-    const bool merge=format_->currentIndex()==4;
+    if (format == PartStlArchiveFormat)
+        notes = QStringLiteral("部品ごとに閉じたSTLを作り、1つのZIPに保存します。");
+    else if (format == 0 && notes.isEmpty() && prepared_.size() > 1)
+        notes = QStringLiteral("接する部品を個別に使う場合は「部品ごとのSTL（ZIP）」を選べます。");
+    const bool merge=format==4;
     save_->setEnabled(!merge||mergeTarget_->Ready());
-    save_->setText(merge?QStringLiteral("別名で組み合わせて保存…"):format_->currentIndex()==3?QStringLiteral("同一KCDへコピーを作成"):QStringLiteral("保存先を選んで出力…"));
+    save_->setText(merge?QStringLiteral("別名で組み合わせて保存…"):format==3?QStringLiteral("同一KCDへコピーを作成"):QStringLiteral("保存先を選んで出力…"));
     status_->setText(merge?(mergeTarget_->Ready()?QStringLiteral("%1へ%2個を追加して新規保存します。").arg(mergeTarget_->Description()).arg(prepared_.size()):QStringLiteral("組み合わせる既存KCD2を選んでください。")):QStringLiteral("%1個の出力形状。%2").arg(prepared_.size()).arg(notes));
 }
-void V2OutputTool::Run(){if(format_->currentIndex()==3){if(SaveTo(QString()))close();return;}
-    const QString extension=format_->currentIndex()==0?QStringLiteral("stl"):format_->currentIndex()==1?QStringLiteral("step"):QStringLiteral("kcd2");
+void V2OutputTool::Run(){const int format=format_->currentIndex();if(format==3){if(SaveTo(QString()))close();return;}
+    const QString extension=format==0?QStringLiteral("stl"):format==1?QStringLiteral("step"):
+        format==PartStlArchiveFormat?QStringLiteral("zip"):QStringLiteral("kcd2");
     QFileDialog dialog(this,QStringLiteral("出力先"));dialog.setAcceptMode(QFileDialog::AcceptSave);
     dialog.setNameFilter(QStringLiteral("出力 (*.%1)").arg(extension));dialog.setDefaultSuffix(extension);
     if(dialog.exec()!=QDialog::Accepted || dialog.selectedFiles().isEmpty())return;

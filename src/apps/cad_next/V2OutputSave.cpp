@@ -1,5 +1,7 @@
 #include "V2Calculation.h"
+#include <QChar>
 #include <QString>
+#include <QStringView>
 #include "V2DocumentOpen.h"
 #include "V2OutputTool.h"
 #include "V2OutputMergeTarget.h"
@@ -8,7 +10,9 @@
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/io/DocumentFile.h"
 #include "kachakacha/io/AtomicFile.h"
+#include "kachakacha/io/Zip.h"
 #include "kachakacha/kernel/OcctOutput.h"
+#include "kachakacha/kernel/OcctSolidExport.h"
 #include <QComboBox>
 #include <QFileInfo>
 #include <QLabel>
@@ -16,6 +20,46 @@
 #include <algorithm>
 using namespace kachakacha::v2;
 namespace {
+std::string PartStlFilename(const std::string& displayName, std::size_t number)
+{
+    auto label = QString::fromStdString(displayName).trimmed().left(120);
+    if (!label.isEmpty() && label.back().isHighSurrogate()) label.chop(1);
+    for (QChar& character : label) {
+        if (character.unicode() < 32 || QStringView(u"<>:\"/\\|?*").contains(character))
+            character = u'_';
+    }
+    if (label.isEmpty()) label = QStringLiteral("部品");
+    // Numbering keeps equal labels unique, including on case-insensitive filesystems.
+    return QStringLiteral("%1_%2.stl").arg(qulonglong(number), 4, 10, u'0').arg(label).toStdString();
+}
+
+base::Result<std::string> BuildPartStlArchive(const std::vector<V2OutputAsset>& parts)
+{
+    using Out = base::Result<std::string>;
+    const io::ZipLimits limits;
+    if (parts.empty() || parts.size() > limits.maximumEntryCount)
+        return Out::Failure(base::MakeError("EXP-STL-ZIP", "一括保存する部品数を確認してください。"));
+
+    std::vector<io::ZipEntry> entries;
+    entries.reserve(parts.size());
+    std::uint64_t totalBytes = 0;
+    for (const auto& part : parts) {
+        const auto stl = kernel::BuildBinaryStl(part.shape, 0.01);
+        if (!stl.HasValue()) {
+            auto error = stl.FirstDiagnostic();
+            error.detailsJa = part.entity.displayName + "\n" + error.detailsJa;
+            return Out::Failure(std::move(error));
+        }
+        const auto size = stl.Value().size();
+        if (size > limits.maximumEntryBytes || size > limits.maximumTotalBytes - totalBytes)
+            return Out::Failure(base::MakeError("EXP-STL-ZIP", "一括保存するSTLの容量が上限を超えました。",
+                "部品を分けて保存してください。"));
+        totalBytes += size;
+        entries.push_back({PartStlFilename(part.entity.displayName, entries.size() + 1), stl.Value()});
+    }
+    return io::WriteZip(entries);
+}
+
 base::Result<domain::Feature> OutputFeature(const V2OutputAsset& asset,base::IdGenerator& ids,domain::Entity& entity) {
     using Out=base::Result<domain::Feature>;
     entity=asset.entity;entity.id=ids.NextTyped<base::IdKind::Entity>();entity.groupId.reset();entity.generatedFrom.reset();entity.revision=0;entity.visibility=domain::Visibility::Visible;
@@ -71,7 +115,15 @@ bool V2OutputTool::SaveTo(const QString& path) {
     if(format_->currentIndex()==3)return CopyIntoDocument();
     if(format_->currentIndex()==4)return MergeIntoNewDocument(path);
     std::string bytes;
-    if(format_->currentIndex()==2){auto settings=window_.session_->GetDocument().Snapshot().settings;settings.activeGroupId.reset();
+    if (format_->currentIndex() == PartStlArchiveFormat) {
+        const auto archive = V2Calculation::Call(nullptr, "部品ごとのSTLを生成して検査しています…",
+            BuildPartStlArchive, prepared_);
+        if (!archive.HasValue()) {
+            SetProblem(QString::fromStdString(archive.FirstSummaryJa() + "\n" + archive.FirstDetailsJa()));
+            return false;
+        }
+        bytes = archive.Value();
+    } else if(format_->currentIndex()==2){auto settings=window_.session_->GetDocument().Snapshot().settings;settings.activeGroupId.reset();
         document::Document document(window_.ids_->NextTyped<base::IdKind::Document>(),settings);QString error;
         if(!AppendOutputs(document,*window_.ids_,prepared_,error)){SetProblem(error);return false;}
         io::DocumentFile file;file.snapshot=document.Snapshot();file.metadata.title=QFileInfo(path).fileName().toStdString();

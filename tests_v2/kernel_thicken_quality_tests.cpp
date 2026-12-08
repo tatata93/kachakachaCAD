@@ -85,6 +85,68 @@ modeling::KernelShapeHandle Revolved(const std::vector<geometry::Vector3>& point
     Require(made.HasValue(),"revolved surface built");return made.Value().handle;
 }
 }
+KACHA_V2_TEST(thicken_quality, centered_thickness_keeps_the_unoccupied_half)
+{
+    using fabrication::ThicknessPlacement;
+    const geometry::GeometryTolerance tolerance;
+    base::DeterministicIdGenerator ids;
+    const auto plane = [](double z, double low, double high) {
+        return BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)), low, high, low, high).Face();
+    };
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int u = 0; u < 3; ++u) {
+        for (int v = 0; v < 3; ++v) {
+            const double z = .025 * (u == 2) + .020 * (v == 2) + .012 * (u == 2 && v == 2);
+            poles.SetValue(u + 1, v + 1, gp_Pnt(5. * u, 5. * v, z));
+        }
+    }
+    const auto curved = BRepBuilderAPI_MakeFace(new Geom_BezierSurface(poles), 0, 1, 0, 1, 1e-7).Face();
+    const auto flat = plane(0, 0, 10);
+    for (const auto& face : {flat, curved}) {
+        const auto source = kernel::StoreShape(face);
+        const auto blocker = [&](double height) {
+            const auto native = kernel::StoreShape(BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, height)).Shape());
+            const auto frozen = kernel::CaptureOutputShape(native);
+            kernel::ReleaseShape(native);
+            Require(frozen.HasValue(), frozen.FirstDiagnostic().detailsJa);
+            const auto restored = kernel::RestoreOutputShape(frozen.Value());
+            Require(restored.HasValue(), restored.FirstDiagnostic().detailsJa);
+            return kernel::ContactStopTarget{restored.Value(), {}, ids.NextTyped<base::IdKind::Entity>()};
+        };
+        const std::vector occupied{blocker(.30), blocker(-.30)};
+        for (const auto opposite : {ThicknessPlacement::Inside, ThicknessPlacement::Outside}) {
+            const std::vector target{occupied[opposite == ThicknessPlacement::Inside ? 0 : 1]};
+            const auto expected = kernel::ThickenUntilContact(source, .15, opposite, target, tolerance, false);
+            Require(expected.HasValue(), expected.FirstDiagnostic().detailsJa);
+            const auto centered = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered, target, tolerance, false);
+            Require(centered.HasValue(), "an occupied half must leave the other half: " + centered.FirstDiagnostic().detailsJa);
+            Require(centered.Value().parts.size() == 1, "the unoccupied half is one closed part");
+            const auto& part = centered.Value().parts.front();
+            test::RequireNear(part.volumeMm3, expected.Value().volumeMm3, 1e-7, "the remaining half keeps its specified thickness");
+            const auto actual = kernel::CaptureOutputShape(part.handle);
+            const auto reference = kernel::CaptureOutputShape(expected.Value().handle);
+            Require(actual.HasValue() && reference.HasValue() && actual.Value() == reference.Value(),
+                "the surviving solid is the same as the corresponding one-sided thickness");
+            Require(kernel::BuildStepForSelection({part.handle}, 1e-6).HasValue(), "the surviving half exports to STEP");
+            Require(kernel::BuildBinaryStlForSelection({part.handle}, .02).HasValue(), "the surviving half exports to closed STL");
+        }
+        const auto fullyOccupied = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+            occupied, tolerance, false);
+        const std::array owners{occupied[0].owner, occupied[1].owner};
+        Require(!fullyOccupied.HasValue() && std::ranges::is_permutation(fullyOccupied.FirstDiagnostic().entityIds, owners),
+            "an occupied start on both sides rejects the operation and identifies both solids");
+
+        if (face.IsSame(flat)) {
+            const auto cap = kernel::StoreShape(plane(-.06, -1, 11));
+            const auto clipped = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+                {occupied.front(), {cap, {}}}, tolerance, false);
+            Require(clipped.HasValue() && clipped.Value().parts.size() == 1, clipped.FirstDiagnostic().detailsJa);
+            test::RequireNear(clipped.Value().parts.front().volumeMm3, 6., 1e-7, "the remaining side also stops at its first boundary");
+        }
+        kernel::ClearShapeCache();
+    }
+}
+
 KACHA_V2_TEST(thicken_quality, focal_inside_a_trim_corner_stops_the_normal_sweep)
 {
     // x=.03u, z=u². Curvature for +Z exceeds 1/.01 near u=.03,

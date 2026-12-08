@@ -6,6 +6,8 @@
 
 「選択を出力・配置」に「部品ごとのSTL（ZIP）」を追加した。重点GUI4件で同名日本語部品、選択の絞り込み、線を混ぜた場合の既存ZIP保全、再試行、従来のSTL・STEP・部分出力を確認した。学校の実ER1左おでこの再読込コピーから生成したZIPには11,976面・1,240面の個別STLが入った。両方とも開放辺・非多様体辺・非多様体頂点が0で、従来の個別出力と全バイトが一致した。元の図面とモデル形状を照合した。全体検証と配布の照合は進行中。
 
+初回全体試験は198/200件。開発・配布GUIで、既存KCD2との結合試験が形式の選択肢数を5件に固定していたため、各5件が失敗した。試験は結合の表示名で形式を選ぶよう修正し、既存の結合6件とSTL出力4件に合格した。実ER1のプレビューと再出力を照合し、個別STLとZIPのハッシュは前回と一致した。
+
 ## 2026-12-09 検証済み統合ZIPを両PCへ公開共有
 
 状態: 完了。オーナーの両PC共有指示に基づき、既にWindows全体200件・開発版と配布版の画面各1,189件を通して自宅へ導入した、ソース `b37553542bbe6697ab4e55bac747df84921ef802` の既存ZIPを再ビルド・再圧縮せず公開した。[統合プレリリース](https://github.com/tatata93/kachakachaCAD/releases/tag/v0.1.0-20261209-integrated-preview1)、[Windows ZIP](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/kachakachaCAD-windows-x64.zip)、[SHA-256一覧](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/SHA256SUMS.txt) を提供する。新しい版別タグは検証済みコミットへ固定し、既存タグ・main・既存版を変更していない。

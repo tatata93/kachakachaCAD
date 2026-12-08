@@ -43,6 +43,7 @@
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
+#include <gp_Ax3.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Circ.hxx>
 #include <Geom_CylindricalSurface.hxx>
@@ -163,6 +164,34 @@ KACHA_V2_TEST(thicken_quality, centered_thickness_keeps_the_unoccupied_half)
                 "a fully occupied side identifies both solid stops");
         }
         if (face.IsSame(flat)) {
+            const auto rotatedStops = [&](double z, double depth) {
+                const gp_Pln left(gp_Ax3({5, 10, z}, {0, 0, 1}, {0, -1, 0}));
+                const gp_Pln right(gp_Ax3({10, 0, z}, {0, 0, -1}, {0, 1, 0}));
+                return std::vector{blocker(BRepBuilderAPI_MakeFace(left, 0, 10, -5, 0).Face(), depth),
+                    blocker(BRepBuilderAPI_MakeFace(right, 0, 10, -5, 0).Face(), depth)};
+            };
+            const auto coplanarStops = rotatedStops(0, .30);
+            const auto centered = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+                coplanarStops, tolerance, false);
+            Require(centered.HasValue() && centered.Value().parts.size() == 1,
+                "stops made on independent plane frames cover the same start: " + centered.FirstDiagnostic().detailsJa);
+            const auto& piece = centered.Value().parts.front();
+            test::RequireNear(piece.volumeMm3, 15., 1e-7, "independent plane frames leave the inward half");
+            Require(kernel::BuildStepForSelection({piece.handle}, 1e-6).HasValue(), "the remaining material exports to STEP");
+            Require(kernel::BuildBinaryStlForSelection({piece.handle}, .02).HasValue(), "the remaining material exports to closed STL");
+            const auto blocked = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside,
+                coplanarStops, tolerance, false);
+            const std::array stopIds{coplanarStops[0].owner, coplanarStops[1].owner};
+            Require(!blocked.HasValue() && std::ranges::is_permutation(blocked.FirstDiagnostic().entityIds, stopIds),
+                "coverage identifies both stops despite their different plane frames");
+            const auto delayed = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside,
+                rotatedStops(.06, .30), tolerance, false);
+            Require(delayed.HasValue() && delayed.Value().parts.size() == 1, delayed.FirstDiagnostic().detailsJa);
+            test::RequireNear(delayed.Value().parts.front().volumeMm3, 6., 1e-7, "a parallel face ahead leaves the material before contact");
+            const auto away = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside,
+                rotatedStops(0, -.30), tolerance, false);
+            Require(away.HasValue() && away.Value().parts.size() == 1, away.FirstDiagnostic().detailsJa);
+            test::RequireNear(away.Value().parts.front().volumeMm3, 15., 1e-7, "solids on the opposite side leave the requested thickness");
             const std::vector gapped{blocker(region(0., .30), .30), blocker(region(.70, 1.), .30)};
             const auto gap = kernel::ThickenPartsUntilContact(source, .15, ThicknessPlacement::Outside, gapped, tolerance, false);
             Require(gap.HasValue() && gap.Value().parts.size() == 1,

@@ -146,7 +146,7 @@ std::vector<gp_Pln> SweepEntrancePlanes(const TopoDS_Shape& stock, const gp_Vec*
 }
 
 bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
-    const std::vector<gp_Pln>& starts, double tolerance)
+    std::span<const gp_Pln> starts, double tolerance)
 {
     const auto plane = IncomingPlane(stop, travel);
     return plane && std::any_of(starts.begin(), starts.end(), [&](const auto& start) {
@@ -1036,10 +1036,18 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
     if (!faces.More()) return std::nullopt;
     const auto start = TopoDS::Face(faces.Current());
     faces.Next();
-    if (faces.More()) return std::nullopt;
-    const auto startSurface = BRepAdaptor_Surface(start).GetType();
+    if (faces.More() || (start.Orientation() != TopAbs_FORWARD && start.Orientation() != TopAbs_REVERSED))
+        return std::nullopt;
+    const BRepAdaptor_Surface support(start);
+    const auto startSurface = support.GetType();
     const auto exterior = placement == fabrication::ThicknessPlacement::Outside
         ? TopAbs::Reverse(start.Orientation()) : start.Orientation();
+    const auto startPlane = startSurface == GeomAbs_Plane ? std::optional(support.Plane()) : std::nullopt;
+    gp_Vec planarTravel;
+    if (startPlane) {
+        planarTravel = gp_Vec(startPlane->XAxis().Direction()).Crossed(gp_Vec(startPlane->YAxis().Direction()));
+        if (exterior == TopAbs_FORWARD) planarTravel.Reverse();
+    }
     Bnd_Box sourceBounds;
     BRepBndLib::Add(start, sourceBounds, false);
     std::string definition;
@@ -1054,15 +1062,23 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
         if (sourceBounds.IsOut(bounds)) continue;
         for (TopExp_Explorer boundary(obstacle, TopAbs_FACE); boundary.More(); boundary.Next()) {
             const auto patch = TopoDS::Face(boundary.Current());
-            if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) continue;
+            if (startPlane) {
+                if (patch.Orientation() != TopAbs_FORWARD && patch.Orientation() != TopAbs_REVERSED) continue;
+                const std::span<const gp_Pln> planes(&startPlane.value(), 1);
+                if (!OnOccupiedEntrance(patch, planarTravel, planes, Precision::Confusion())) continue;
+            } else if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) {
+                continue;
+            }
             if (start.IsSame(patch)) {
                 owners.clear();
                 AddContactOwner(owners, target.owner);
                 return owners;
             }
-            if (definition.empty()) definition = SurfaceDefinition(start);
-            if (definition != SurfaceDefinition(patch)) continue;
-            // Subtract only trimmed patches on the exact support. Several solids may
+            if (!startPlane) {
+                if (definition.empty()) definition = SurfaceDefinition(start);
+                if (definition != SurfaceDefinition(patch)) continue;
+            }
+            // Subtract trimmed patches on the coincident support. Several solids may
             // cover the source together, and any face left over still admits material.
             BRepAlgoAPI_Cut leftover;
             if (!Perform(leftover, uncovered, patch) || leftover.Shape().IsNull()) continue;

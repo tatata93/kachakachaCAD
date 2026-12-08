@@ -510,6 +510,7 @@ bool ExplorerOwnerLatency(V2MainWindow& w)
 }
 
 std::vector<SelfTestCase> ExplorerUpdateCases();
+std::vector<SelfTestCase> TreeViewStateCases();
 std::vector<SelfTestCase> ExplorerCases()
 {
     std::vector<SelfTestCase> cases={
@@ -523,6 +524,7 @@ std::vector<SelfTestCase> ExplorerCases()
         {"HP-XP explorer and viewport two-point directions", CaseExplorerDirection},
     };
     const auto updates=ExplorerUpdateCases();cases.insert(cases.end(),updates.begin(),updates.end());
+    const auto saved=TreeViewStateCases();cases.insert(cases.end(),saved.begin(),saved.end());
     if(qEnvironmentVariableIsSet("KACHACAD_EXPLORER_OWNER_INPUT"))cases.push_back({"HP-XP-OWNER actual explorer latency and checkbox position",ExplorerOwnerLatency});
     return cases;
 }

@@ -127,8 +127,7 @@ void V2EntityTree::BeginRebuild(const QString& documentId) {
 void V2EntityTree::EndRebuild() {
     QItemSelection selected;
     for(QTreeWidgetItemIterator it(this); *it; ++it) {
-        const auto key=KeyOf(*it);const auto found=expanded_.find(key);
-        (*it)->setExpanded(found==expanded_.end() || found->second);
+        const auto key=KeyOf(*it);
         rows_.insert_or_assign(key,QPersistentModelIndex(indexFromItem(*it)));
         if(selectedKeys_.contains(key)) {
             const auto index=indexFromItem(*it);selected.select(index,index);
@@ -136,6 +135,12 @@ void V2EntityTree::EndRebuild() {
     }
     selectionModel()->select(selected,QItemSelectionModel::ClearAndSelect|QItemSelectionModel::Rows);
     if(auto* item=FindKey(currentKey_))setCurrentItem(item,0,QItemSelectionModel::NoUpdate);
+    // Qt reveals a restored current row by expanding its parents. Restore the
+    // user's folds after that selection, including folds above the current row.
+    for(QTreeWidgetItemIterator it(this); *it; ++it) {
+        const auto found=expanded_.find(KeyOf(*it));
+        (*it)->setExpanded(found==expanded_.end() || found->second);
+    }
     RefreshAccessibleLayout();
     verticalScrollBar()->setValue(scroll_);
 }
@@ -146,6 +151,28 @@ void V2EntityTree::RefreshAccessibleLayout() {
     InvalidateAccessibleRows(*this);
     QTreeWidget::doItemsLayout();
     InvalidateAccessibleRows(*this);
+}
+std::map<QString,bool> V2EntityTree::ExpansionState() const {
+    std::map<QString,bool> state;
+    for(QTreeWidgetItemIterator it(const_cast<V2EntityTree*>(this));*it;++it) {
+        const auto key=KeyOf(*it);
+        if(key.isEmpty()||!HasExpansionState(*it))continue;
+        const auto before=beforeFilter_.find(key);
+        state[key]=!filter_.isEmpty()&&before!=beforeFilter_.end()?before->second:(*it)->isExpanded();
+    }
+    return state;
+}
+void V2EntityTree::RestoreExpansionState(const std::map<QString,bool>& state) {
+    const QSignalBlocker block(this);
+    const bool updates=updatesEnabled();setUpdatesEnabled(false);
+    expanded_=state;beforeFilter_.clear();filter_.clear();
+    for(QTreeWidgetItemIterator it(this);*it;++it) {
+        const auto key=KeyOf(*it);
+        if(key.isEmpty()||!HasExpansionState(*it))continue;
+        const auto saved=state.find(key);
+        (*it)->setExpanded(saved==state.end()||saved->second);
+    }
+    RefreshAccessibleLayout();setUpdatesEnabled(updates);
 }
 bool V2EntityTree::BeginFilter(const QString& term) {
     if(term==filter_)return false;

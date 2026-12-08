@@ -1,4 +1,6 @@
 #include "V2DocumentOpen.h"
+#include "V2EntityTree.h"
+#include "V2TreeViewState.h"
 #include "V2WireOcclusion.h"
 #include "V2Autosave.h"
 #include "V2ToolSelection.h"
@@ -308,6 +310,7 @@ kachakacha::v2::io::DocumentFile V2DocumentOpen::FileForSave(V2MainWindow& windo
     if (DocumentGrid(&file.uiState) || (defaultPlane && window.activeWorkPlaneId_ != *defaultPlane)
         || !onTop || !V2WireThroughEnabled(window.Viewport()) || !SameGrid(choice, RestoreGrid(window, nullptr)))
         StoreGrid(file.uiState, choice, window.activeWorkPlaneId_, onTop, V2WireThroughEnabled(window.Viewport()));
+    if(window.entityTree_)V2TreeViewState::Store(file.uiState,*window.entityTree_);
     return file;
 }
 bool V2DocumentOpen::Adopt(V2MainWindow& w,kachakacha::v2::document::DocumentSnapshot snapshot,
@@ -365,6 +368,10 @@ bool V2DocumentOpen::Adopt(V2MainWindow& w,kachakacha::v2::document::DocumentSna
         V2SetWireThrough(*w.viewport_,wireThrough);
         w.gridDock_->SetChoice(w.CurrentGridChoice(), true);
         w.AdoptCurrentDocument(bool(install));
+        if(w.entityTree_) {
+            V2TreeViewState::Restore(*w.entityTree_,uiState);
+            w.ApplyEntityTreeFilter();
+        }
     }
     timing.Mark("adopt-ui");
     if(!IsWorker()){

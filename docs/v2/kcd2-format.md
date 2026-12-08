@@ -103,6 +103,12 @@ meta/thumbnail.png
 
 `revision` は保存時のDocument revisionであり、読込後に0へ戻さない。
 
+左ペインの展開状態は任意の `uiState.extensions["kachakacha.tree"].collapsedKeys` に
+安定した行キーの文字列配列で保存する。グループはUUID、種類見出しは親キーと種類番号で識別し、
+表示名と可視状態へ依存しない。記録のない行は展開を既定とする。検索による一時展開は保存せず、
+折り畳んだ親の下にある行の状態も保持する。状態の欠損・不正な型・存在しない行はモデルを変更せず無視する。
+モデルの履歴へ入れず、ほかのUI拡張を保持する。既定状態の旧図面には新しいキーを必須としない。
+
 grid subdivisionは `none | half | third | quarter`。visible=trueではworkPlaneIdを必須とする。
 `originUvMm` は指定WorkPlaneの局所座標であり、
 画面では評価済みXYZも併記する。major spacingはfiniteな正値とする。WorkPlaneが動けばUVを保って追従し、

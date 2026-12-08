@@ -38,6 +38,8 @@ public:
     static QString KeyOf(const QTreeWidgetItem* item);
     void BeginRebuild(const QString& documentId);
     void EndRebuild();
+    std::map<QString, bool> ExpansionState() const;
+    void RestoreExpansionState(const std::map<QString, bool>& state);
     void RegisterAppendedRow(QTreeWidgetItem* item);
     // Call after changing row structure/visibility, outside accessibility queries.
     void RefreshAccessibleLayout();

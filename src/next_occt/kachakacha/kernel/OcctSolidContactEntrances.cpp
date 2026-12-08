@@ -1,19 +1,33 @@
 #include "kachakacha/kernel/OcctContactStopDetail.h"
 
 #ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/kernel/OcctShapeCache.h"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
+#include <BRepBndLib.hxx>
+#include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
+#include <Bnd_Box.hxx>
+#include <GeomTools.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <Precision.hxx>
 #include <TopAbs.hxx>
+#include <TopAbs_Orientation.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
+#include <gp_Cylinder.hxx>
+#include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
+#include <sstream>
 
 namespace kachakacha::v2::kernel::detail {
 namespace {
@@ -66,7 +80,130 @@ TopoDS_Shape SourceComponents(const TopoDS_Shape& cut, const TopoDS_Face& start,
     return MaterialPieces(rooted);
 }
 
+std::string SurfaceDefinition(const TopoDS_Face& face)
+{
+    std::ostringstream definition;
+    GeomTools::Write(BRep_Tool::Surface(face), definition);
+    return definition.str();
+}
+
+bool OnSameCylinderSide(const gp_Cylinder& start, TopAbs_Orientation exterior, const TopoDS_Face& patch)
+{
+    const BRepAdaptor_Surface surface(patch);
+    const auto orientation = patch.Orientation();
+    if (surface.GetType() != GeomAbs_Cylinder || (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED))
+        return false;
+    const auto stop = surface.Cylinder();
+    const bool startPointsOut = start.Direct() == (exterior == TopAbs_FORWARD);
+    const bool stopPointsOut = stop.Direct() == (orientation == TopAbs_FORWARD);
+    return startPointsOut == stopPointsOut
+        && std::abs(start.Radius() - stop.Radius()) <= Precision::Confusion()
+        && start.Axis().Direction().IsParallel(stop.Axis().Direction(), Precision::Angular())
+        && gp_Lin(start.Axis()).Distance(stop.Location()) <= Precision::Confusion();
+}
+
 } // namespace
+
+// A cap pointing against the motion marks material that the sweep enters.
+std::optional<gp_Pln> IncomingPlane(const TopoDS_Face& face, const gp_Vec& travel)
+{
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) return {};
+    const auto plane = surface.Plane();
+    auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+    if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+    return normal.Dot(travel) < -travel.Magnitude() * 1e-10 ? std::optional(plane) : std::nullopt;
+}
+
+bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
+    std::span<const gp_Pln> starts, double tolerance)
+{
+    const auto plane = IncomingPlane(stop, travel);
+    return plane && std::any_of(starts.begin(), starts.end(), [&](const auto& start) {
+        return start.Axis().Direction().IsParallel(plane->Axis().Direction(), 1e-10)
+            && start.Distance(plane->Location()) <= tolerance;
+    });
+}
+
+std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
+    const std::vector<ContactStopTarget>& targets)
+{
+    TopExp_Explorer faces(source, TopAbs_FACE);
+    if (!faces.More()) return std::nullopt;
+    const auto start = TopoDS::Face(faces.Current());
+    faces.Next();
+    if (faces.More() || (start.Orientation() != TopAbs_FORWARD && start.Orientation() != TopAbs_REVERSED))
+        return std::nullopt;
+    const BRepAdaptor_Surface support(start);
+    const auto startSurface = support.GetType();
+    const auto exterior = placement == fabrication::ThicknessPlacement::Outside
+        ? TopAbs::Reverse(start.Orientation()) : start.Orientation();
+    const auto startPlane = startSurface == GeomAbs_Plane ? std::optional(support.Plane()) : std::nullopt;
+    const auto startCylinder = startSurface == GeomAbs_Cylinder ? std::optional(support.Cylinder()) : std::nullopt;
+    gp_Vec planarTravel;
+    if (startPlane) {
+        planarTravel = gp_Vec(startPlane->XAxis().Direction()).Crossed(gp_Vec(startPlane->YAxis().Direction()));
+        if (exterior == TopAbs_FORWARD) planarTravel.Reverse();
+    }
+    Bnd_Box sourceBounds;
+    BRepBndLib::Add(start, sourceBounds, false);
+    std::string definition;
+    TopoDS_Shape uncovered = start;
+    std::optional<double> uncoveredArea;
+    std::vector<base::EntityId> owners;
+    for (const auto& target : targets) {
+        TopoDS_Shape obstacle;
+        if (!LookupShape(target.shape, obstacle) || !OnlySolid(obstacle)) continue;
+        // An individually selected boundary can stop at the start as well.
+        // Keep its orientation in the solid and examine only that face.
+        if (target.face) {
+            NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+            TopExp::MapShapes(obstacle, TopAbs_FACE, faces);
+            if (*target.face >= static_cast<std::size_t>(faces.Extent())) continue;
+            obstacle = faces(static_cast<int>(*target.face) + 1);
+        }
+        Bnd_Box bounds;
+        BRepBndLib::Add(obstacle, bounds, false);
+        if (sourceBounds.IsOut(bounds)) continue;
+        for (TopExp_Explorer boundary(obstacle, TopAbs_FACE); boundary.More(); boundary.Next()) {
+            const auto patch = TopoDS::Face(boundary.Current());
+            if (startPlane) {
+                if (patch.Orientation() != TopAbs_FORWARD && patch.Orientation() != TopAbs_REVERSED) continue;
+                const std::span<const gp_Pln> planes(&startPlane.value(), 1);
+                if (!OnOccupiedEntrance(patch, planarTravel, planes, Precision::Confusion())) continue;
+            } else if (startCylinder) {
+                if (!OnSameCylinderSide(*startCylinder, exterior, patch)) continue;
+            } else if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) {
+                continue;
+            }
+            if (start.IsSame(patch)) {
+                owners.clear();
+                AddContactOwner(owners, target.owner);
+                return owners;
+            }
+            if (!startPlane && !startCylinder) {
+                if (definition.empty()) definition = SurfaceDefinition(start);
+                if (definition != SurfaceDefinition(patch)) continue;
+            }
+            // Subtract trimmed patches on the coincident support. Several solids may
+            // cover the source together, and any face left over still admits material.
+            BRepAlgoAPI_Cut leftover;
+            if (!Perform(leftover, uncovered, patch) || leftover.Shape().IsNull()) continue;
+            if (!TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More()) {
+                AddContactOwner(owners, target.owner);
+                return owners;
+            }
+            if (!uncoveredArea) uncoveredArea = detail::Area(uncovered);
+            const double remainingArea = detail::Area(leftover.Shape());
+            if (remainingArea < *uncoveredArea) {
+                uncovered = leftover.Shape();
+                uncoveredArea = remainingArea;
+                AddContactOwner(owners, target.owner);
+            }
+        }
+    }
+    return std::nullopt;
+}
 
 std::optional<TopoDS_Shape> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,
     const SolidContactSet& contacts, double signedThickness, double tolerance,

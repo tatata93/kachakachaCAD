@@ -693,7 +693,8 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedToCurved)
 
 KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedSourceAlreadyBoundsTheTargetSolid)
 {
-    const auto source = kernel::StoreShape(TestFace(ShapeKind::Curved,0,10,0));
+    const auto guide = TestFace(ShapeKind::Curved,0,10,0);
+    const auto source = kernel::StoreShape(guide);
     const geometry::GeometryTolerance tolerance;
     const auto extrusion = kernel::BuildSurfaceExtrude(source,{0,0,1},0,.30,tolerance);
     Require(extrusion.HasValue(), FailureOf(extrusion));
@@ -701,14 +702,38 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedSourceAlreadyBoundsTheTargetSoli
     Require(frozen.HasValue(), FailureOf(frozen));
     const auto obstacle = kernel::RestoreOutputShape(frozen.Value());
     Require(obstacle.HasValue(), FailureOf(obstacle));
+    TopoDS_Shape obstacleShape;
+    Require(kernel::LookupShape(obstacle.Value(),obstacleShape),"reopened solid");
+    NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(obstacleShape,TopAbs_FACE,faces);
+    std::optional<std::size_t> entrance;
+    for (int i = 1; i <= faces.Extent(); ++i) {
+        BRepAlgoAPI_Common common(guide,faces(i));
+        if (common.IsDone() && !common.HasErrors()
+            && TopExp_Explorer(common.Shape(),TopAbs_FACE).More()) {
+            Require(!entrance.has_value(),"only one boundary coincides with the source");
+            entrance = static_cast<std::size_t>(i - 1);
+        }
+    }
+    Require(entrance.has_value(),"source cap is selectable after reopening");
     using fabrication::ThicknessPlacement;
-    const auto occupied = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Outside,
-        {{obstacle.Value(),{}}},tolerance,false);
-    Require(!occupied.HasValue() && FailureOf(occupied).find("残る部分がありません")!=std::string::npos,
-        "the entire starting face points into an existing solid");
-    const auto opposite = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Inside,
-        {{obstacle.Value(),{}}},tolerance,false);
-    Require(opposite.HasValue(), FailureOf(opposite));
+    for (const auto face : {std::optional<std::size_t>{},entrance}) {
+        const std::vector<kernel::ContactStopTarget> targets{{obstacle.Value(),face}};
+        const auto occupied = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Outside,
+            targets,tolerance,false);
+        Require(!occupied.HasValue() && FailureOf(occupied).find("残る部分がありません")!=std::string::npos,
+            "the chosen solid boundary blocks the entire starting face");
+        const auto opposite = kernel::ThickenUntilContact(source,.15,ThicknessPlacement::Inside,
+            targets,tolerance,false);
+        Require(opposite.HasValue(), FailureOf(opposite));
+        const auto centered = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Centered,
+            targets,tolerance,false);
+        Require(centered.HasValue(), FailureOf(centered));
+        const auto insideBrep = kernel::CaptureOutputShape(opposite.Value().handle);
+        const auto centeredBrep = kernel::CaptureOutputShape(centered.Value().handle);
+        Require(insideBrep.HasValue() && centeredBrep.HasValue()
+            && insideBrep.Value() == centeredBrep.Value(), "centered thickness retains exactly the opposite half");
+    }
     const auto coincidentGuide = kernel::ThickenUntilContact(source,.3,ThicknessPlacement::Outside,
         {{source,{}}},tolerance,false);
     Require(coincidentGuide.HasValue(), FailureOf(coincidentGuide));

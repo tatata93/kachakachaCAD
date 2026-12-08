@@ -2,7 +2,11 @@
 
 ## 2026-12-09 検証済み統合ZIPを両PCへ公開共有
 
-状態: 進行中。オーナーの両PC共有指示に基づく学校側からの配布依頼を受領した。既にWindows全体200件・開発版と配布版の画面各1,189件を通し、自宅へ導入したソース `b37553542` の既存ZIP（SHA-256 `2c2da5c7555cac7fddd331a77023b00670b7340625b0d13fc71c418cd9811633`）を再ビルド・再圧縮せず、既存GitHubリポジトリの統合プレリリースとして公開する。原図・私用の受入モデル・出力・操作ログを公開対象から外し、配布ZIPと検査票だけを添付する。標準同梱サンプルと既存説明書は保持する。公開後のタグ参照・添付ダイジェスト・再取得ZIPとEXEを照合し、学校が取得できるURLと自宅の起動リンクを記録する。既存版・使用中のCAD・原図を保持し、同じ試験を重ねて起動しない。
+状態: 完了。オーナーの両PC共有指示に基づき、既にWindows全体200件・開発版と配布版の画面各1,189件を通して自宅へ導入した、ソース `b37553542bbe6697ab4e55bac747df84921ef802` の既存ZIPを再ビルド・再圧縮せず公開した。[統合プレリリース](https://github.com/tatata93/kachakachaCAD/releases/tag/v0.1.0-20261209-integrated-preview1)、[Windows ZIP](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/kachakachaCAD-windows-x64.zip)、[SHA-256一覧](https://github.com/tatata93/kachakachaCAD/releases/download/v0.1.0-20261209-integrated-preview1/SHA256SUMS.txt) を提供する。新しい版別タグは検証済みコミットへ固定し、既存タグ・main・既存版を変更していない。
+
+公開後のタグ参照、添付2ファイルのサーバーダイジェスト、公開URLから再取得したZIPのCRCとSHA-256、格納EXEのSHA-256を照合した。ZIPは76,784,884バイト、SHA-256 `2c2da5c7555cac7fddd331a77023b00670b7340625b0d13fc71c418cd9811633`、EXEは `e5c85adabccb677c55efcbaa1a66220098ea05bc3b9f476335274d5437c64fc9`。私用のER1・ER2原図、受入コピー、私用のSTL・STEP・操作ログを公開していない。同梱4モデルは既存の標準サンプルだけで、既存説明書も保持した。未解決のおでこ条件、体積評価差、接する複数部品の一括STLの制限を公開説明へ記載した。
+
+同じバイト列の既存Windows検証と通常起動の証拠を再利用し、ビルド・CAD起動・同じ試験を重ねて実行していない。自宅の版別起動リンクのハッシュと参照先を再照合した。既存版・作業中CAD・原図は保持。公開照合票は `out/integration-all-fixes-20261209/publication/publication-proof.json` と版別フォルダーの `github-publication.json`。
 
 ## 2026-12-09 左ペインの展開状態を図面へ保存
 

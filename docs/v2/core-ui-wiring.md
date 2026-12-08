@@ -40,6 +40,7 @@ V2 は「幾何は core、画面は薄く」という作りにしてある。
 | `kernel/OcctFabricationTrim.h` | トリム曲面を実外周内の単一区間へ対応させる | **実行時は接続済み。**`FabricationEvaluatorOf` の分離実装 `OcctFabricationSampling.cpp` から呼ぶ。走査は公開 `OcctFaceQuery.h` と同名の `.cpp` しか辿らないため分離実装の呼出を検出できない。UIへ内部ヘッダを直接公開しない |
 | `kernel/OcctPlanarExtrudeClosure.h` | 元曲面が終端平面に接する押し出しの内部閉鎖処理 | **実行時は接続済み。**通常の押し出しUI → `BuildExtrudeToFace` の分離実装 `OcctExtrudeToFace.cpp` → この補助へ到達する。公開宣言は `OcctSurfaceExtrude.h` にあり、同名でない分離 `.cpp` を走査が辿れない。実UI109/110と保存再読込・STEPで確認済み。内部のOCCT型をUIへ公開するためのincludeは追加しない |
 | `kernel/OcctContactBandContours.h` | 曲面の厚みの開始位置を横切る有限平面上に切断境界を作る | **実行時は接続済み。** 厚みの接触停止から `OcctContactThickness.cpp` と `OcctNearPlanarContact.cpp` を経て呼ぶ。ヘッダはカーネル内で使用する |
+| `kernel/OcctFittedContactPaths.h` | 補正した面に対応する厚みの進行経路と接触停止の切断工具を作る | **実行時は接続済み。** 通常の厚み操作から `OcctContactStop.cpp` と `OcctFittedThicknessContact.cpp` を経て呼ぶ。ヘッダはカーネル内で使用する |
 
 ### 繋いだもの
 

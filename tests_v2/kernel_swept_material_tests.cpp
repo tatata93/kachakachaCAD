@@ -13,6 +13,7 @@
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -160,6 +161,60 @@ KACHA_V2_TEST(swept_material, centered_thickness_stops_on_coincident_cylinders_w
     CheckVolumeAndExports(shape, volume(radius, radius + .06));
     kernel::ReleaseShape(part.handle);
     kernel::ReleaseShape(later.shape);
+    kernel::ReleaseShape(source);
+}
+
+KACHA_V2_TEST(swept_material, centered_thickness_joins_material_across_a_split_half)
+{
+    using fabrication::ThicknessPlacement;
+    constexpr double amount = .30, sampleHeight = .075;
+    const auto face = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(), gp_Dir(0, 0, 1)), 0, 10, 0, 10).Face();
+    const auto source = kernel::StoreShape(face);
+    base::DeterministicIdGenerator ids;
+    const auto band = [&](double bottom, double top) {
+        return kernel::ContactStopTarget{kernel::StoreShape(BRepPrimAPI_MakeBox({4, -1, bottom}, {6, 11, top}).Solid()),
+            {}, ids.NextTyped<base::IdKind::Entity>()};
+    };
+    const auto contains = [](const TopoDS_Shape& solid, double x, double z) {
+        return BRepClass3d_SolidClassifier(solid, gp_Pnt(x, 5, z), 1e-7).State() == TopAbs_IN;
+    };
+    for (const double side : {1., -1.}) {
+        const auto stop = band(std::min(0., side), std::max(0., side));
+        const auto built = kernel::ThickenUntilContact(source, amount, ThicknessPlacement::Centered, {stop}, {}, false);
+        Require(built.HasValue(), "the complete half connects the pieces on the stopped half: " + built.FirstDiagnostic().detailsJa);
+        TopoDS_Shape shape;
+        Require(kernel::LookupShape(built.Value().handle, shape), "the joined part is stored");
+        CheckVolumeAndExports(shape, 27.);
+        Require(!contains(shape, 5, side * sampleHeight) && contains(shape, 5, -side * sampleHeight),
+            "the band stops only the material on the occupied side");
+        for (const double x : {2., 8.})
+            Require(contains(shape, x, sampleHeight) && contains(shape, x, -sampleHeight),
+                "both ends have the requested centered thickness");
+        kernel::ReleaseShape(built.Value().handle);
+        kernel::ReleaseShape(stop.shape);
+    }
+
+    const auto through = band(-1., 1.);
+    const auto pieces = kernel::ThickenPartsUntilContact(source, amount, ThicknessPlacement::Centered, {through}, {}, false);
+    Require(pieces.HasValue() && pieces.Value().parts.size() == 2,
+        "a band through both halves leaves two separate closed parts: " + pieces.FirstDiagnostic().detailsJa);
+    bool hasLeft = false, hasRight = false;
+    for (const auto& part : pieces.Value().parts) {
+        TopoDS_Shape shape;
+        Require(kernel::LookupShape(part.handle, shape), "the separate part is stored");
+        CheckVolumeAndExports(shape, 12.);
+        const bool left = contains(shape, 2, sampleHeight) && contains(shape, 2, -sampleHeight);
+        const bool right = contains(shape, 8, sampleHeight) && contains(shape, 8, -sampleHeight);
+        Require(left != right && !contains(shape, 5, sampleHeight) && !contains(shape, 5, -sampleHeight),
+            "each part spans both sides of the source with no material in the stop band");
+        hasLeft |= left;
+        hasRight |= right;
+        kernel::ReleaseShape(part.handle);
+    }
+    Require(hasLeft && hasRight, "both sides of the through band survive");
+    const auto single = kernel::ThickenUntilContact(source, amount, ThicknessPlacement::Centered, {through}, {}, false);
+    Require(!single.HasValue(), "single-part callers reject material disconnected after both halves are combined");
+    kernel::ReleaseShape(through.shape);
     kernel::ReleaseShape(source);
 }
 

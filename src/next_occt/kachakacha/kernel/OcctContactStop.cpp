@@ -1333,7 +1333,9 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
         if (correctedTargets && correctedTargets->hasSolid)
             return TrimAtContacts(shape,source,correctedTravel,correctedTargets->targets,linear);
     }
-    const bool splitResult = separate && !correct && !std::holds_alternative<RadialSweep>(sweep);
+    // The other half of a centered planar thickness can connect these pieces.
+    const bool deferConnectivityCheck = travel && !oneSided;
+    const bool splitResult = (separate || deferConnectivityCheck) && !correct && !std::holds_alternative<RadialSweep>(sweep);
     const auto handling = splitResult ? ContactHandling::TrimAndSeparate : ContactHandling::Trim;
     detail::GuideJunctionRepair repair;
     if (travel && oneSided && !correct) {
@@ -1483,10 +1485,12 @@ base::Result<detail::StoppedShape> detail::BuildStoppedThicknessShape(modeling::
     result.verifiedVolumeMm3.reset();
     if (!other.shape.IsNull()) {
         BRepAlgoAPI_Fuse fuse;
-        if (!Perform(fuse, result.shape, other.shape) || !OnlySolid(fuse.Shape()))
+        if (!Perform(fuse, result.shape, other.shape) || !TopExp_Explorer(fuse.Shape(), TopAbs_SOLID).More())
             return Result::Failure(ContactFailure("両側の厚みを閉じた部品へ結合できません。", result.contactOwners));
-        result.shape = *OnlySolid(fuse.Shape());
+        result.shape = MaterialPieces(fuse.Shape());
     }
+    if (!separate && !OnlySolid(result.shape))
+        return Result::Failure(ContactFailure("接触停止後の材料が複数に分かれるため、一つの部品として確定できません。", result.contactOwners));
     return Result::Success(std::move(result));
 }
 #endif

@@ -32,6 +32,7 @@
 #include <cmath>
 #include <iomanip>
 #include <sstream>
+#include <tuple>
 
 namespace kachakacha::v2::kernel::detail {
 namespace {
@@ -39,6 +40,7 @@ namespace {
 struct Target {
     TopoDS_Shape shape;
     base::EntityId owner;
+    std::optional<std::size_t> face;
 };
 
 std::optional<std::vector<Target>> ReadTargets(const std::vector<ContactStopTarget>& requested)
@@ -54,8 +56,12 @@ std::optional<std::vector<Target>> ReadTargets(const std::vector<ContactStopTarg
             shape=faces(static_cast<int>(*target.face)+1);
         }
         if (shape.ShapeType()!=TopAbs_SOLID && TopExp_Explorer(shape,TopAbs_SOLID).More()) return {};
-        result.push_back({shape,target.owner});
+        result.push_back({shape,target.owner,target.face});
     }
+    // Sequential Boolean cuts can partition the same boundary differently when their order changes.
+    std::stable_sort(result.begin(), result.end(), [](const Target& a, const Target& b) {
+        return std::tie(a.owner, a.face) < std::tie(b.owner, b.face);
+    });
     return result;
 }
 

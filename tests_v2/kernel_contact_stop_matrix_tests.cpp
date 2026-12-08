@@ -715,6 +715,56 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, CurvedSourceAlreadyBoundsTheTargetSoli
     kernel::ClearShapeCache();
 }
 
+KACHA_V2_TEST(kernel_contact_stop_matrix, CenteredThicknessKeepsTheUnoccupiedHalf)
+{
+    using fabrication::ThicknessPlacement;
+    const geometry::GeometryTolerance tolerance;
+    base::DeterministicIdGenerator ids;
+    for (const auto kind : {ShapeKind::Plane, ShapeKind::Curved}) {
+        const auto face = TestFace(kind, 0, 10, 0);
+        const auto source = kernel::StoreShape(face);
+        const auto blocker = [&](double height) {
+            const kernel::detail::ShapeGuard native{kernel::StoreShape(BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, height)).Shape())};
+            const auto frozen = kernel::CaptureOutputShape(native.handle);
+            Require(frozen.HasValue(), FailureOf(frozen));
+            const auto restored = kernel::RestoreOutputShape(frozen.Value());
+            Require(restored.HasValue(), FailureOf(restored));
+            return kernel::ContactStopTarget{restored.Value(), {}, ids.NextTyped<base::IdKind::Entity>()};
+        };
+        const std::vector occupied{blocker(.30), blocker(-.30)};
+        for (const auto opposite : {ThicknessPlacement::Inside, ThicknessPlacement::Outside}) {
+            const std::vector target{occupied[opposite == ThicknessPlacement::Inside ? 0 : 1]};
+            const auto expected = kernel::ThickenUntilContact(source, .15, opposite, target, tolerance, false);
+            Require(expected.HasValue(), FailureOf(expected));
+            const auto centered = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered, target, tolerance, false);
+            Require(centered.HasValue(), "an occupied half must leave the other half: " + FailureOf(centered));
+            Require(centered.Value().parts.size() == 1, "the unoccupied half is one closed part");
+            const auto& part = centered.Value().parts.front();
+            RequireNear(part.volumeMm3, expected.Value().volumeMm3, 1e-7, "the remaining half keeps its specified thickness");
+            const auto actual = kernel::CaptureOutputShape(part.handle);
+            const auto reference = kernel::CaptureOutputShape(expected.Value().handle);
+            Require(actual.HasValue() && reference.HasValue() && actual.Value() == reference.Value(),
+                "the surviving solid is the same as the corresponding one-sided thickness");
+            Require(kernel::BuildStepForSelection({part.handle}, 1e-6).HasValue(), "the surviving half exports to STEP");
+            Require(kernel::BuildBinaryStlForSelection({part.handle}, .02).HasValue(), "the surviving half exports to closed STL");
+        }
+        const auto fullyOccupied = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+            occupied, tolerance, false);
+        const std::array owners{occupied[0].owner, occupied[1].owner};
+        Require(!fullyOccupied.HasValue() && std::ranges::is_permutation(fullyOccupied.FirstDiagnostic().entityIds, owners),
+            "an occupied start on both sides rejects the operation and identifies both solids");
+
+        if (kind == ShapeKind::Plane) {
+            const auto cap = kernel::StoreShape(TestFace(ShapeKind::Plane, -1, 11, -.06));
+            const auto clipped = kernel::ThickenPartsUntilContact(source, .30, ThicknessPlacement::Centered,
+                {occupied.front(), {cap, {}}}, tolerance, false);
+            Require(clipped.HasValue() && clipped.Value().parts.size() == 1, FailureOf(clipped));
+            RequireNear(clipped.Value().parts.front().volumeMm3, 6., 1e-7, "the remaining side also stops at its first boundary");
+        }
+        kernel::ClearShapeCache();
+    }
+}
+
 KACHA_V2_TEST(kernel_contact_stop_matrix, SeveralFacesAndPartsAtDifferentDepths)
 {
     const auto source=TestFace(ShapeKind::Plane,0,10,0);

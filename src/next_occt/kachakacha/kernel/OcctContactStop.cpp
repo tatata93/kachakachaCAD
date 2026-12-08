@@ -1223,6 +1223,13 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
 {
     using Result = base::Result<StoppedShape>;
     if (const auto* start = FindOccupiedStart(source, placement, targets)) {
+        if (!oneSided) {
+            // For centered thickness, a proven empty half can leave material on the other side.
+            StoppedShape empty;
+            empty.changed = true;
+            AddContactOwner(empty.contactOwners, start->owner);
+            return Result::Success(std::move(empty));
+        }
         auto diagnostic = Failure("元の面全体から厚みを増やす側が既存部品に占有され、残る部分がありません。");
         if (!start->owner.IsNil()) diagnostic.entityIds.push_back(start->owner);
         return Result::Failure(std::move(diagnostic));
@@ -1409,19 +1416,25 @@ base::Result<detail::StoppedShape> detail::BuildStoppedThicknessShape(modeling::
         !centered, separate && !centered, correctionReport);
     if (!first.HasValue() || !centered) return first;
 
-    auto result = std::move(first.Value());
+    auto result = first.Value();
     const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
         fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, false, false, correctionReport);
     if (!second.HasValue()) return Result::Failure(second.Diagnostics());
-    for (const auto owner : second.Value().contactOwners) AddContactOwner(result.contactOwners, owner);
-    BRepAlgoAPI_Fuse fuse;
-    if (!Perform(fuse, result.shape, second.Value().shape) || !OnlySolid(fuse.Shape()))
-        return Result::Failure(ContactFailure("両側の厚みを閉じた部品へ結合できません。", result.contactOwners));
-    result.shape = *OnlySolid(fuse.Shape());
-    result.changed = result.changed || second.Value().changed;
-    result.relievedJunction = result.relievedJunction || second.Value().relievedJunction;
-    result.edgeProjectionBoundMm = std::max(result.edgeProjectionBoundMm, second.Value().edgeProjectionBoundMm);
+    auto other = second.Value();
+    if (result.shape.IsNull()) std::swap(result, other);
+    for (const auto owner : other.contactOwners) AddContactOwner(result.contactOwners, owner);
+    if (result.shape.IsNull())
+        return Result::Failure(ContactFailure("元の面の両側が既存部品に占有され、厚みを付ける部分がありません。", result.contactOwners));
+    result.changed = result.changed || other.changed;
+    result.relievedJunction = result.relievedJunction || other.relievedJunction;
+    result.edgeProjectionBoundMm = std::max(result.edgeProjectionBoundMm, other.edgeProjectionBoundMm);
     result.verifiedVolumeMm3.reset();
+    if (!other.shape.IsNull()) {
+        BRepAlgoAPI_Fuse fuse;
+        if (!Perform(fuse, result.shape, other.shape) || !OnlySolid(fuse.Shape()))
+            return Result::Failure(ContactFailure("両側の厚みを閉じた部品へ結合できません。", result.contactOwners));
+        result.shape = *OnlySolid(fuse.Shape());
+    }
     return Result::Success(std::move(result));
 }
 #endif

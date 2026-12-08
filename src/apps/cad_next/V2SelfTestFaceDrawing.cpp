@@ -313,8 +313,16 @@ bool CheckIntersectionAndDraw(V2MainWindow& w, Vector3 target)
             && (hover.snap->position - target).Length() < 1e-6)) return false;
     const auto revision = w.Session().GetDocument().Revision();
     const auto end = target + w.Viewport().WorkPlane().vAxis * -3.0 + w.Viewport().WorkPlane().uAxis * -2.0;
-    if (!Explain("画面内で交点と終点をクリックできる", ClickWorld(w, target) && ClickWorld(w, end))) return false;
-    if (!Explain("交点から線を確定", w.Session().GetDocument().Revision() == revision + 1)) return false;
+    const bool firstClick = ClickWorld(w, target);
+    const auto firstPlaced = w.Session().PlacedPointCount();
+    const auto firstStatus = w.StatusText();
+    if (!Explain("画面内で交点と終点をクリックできる", firstClick && ClickWorld(w, end))) return false;
+    const auto endAt = w.Viewport().Mapping().Project(end);
+    const auto diagnosis = QStringLiteral("交点から線を確定: before=%1 after=%2 placed=%3->%4 width=%5 pixelDelta=%6 first=%7 last=%8")
+        .arg(revision).arg(w.Session().GetDocument().Revision()).arg(firstPlaced).arg(w.Session().PlacedPointCount())
+        .arg(w.Viewport().VisibleWidthMm()).arg(endAt ? std::hypot(endAt->x-at->x, endAt->y-at->y) : -1)
+        .arg(firstStatus).arg(w.StatusText());
+    if (!Explain(diagnosis.toUtf8().constData(), w.Session().GetDocument().Revision() == revision + 1)) return false;
     const auto& snapshot = w.Session().GetDocument().Snapshot();
     for (auto it = snapshot.features.rbegin(); it != snapshot.features.rend(); ++it)
         if (const auto* wire = std::get_if<domain::CreateWireDefinition>(&it->definition))

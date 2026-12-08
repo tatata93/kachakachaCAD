@@ -312,22 +312,34 @@ bool CheckIntersectionAndDraw(V2MainWindow& w, Vector3 target)
     if (!Explain(detail.toUtf8().constData(), hover.snap && hover.snap->kind == modeling::SnapKind::Intersection
             && (hover.snap->position - target).Length() < 1e-6)) return false;
     const auto revision = w.Session().GetDocument().Revision();
-    const auto end = target + w.Viewport().WorkPlane().vAxis * -3.0 + w.Viewport().WorkPlane().uAxis * -2.0;
     const bool firstClick = ClickWorld(w, target);
     const auto firstPlaced = w.Session().PlacedPointCount();
     const auto firstStatus = w.StatusText();
+    // A fixed 3.6 mm step can remain inside the held intersection's pixel
+    // radius after the tool panel changes the viewport. Keep the endpoint
+    // outside that radius without changing snapping or the tested start point.
+    const auto offset = w.Viewport().WorkPlane().vAxis * -3.0 + w.Viewport().WorkPlane().uAxis * -2.0;
+    const auto startAt = w.Viewport().Mapping().Project(target);
+    const auto stepAt = w.Viewport().Mapping().Project(target + offset);
+    if (!startAt || !stepAt) return false;
+    const double span = std::hypot(stepAt->x-startAt->x, stepAt->y-startAt->y);
+    if (!(span > 0)) return false;
+    const double reach = w.Session().GetDocument().Snapshot().settings.tolerance.snapPickPx
+        + modeling::SnapSettings{}.holdMarginPx;
+    const auto end = target + offset * std::max(1.0, 2*reach/span);
     if (!Explain("画面内で交点と終点をクリックできる", firstClick && ClickWorld(w, end))) return false;
     const auto endAt = w.Viewport().Mapping().Project(end);
     const auto diagnosis = QStringLiteral("交点から線を確定: before=%1 after=%2 placed=%3->%4 width=%5 pixelDelta=%6 first=%7 last=%8")
         .arg(revision).arg(w.Session().GetDocument().Revision()).arg(firstPlaced).arg(w.Session().PlacedPointCount())
-        .arg(w.Viewport().VisibleWidthMm()).arg(endAt ? std::hypot(endAt->x-at->x, endAt->y-at->y) : -1)
+        .arg(w.Viewport().VisibleWidthMm()).arg(endAt ? std::hypot(endAt->x-startAt->x, endAt->y-startAt->y) : -1)
         .arg(firstStatus).arg(w.StatusText());
     if (!Explain(diagnosis.toUtf8().constData(), w.Session().GetDocument().Revision() == revision + 1)) return false;
     const auto& snapshot = w.Session().GetDocument().Snapshot();
     for (auto it = snapshot.features.rbegin(); it != snapshot.features.rend(); ++it)
         if (const auto* wire = std::get_if<domain::CreateWireDefinition>(&it->definition))
             return Explain("確定線の始点が実交点の座標に一致", !wire->segments.empty()
-                && (wire->segments.front().StartPoint() - target).Length() < 1e-6);
+                && (wire->segments.front().StartPoint() - target).Length() < 1e-6
+                && (wire->segments.back().EndPoint() - target).Length() > snapshot.settings.tolerance.modelLinearMm);
     return false;
 }
 

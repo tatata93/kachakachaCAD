@@ -393,7 +393,10 @@ void V2MainWindow::EndExtrudePreview(bool keepTool)
     viewport_->CancelBoxSelect();
     extrudeDock_->activeInput.reset();
     viewport_->CancelReferencePick();
-    if (!keepTool && extrudeDock_->ContactStop()) extrudeDock_->ContactStop()->Reset();
+    if (auto* contact = extrudeDock_->ContactStop()) {
+        if (keepTool) contact->SetDisplaySources({});
+        else contact->Reset();
+    }
     extrudeOutline_.clear();
     extrudeOutlines_.clear();
     // 留め置いた写しも捨てる。次の押し出しが前の入力で作られないように。

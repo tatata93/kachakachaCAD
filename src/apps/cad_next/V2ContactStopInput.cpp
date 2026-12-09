@@ -70,6 +70,7 @@ void V2ContactStopInput::Reset()
     const QSignalBlocker blocked(mode_);
     mode_->setCurrentIndex(0);
     picks_.clear();
+    displaySources_.clear();
     previewTargets_.clear();
     Refresh();
 }
@@ -107,21 +108,52 @@ void V2ContactStopInput::Refresh()
     role_->setVisible(specified);
     role_->arm->setChecked(armed_);
     QStringList names;
-    std::vector<V2Viewport::FaceRoleColor> colors;
     for (const auto& pick : picks_) {
         const auto* entity = window_.Session().GetDocument().FindEntity(pick.owner);
         auto label = entity ? QString::fromStdString(entity->displayName) : QStringLiteral("選び直してください");
         if (pick.face) label += QStringLiteral("：面 %1").arg(*pick.face + 1);
         names.push_back(label);
-        if (specified && entity) colors.push_back({pick.owner, pick.face, QColor(58, 200, 106), true});
     }
-    const bool showFaceColors = !colors.empty();
-    if (hasFaceColors_ || showFaceColors) window_.Viewport().SetFaceRoleColors(std::move(colors));
-    hasFaceColors_ = showFaceColors;
+    RefreshFaceRoles();
     role_->SetItems(names);
     role_->value->setToolTip(names.join(u'\n'));
     role_->value->setText(names.empty() ? QStringLiteral("未指定")
         : names.size() == 1 ? names.front() : QStringLiteral("%1件選択").arg(names.size()));
+}
+
+void V2ContactStopInput::SetDisplaySources(const Sources& sources)
+{
+    decltype(displaySources_) outlineFaces;
+    const auto& document = window_.Session().GetDocument();
+    for (const auto& source : sources) {
+        const auto* entity = document.FindEntity(source.owner);
+        if (entity && (source.face || entity->kind == domain::EntityKind::GuideSurface))
+            outlineFaces.emplace_back(source.owner, source.face);
+    }
+    if (outlineFaces == displaySources_) return;
+    displaySources_ = std::move(outlineFaces);
+    RefreshFaceRoles();
+}
+
+void V2ContactStopInput::RefreshFaceRoles()
+{
+    const auto& document = window_.Session().GetDocument();
+    std::vector<V2Viewport::FaceRoleColor> colors;
+    if (available_ && mode_->currentIndex() == 1)
+        for (const auto& pick : picks_)
+            if (document.FindEntity(pick.owner))
+                colors.push_back({pick.owner, pick.face, QColor(58, 200, 106), true});
+    const bool showFaceColors = !colors.empty();
+    if (hasFaceColors_ || showFaceColors) {
+        auto outlines = showFaceColors ? displaySources_ : decltype(displaySources_){};
+        std::erase_if(outlines, [&](const auto& source) {
+            return std::any_of(colors.begin(), colors.end(), [&](const auto& stop) {
+                return stop.entityId == source.first && (!stop.faceIndex || stop.faceIndex == source.second);
+            });
+        });
+        window_.Viewport().SetFaceRoleColors(std::move(colors), std::move(outlines));
+    }
+    hasFaceColors_ = showFaceColors;
 }
 
 void V2ContactStopInput::Arm()

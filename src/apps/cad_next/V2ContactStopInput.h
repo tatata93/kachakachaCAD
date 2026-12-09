@@ -4,6 +4,7 @@
 #include "kachakacha/kernel/OcctContactStop.h"
 #include <QWidget>
 #include <functional>
+#include <utility>
 
 class QComboBox;
 class V2MainWindow;
@@ -23,6 +24,7 @@ public:
     };
     using Sources = std::vector<Reference>;
     using Targets = std::vector<kachakacha::v2::kernel::ContactStopTarget>;
+    void SetDisplaySources(const Sources& sources);
     [[nodiscard]] kachakacha::v2::base::Result<Targets> Resolve(
         const Sources& sources) const;
     [[nodiscard]] kachakacha::v2::base::Diagnostic NameDiagnosticStops(
@@ -36,6 +38,7 @@ private:
     void Arm();
     void AcceptPick(const std::optional<kachakacha::v2::app::PickCandidate>& pick);
     void Refresh();
+    void RefreshFaceRoles();
     void Changed();
     [[nodiscard]] kachakacha::v2::modeling::KernelShapeHandle Shape(
         kachakacha::v2::base::EntityId id) const;
@@ -44,6 +47,7 @@ private:
     QComboBox* mode_ = nullptr;
     V2RoleInput* role_ = nullptr;
     std::vector<Reference> picks_;
+    std::vector<std::pair<kachakacha::v2::base::EntityId, std::optional<std::size_t>>> displaySources_;
     Targets previewTargets_;
     bool available_ = true;
     bool armed_ = false;

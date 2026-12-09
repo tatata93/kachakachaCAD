@@ -449,6 +449,9 @@ const std::unordered_set<kachakacha::v2::base::EntityId>& V2Viewport::MeshedEnti
 void V2Viewport::DrawDocument(QPainter& painter) const
 {
     const auto& scene = session_->Scene();
+    const bool hideRearWires=!V2WireThroughEnabled(*this)&&display_.shapesVisible;
+    if(hideRearWires)
+        V2BeginWireOcclusionFrame(*this,session_->GetDocument().Revision());
     // 作図中は、作図面の上にない線を薄くして、自分の線を見やすくする(V1 の #6)。
     const bool dimming = session_->DrawingPlaneOnly() && display_.dimOffPlaneLines
         && kachakacha::v2::app::UsesDrawingPlaneFocus(session_->CurrentTool());
@@ -466,12 +469,19 @@ void V2Viewport::DrawDocument(QPainter& painter) const
         if(!EntityShown(curve.entityId)||(curve.construction&&!display_.constructionVisible))return;
         QPainterPath path;
         bool started = false;
-        if(V2WireThroughEnabled(*this))AppendCurve(path,curve.segment,started);
-        else for(const auto& interval:V2VisibleWireIntervals(*this,curve.segment)) {
-            const auto pieces=kachakacha::v2::geometry::ExtractCurveRange(curve.segment,interval.first,interval.second);
-            if(pieces.HasValue())for(const auto& piece:pieces.Value()){
-                bool first=false;AppendCurve(path,piece,first);started|=first;
-            }
+        if(!hideRearWires)AppendCurve(path,curve.segment,started);
+        else {
+            path=V2OccludedWirePath(*this,curve.segment,[&](const V2WireIntervals& intervals){
+                QPainterPath visible;
+                for(const auto& interval:intervals) {
+                    const auto pieces=kachakacha::v2::geometry::ExtractCurveRange(curve.segment,interval.first,interval.second);
+                    if(pieces.HasValue())for(const auto& piece:pieces.Value()){
+                        bool first=false;AppendCurve(visible,piece,first);
+                    }
+                }
+                return visible;
+            });
+            started=!path.isEmpty();
         }
         if (!started) return;
         const bool entitySelected = selection.Entity(curve.entityId);

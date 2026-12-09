@@ -8,18 +8,43 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <map>
 
 namespace {
 using namespace kachakacha::v2;
+using Key = std::vector<std::uint64_t>;
+Key CurveKey(const geometry::CurveSegment& curve) {
+    Key key{std::uint64_t(curve.Kind())};
+    key.reserve(13+3*curve.ControlPoints().size());
+    const auto number=[&](double value){key.push_back(std::bit_cast<std::uint64_t>(value));};
+    const auto point=[&](const auto& p){number(p.x);number(p.y);number(p.z);};
+    point(curve.Center());point(curve.Normal());point(curve.ReferenceDirection());
+    number(curve.Radius());number(curve.StartAngleRad());number(curve.SweepAngleRad());
+    for(const auto& p:curve.ControlPoints())point(p);
+    return key;
+}
+void CountBuild(const V2Viewport& view,const char* name) {
+    auto& owner=const_cast<V2Viewport&>(view);
+    owner.setProperty(name,owner.property(name).toULongLong()+1);
+}
+struct WireProjection {
+    V2WireIntervals intervals;
+    QPainterPath path;
+    bool pathBuilt=false;
+};
 class Occlusion final : public QWidget {
 public:
-    explicit Occlusion(V2Viewport& view) : QWidget(&view) { hide(); }
+    explicit Occlusion(V2Viewport& view) : QWidget(&view) { setObjectName("wireOcclusionCache");hide(); }
     std::vector<std::uint64_t> key;
     std::unique_ptr<view::SurfaceRaster> raster;
+    std::map<Key,WireProjection> curves;
+    std::uint64_t documentRevision=0;
     void Prepare(const V2Viewport& v) {
         std::vector<std::uint64_t> next{v.ShapeViewRevision(),std::uint64_t(v.width()),std::uint64_t(v.height()),
             std::uint64_t(v.DisplaySettingsNow().shapesVisible)};
         for(double x:v.Mapping().matrix)next.push_back(std::bit_cast<std::uint64_t>(x));
+        next.push_back(std::bit_cast<std::uint64_t>(v.Mapping().widthPx));
+        next.push_back(std::bit_cast<std::uint64_t>(v.Mapping().heightPx));
         for(const auto& s:v.ShapeViews())next.push_back(v.EntityShown(s.entityId));
         if(next==key&&raster)return;
         raster=std::make_unique<view::SurfaceRaster>(v.width(),v.height());
@@ -27,6 +52,8 @@ public:
             for(const auto& t:s.mesh.triangles)
                 raster->Draw(t,v.Mapping(),view::ForwardOf(v.Orientation()),s.mesh.closed,0);
         key=std::move(next);
+        curves.clear();
+        CountBuild(v,"wireOcclusionDepthBuilds");
     }
     bool Visible(const V2Viewport& v,const geometry::Vector3& point) const {
         const auto screen=v.Mapping().Project(point);
@@ -49,18 +76,12 @@ public:
     }
 };
 Occlusion& Cache(const V2Viewport& view) {
-    for(auto* child:view.children())if(auto* state=dynamic_cast<Occlusion*>(child))return *state;
+    if(auto* state=view.findChild<QWidget*>("wireOcclusionCache",Qt::FindDirectChildrenOnly))
+        return *static_cast<Occlusion*>(state);
     return *new Occlusion(const_cast<V2Viewport&>(view));
 }
-}
-bool V2WireThroughEnabled(const V2Viewport& view) {
-    const auto value=view.property("wireThrough");return !value.isValid()||value.toBool();
-}
-void V2SetWireThrough(V2Viewport& view,bool enabled) {view.setProperty("wireThrough",enabled);view.update();}
-std::vector<std::pair<double,double>> V2VisibleWireIntervals(const V2Viewport& v,
-    const kachakacha::v2::geometry::CurveSegment& curve) {
+V2WireIntervals ComputeIntervals(const V2Viewport& v,const geometry::CurveSegment& curve,const Occlusion& cache) {
     if(V2WireThroughEnabled(v)||!v.DisplaySettingsNow().shapesVisible)return {{0,1}};
-    auto& cache=Cache(v);cache.Prepare(v);
     const double scale=std::max({v.Mapping().PixelsPerMillimeterAt(curve.Evaluate(0)),
         v.Mapping().PixelsPerMillimeterAt(curve.Evaluate(.5)),v.Mapping().PixelsPerMillimeterAt(curve.Evaluate(1)),1e-9});
     const auto samples=kachakacha::v2::geometry::SampleCurve(curve,.1/scale);
@@ -92,4 +113,36 @@ std::vector<std::pair<double,double>> V2VisibleWireIntervals(const V2Viewport& v
     }
     finish();
     return intervals;
+}
+WireProjection& Projection(const V2Viewport& view,const geometry::CurveSegment& curve,Occlusion& cache) {
+    auto key=CurveKey(curve);
+    if(const auto found=cache.curves.find(key);found!=cache.curves.end())return found->second;
+    auto intervals=ComputeIntervals(view,curve,cache);
+    CountBuild(view,"wireOcclusionCurveBuilds");
+    return cache.curves.emplace(std::move(key),WireProjection{std::move(intervals),{},false}).first->second;
+}
+}
+bool V2WireThroughEnabled(const V2Viewport& view) {
+    const auto value=view.property("wireThrough");return !value.isValid()||value.toBool();
+}
+void V2SetWireThrough(V2Viewport& view,bool enabled) {view.setProperty("wireThrough",enabled);view.update();}
+void V2BeginWireOcclusionFrame(const V2Viewport& view,std::uint64_t documentRevision) {
+    auto& cache=Cache(view);cache.Prepare(view);
+    if(cache.documentRevision!=documentRevision) {
+        cache.curves.clear();cache.documentRevision=documentRevision;
+    }
+}
+V2WireIntervals V2VisibleWireIntervals(const V2Viewport& view,const geometry::CurveSegment& curve) {
+    if(V2WireThroughEnabled(view)||!view.DisplaySettingsNow().shapesVisible)return {{0,1}};
+    auto& cache=Cache(view);cache.Prepare(view);
+    return Projection(view,curve,cache).intervals;
+}
+QPainterPath V2OccludedWirePath(const V2Viewport& view,const geometry::CurveSegment& curve,
+    const std::function<QPainterPath(const V2WireIntervals&)>& buildPath) {
+    auto& entry=Projection(view,curve,Cache(view));
+    if(!entry.pathBuilt) {
+        entry.path=buildPath(entry.intervals);entry.pathBuilt=true;
+        CountBuild(view,"wireOcclusionPathBuilds");
+    }
+    return entry.path;
 }

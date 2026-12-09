@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <QToolButton>
 #include <QTemporaryDir>
+#include <QImage>
 #include <cmath>
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/app/SceneBuilder.h"
@@ -55,6 +56,61 @@ bool WireOcclusionControls(V2MainWindow& w) {
         &&!V2WireThroughEnabled(reopened.Viewport())))return false;
     w.SetPathChooser({});v.SetShapeViews({});button->setChecked(true);
     return true;
+}
+
+bool WireOcclusionReuse(V2MainWindow& w) {
+    auto& v=w.Viewport();
+    const auto revision=w.Session().GetDocument().Revision();
+    v.SetViewDirection(ViewDirection::Top);v.SetViewCenter({0,0,0});v.SetVisibleWidthMm(50);
+    base::RandomIdGenerator ids;
+    const auto wire=ids.NextTyped<base::IdKind::Entity>();
+    auto scene=w.Session().Scene();
+    const auto rear=geometry::CurveSegment::MakeLine({-20,0,0},{20,0,0}).Value();
+    scene.curves.push_back({wire,ids.NextTyped<base::IdKind::Segment>(),rear});
+    w.Session().SetScene(scene);
+    V2Viewport::ShapeView face;face.entityId=ids.NextTyped<base::IdKind::Entity>();face.surface=true;
+    modeling::MeshTriangle a,b;
+    a.points={geometry::Vector3{-10,-10,1},{10,-10,1},{10,10,1}};
+    b.points={geometry::Vector3{-10,-10,1},{10,10,1},{-10,10,1}};
+    a.normal=b.normal={0,0,1};face.mesh.triangles={a,b};v.SetShapeViews({face});
+    V2SetWireThrough(v,false);QApplication::processEvents();
+    const auto frame=[&]{QImage image(v.size(),QImage::Format_ARGB32);image.fill(Qt::transparent);v.render(&image);return image;};
+    const auto count=[&](const char* name){return v.property(name).toULongLong();};
+    const auto first=frame();
+    const auto depths=count("wireOcclusionDepthBuilds"),curves=count("wireOcclusionCurveBuilds"),paths=count("wireOcclusionPathBuilds");
+    if(!Explain("rear wire is clipped in a real viewport frame",paths>0&&V2VisibleWireIntervals(v,rear).size()==2))return false;
+    for(int i=0;i<4;++i)if(frame()!=first)return false;
+    v.SetSelection(app::SelectionSet{{wire}});const auto selected=frame();
+    if(!Explain("repaint and selection reuse depths intervals and paths while updating ink",selected!=first
+        &&depths==count("wireOcclusionDepthBuilds")&&curves==count("wireOcclusionCurveBuilds")
+        &&paths==count("wireOcclusionPathBuilds")))return false;
+    v.SetSelection({});v.SetVisibleWidthMm(45);frame();
+    if(!Explain("zoom rebuilds the cached wire projection",count("wireOcclusionDepthBuilds")>depths
+        &&count("wireOcclusionPathBuilds")>paths))return false;
+    const auto zoom=frame();const auto zoomBuilds=count("wireOcclusionPathBuilds");
+    v.SetViewDirection(ViewDirection::Bottom);const auto bottom=frame();
+    if(!Explain("orbit never reuses a projection from the opposite side",bottom!=zoom
+        &&V2VisibleWireIntervals(v,rear).size()==1&&count("wireOcclusionPathBuilds")>zoomBuilds))return false;
+    v.SetViewDirection(ViewDirection::Top);frame();
+    auto display=v.DisplaySettingsNow();display.selectionOnly=true;v.SetSelection(app::SelectionSet{{wire}});v.SetDisplaySettings(display);
+    frame();
+    if(!Explain("selection-only visibility removes the old occluding depth",V2VisibleWireIntervals(v,rear)==V2WireIntervals{{0,1}}))return false;
+    display.selectionOnly=false;v.SetDisplaySettings(display);v.SetSelection({});frame();
+    const auto previousPaths=count("wireOcclusionPathBuilds");
+    scene.curves.back().segment=geometry::CurveSegment::MakeLine({-20,0,2},{20,0,2}).Value();
+    w.Session().SetScene(scene);const auto changed=frame();
+    if(!Explain("same IDs with changed source geometry rebuild the path",count("wireOcclusionPathBuilds")>previousPaths
+        &&V2VisibleWireIntervals(v,scene.curves.back().segment)==V2WireIntervals{{0,1}}&&changed!=zoom))return false;
+    const auto flat=geometry::CurveSegment::MakeCubicBezier({{-20,0,0},{-6,0,0},{6,0,0},{20,0,0}}).Value();
+    const auto raised=geometry::CurveSegment::MakeCubicBezier({{-20,0,0},{-6,0,4},{6,0,4},{20,0,0}}).Value();
+    if(!Explain("curves with equal endpoints keep independent interior occlusion",V2VisibleWireIntervals(v,flat)!=V2VisibleWireIntervals(v,raised)))return false;
+    v.resize(v.width()+30,v.height()+20);const auto resized=frame();
+    if(!Explain("resize invalidates viewport-dependent paths",resized.size()==v.size()&&resized.size()!=first.size()))return false;
+    v.SetShapeViews({});frame();
+    if(!Explain("removing the occluder preserves the complete wire",V2VisibleWireIntervals(v,rear)==V2WireIntervals{{0,1}}))return false;
+    V2SetWireThrough(v,true);frame();V2SetWireThrough(v,false);frame();
+    return Explain("display cache leaves document revision and input curves unchanged",revision==w.Session().GetDocument().Revision()
+        &&scene.curves.back().segment.ControlPoints()==w.Session().Scene().curves.back().segment.ControlPoints());
 }
 }
 

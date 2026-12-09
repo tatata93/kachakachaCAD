@@ -4,7 +4,9 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/io/DocumentFile.h"
 #include "kachakacha/kernel/OcctExtrude.h"
+#include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctShapeTransfer.h"
 #include "kachakacha/modeling/ExtrudeInput.h"
 
 #include <algorithm>
@@ -105,6 +107,11 @@ void ClosedOutput(const modeling::ExtrudeRequest& request) {
     for(const auto& part:built.Value().parts) {
         const auto check=kernel::CheckSolidForExport(part.handle,tolerance.modelLinearMm);
         Require(check.HasValue()&&check.Value().Ok(),"Closed positive self-intersection-free solid");
+        const auto captured=kernel::CaptureTransferShape(part.handle);
+        Require(captured.HasValue(),"Every successful extrusion passes document worker capture");
+        const auto restored=kernel::RestoreTransferShape(captured.Value());
+        Require(restored.HasValue(),"Captured solid restores for document opening");
+        kernel::ReleaseShape(restored.Value());
         const auto stl=kernel::BuildBinaryStl(part.handle,.02);
         Require(stl.HasValue(),stl.FirstSummaryJa());
     }
@@ -147,6 +154,38 @@ KACHA_V2_TEST(extrude_topology, separated_holes_keep_their_original_curves) {
     modeling::ExtrudeRequest request;request.distanceMm=.3;request.outputs.part=true;
     Append(request,region.outer);for(const auto& hole:holes)Append(request,hole);
     ClosedOutput(request);
+}
+KACHA_V2_TEST(extrude_topology, near_endpoint_junction_does_not_restore_duplicate_holes) {
+    // A projected side window is partitioned into a thin cell and its neighbor.
+    // The sloping top ends 0.000022 mm from the adjacent vertex, within the
+    // existing 0.0001 mm join allowance; the source curves must not be moved.
+    app::ProfileRegion region;region.outer=Rectangle(0,0,20,12);
+    auto left=Rectangle(2,2,2.023,7.438506),right=Rectangle(2.023,2,13.9,7.45);
+    left.segments[3]=geometry::CurveSegment::MakeLine({2,7.438484,0},{2,2,0}).Value();
+    left.segments[2]=geometry::CurveSegment::MakeLine({2.023,7.438506,0},{2,7.438484,0}).Value();
+    right.segments[2]=geometry::CurveSegment::MakeLine(
+        {13.9000000215,7.4499777826,0},{2.023,7.438484,0}).Value();
+    right.segments[3]=geometry::CurveSegment::MakeLine({2.023,7.438506,0},{2.023,2,0}).Value();
+    region.holes={left,right,left};
+    const auto tolerance=geometry::GeometryTolerance::Default();
+    const auto holes=app::detail::ExtrudeHoleBoundaries(region,tolerance);
+    Require(holes.size()==1,"Adjacent cells become one opening without duplicate boundaries");
+    test::RequireNear(geometry::Distance(region.holes[1].segments[2].StartPoint(),
+        right.segments[2].StartPoint()),0,0,"Source projected line is unchanged");
+    modeling::ExtrudeRequest request;request.distanceMm=.3;request.outputs.part=true;
+    Append(request,region.outer);for(const auto& hole:holes)Append(request,hole);
+    ClosedOutput(request);
+}
+KACHA_V2_TEST(extrude_topology, intersecting_cap_wires_are_rejected_before_registration) {
+    modeling::ExtrudeRequest request;request.distanceMm=.3;request.outputs.part=true;
+    Append(request,Rectangle(0,0,20,16));Append(request,Rectangle(2,2,10,10));
+    Append(request,Rectangle(10,4,14,8));
+    const auto tolerance=geometry::GeometryTolerance::Default();
+    const auto plan=modeling::AnalyzeExtrudeRequest(request,tolerance);
+    Require(plan.HasValue(),"Area/count analysis alone cannot detect native cap wire intersection");
+    const auto built=kernel::BuildExtrude(request,plan.Value(),tolerance);
+    Require(!built.HasValue()&&built.FirstDiagnostic().code=="EXT-008",
+        "Invalid native cap cannot become a part that later prevents document opening");
 }
 KACHA_V2_TEST(extrude_topology, coincident_samples_do_not_delete_a_distinct_spline_opening) {
     app::ProfileRegion region;region.outer=Rectangle(-2,-2,33,12);

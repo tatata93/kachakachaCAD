@@ -1395,6 +1395,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
           src/apps/cad_next/V2NativeCanvas.cpp
         src/apps/cad_next/V2SurfaceRendering.cpp
         src/apps/cad_next/V2WireOcclusion.cpp
+        src/apps/cad_next/V2WireDepth.cpp
         src/apps/cad_next/V2GptFabricationTool.cpp
     src/apps/cad_next/V2GptFabricationIntegration.cpp
     src/apps/cad_next/V2GptSurfaceTool.cpp

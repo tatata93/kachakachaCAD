@@ -74,7 +74,14 @@ inline std::vector<ProfileBoundary> ExtrudeHoleBoundaries(const ProfileRegion& r
         std::vector<double> cuts{0,1};
         for(const auto& other:original)for(const auto p:{other.curve.StartPoint(),other.curve.EndPoint()}) {
             const auto hit=edge.curve.ClosestPoint(p);
-            if(hit.distance<=eps&&hit.parameter>1e-10&&hit.parameter<1-1e-10)cuts.push_back(hit.parameter);
+            // An endpoint already within the existing wire join tolerance is
+            // the same junction, not a new split. Splitting there creates a
+            // tiny extra edge and two apparent continuations, making the walk
+            // fall back to intersecting, duplicate hole wires.
+            if(hit.distance<=eps&&hit.parameter>1e-10&&hit.parameter<1-1e-10
+                &&geometry::Distance(hit.point,edge.curve.StartPoint())>join
+                &&geometry::Distance(hit.point,edge.curve.EndPoint())>join)
+                cuts.push_back(hit.parameter);
         }
         std::sort(cuts.begin(),cuts.end());
         cuts.erase(std::unique(cuts.begin(),cuts.end(),[](double a,double b){return std::abs(a-b)<1e-10;}),cuts.end());

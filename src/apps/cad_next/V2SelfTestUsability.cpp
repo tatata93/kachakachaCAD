@@ -40,6 +40,7 @@ std::vector<SelfTestCase> ToolContractCases();
 bool WireOcclusionControls(V2MainWindow&);
 bool WireOcclusionReuse(V2MainWindow&);
 bool WirePaintLayerReuse(V2MainWindow&);
+bool WireDepthMatchesSurfaceRaster(V2MainWindow&);
 bool WorkPlaneCrossingReuse(V2MainWindow&);
 bool ExtrudeGapDisplay(V2MainWindow&);
 bool ExtrudeGapInteraction(V2MainWindow&);
@@ -393,6 +394,7 @@ std::vector<SelfTestCase> UsabilityCases(){auto cases=ToolContractCases(); const
     {"HP-WIRE-OCCLUSION rear wire display toggle preserves openings and document settings",&WireOcclusionControls},
     {"HP-WIRE-OCCLUSION-CACHE repaint reuse and camera geometry visibility invalidation",&WireOcclusionReuse},
     {"HP-WIRE-PAINT-LAYER drawing cursor reuse and exact stroke invalidation",&WirePaintLayerReuse},
+    {"HP-WIRE-DEPTH depth-only coverage equals shaded raster",&WireDepthMatchesSurfaceRaster},
     {"HP-WORKPLANE-CROSSING-CACHE source plane tolerance and revision invalidation",&WorkPlaneCrossingReuse},
     {"HP-EXTRUDE-GAP viewport markers zoom and independent loops",&ExtrudeGapDisplay},
     {"HP-EXTRUDE-GAP normal selection rejection and cancellation",&ExtrudeGapInteraction},

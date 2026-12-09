@@ -16,6 +16,7 @@
 #include <BRepLib.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include <BRep_Builder.hxx>
 #include <GCE2d_MakeSegment.hxx>
 #include <GeomConvert.hxx>
 #include <Geom_BezierSurface.hxx>
@@ -23,6 +24,7 @@
 #include <NCollection_Array2.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <TopExp.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Dir.hxx>
 #include <gp_Pln.hxx>
@@ -141,7 +143,11 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, FittedStopAfterPartialStartKeepsTheFir
     Require(stock.has_value(), "the remaining footprint has a closed fitted thickness");
 
     const auto slab = BRepPrimAPI_MakeBox(gp_Pnt(5,-1,.14), gp_Pnt(11,11,.16)).Solid();
-    const kernel::detail::ShapeGuard whole{kernel::StoreShape(slab)};
+    BRep_Builder builder;
+    TopoDS_Compound wrapped;
+    builder.MakeCompound(wrapped);
+    builder.Add(wrapped,slab);
+    const kernel::detail::ShapeGuard whole{kernel::StoreShape(wrapped)};
     const auto patch = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,.09),gp_Dir(0,0,1)), 4.9,6.7,3.,7.).Face();
     const kernel::detail::ShapeGuard finite{kernel::StoreShape(patch)};
     std::vector<kernel::ContactStopTarget> targets{{whole.handle,{}}, {finite.handle,{}}};

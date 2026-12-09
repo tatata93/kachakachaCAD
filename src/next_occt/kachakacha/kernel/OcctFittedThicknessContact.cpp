@@ -56,7 +56,13 @@ std::optional<std::vector<Target>> ReadTargets(const std::vector<ContactStopTarg
             if (*target.face >= static_cast<std::size_t>(faces.Extent())) return {};
             shape=faces(static_cast<int>(*target.face)+1);
         }
-        if (shape.ShapeType()!=TopAbs_SOLID && TopExp_Explorer(shape,TopAbs_SOLID).More()) return {};
+        if (shape.ShapeType()!=TopAbs_SOLID && TopExp_Explorer(shape,TopAbs_SOLID).More()) {
+            // Frozen Boolean results can wrap a closed solid in a compound.
+            // Preserve the stop boundary of the solid and reject extra sheets.
+            const auto solid = OnlySolid(shape);
+            if (!solid || TopExp_Explorer(shape,TopAbs_FACE,TopAbs_SOLID).More()) return {};
+            shape = *solid;
+        }
         result.push_back({shape,target.owner,target.face});
     }
     // Sequential Boolean cuts can partition the same boundary differently when their order changes.

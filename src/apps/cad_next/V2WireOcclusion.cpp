@@ -3,6 +3,7 @@
 #include "kachakacha/geometry/CurveSampling.h"
 #include "kachakacha/view/SurfaceRaster.h"
 #include <QWidget>
+#include <QPainterPath>
 #include <algorithm>
 #include <bit>
 #include <cmath>

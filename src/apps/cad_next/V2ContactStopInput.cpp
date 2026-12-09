@@ -71,6 +71,7 @@ void V2ContactStopInput::Reset()
     mode_->setCurrentIndex(0);
     picks_.clear();
     displaySources_.clear();
+    automaticPreview_ = false;
     previewTargets_.clear();
     Refresh();
 }
@@ -121,8 +122,9 @@ void V2ContactStopInput::Refresh()
         : names.size() == 1 ? names.front() : QStringLiteral("%1件選択").arg(names.size()));
 }
 
-void V2ContactStopInput::SetDisplaySources(const Sources& sources)
+void V2ContactStopInput::SetDisplaySources(const Sources& sources, bool automaticPreview)
 {
+    automaticPreview = automaticPreview && mode_->currentIndex() == 2 && !previewTargets_.empty();
     decltype(displaySources_) outlineFaces;
     const auto& document = window_.Session().GetDocument();
     for (const auto& source : sources) {
@@ -130,8 +132,9 @@ void V2ContactStopInput::SetDisplaySources(const Sources& sources)
         if (entity && (source.face || entity->kind == domain::EntityKind::GuideSurface))
             outlineFaces.emplace_back(source.owner, source.face);
     }
-    if (outlineFaces == displaySources_) return;
+    if (outlineFaces == displaySources_ && automaticPreview == automaticPreview_) return;
     displaySources_ = std::move(outlineFaces);
+    automaticPreview_ = automaticPreview;
     RefreshFaceRoles();
 }
 
@@ -143,9 +146,11 @@ void V2ContactStopInput::RefreshFaceRoles()
         for (const auto& pick : picks_)
             if (document.FindEntity(pick.owner))
                 colors.push_back({pick.owner, pick.face, QColor(58, 200, 106), true});
-    const bool showFaceColors = !colors.empty();
-    if (hasFaceColors_ || showFaceColors) {
-        auto outlines = showFaceColors ? displaySources_ : decltype(displaySources_){};
+    // Keep the source outline over the result or stop face without competing fills.
+    const bool showRoles = !colors.empty() || (available_ && mode_->currentIndex() == 2
+        && automaticPreview_ && !displaySources_.empty());
+    if (hasFaceRoles_ || showRoles) {
+        auto outlines = showRoles ? displaySources_ : decltype(displaySources_){};
         std::erase_if(outlines, [&](const auto& source) {
             return std::any_of(colors.begin(), colors.end(), [&](const auto& stop) {
                 return stop.entityId == source.first && (!stop.faceIndex || stop.faceIndex == source.second);
@@ -153,7 +158,7 @@ void V2ContactStopInput::RefreshFaceRoles()
         });
         window_.Viewport().SetFaceRoleColors(std::move(colors), std::move(outlines));
     }
-    hasFaceColors_ = showFaceColors;
+    hasFaceRoles_ = showRoles;
 }
 
 void V2ContactStopInput::Arm()

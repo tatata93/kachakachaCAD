@@ -24,7 +24,7 @@ public:
     };
     using Sources = std::vector<Reference>;
     using Targets = std::vector<kachakacha::v2::kernel::ContactStopTarget>;
-    void SetDisplaySources(const Sources& sources);
+    void SetDisplaySources(const Sources& sources, bool automaticPreview = false);
     [[nodiscard]] kachakacha::v2::base::Result<Targets> Resolve(
         const Sources& sources) const;
     [[nodiscard]] kachakacha::v2::base::Diagnostic NameDiagnosticStops(
@@ -52,5 +52,6 @@ private:
     bool available_ = true;
     bool armed_ = false;
     bool pendingPickUpdate_ = false;
-    bool hasFaceColors_ = false;
+    bool automaticPreview_ = false;
+    bool hasFaceRoles_ = false;
 };

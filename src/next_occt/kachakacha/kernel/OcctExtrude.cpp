@@ -275,9 +275,12 @@ template<class Function>
     std::vector<TopoDS_Solid> solids;
     for(const auto& shape:shapes)for(const auto& raw:SolidsOf(shape)) {
         if(raw.ShapeType()!=TopAbs_SOLID)
-            return Out::Failure(modeling::MakeResultInvalid("閉じた立体を作れませんでした。"));
+            return Out::Failure(MakeError(kExtrudeBuildFailed,"閉じた立体を作れませんでした。",{}));
         auto solid=TopoDS::Solid(raw);
-        if(!BRepLib::OrientClosedSolid(solid)||!BRepCheck_Analyzer(solid).IsValid())
+        if(!BRepLib::OrientClosedSolid(solid))
+            return Out::Failure(MakeError(kExtrudeBuildFailed,
+                "押し出した立体の内外を決められません。", "輪郭と接合を確認してください。"));
+        if(!BRepCheck_Analyzer(solid).IsValid())
             return Out::Failure(modeling::MakeResultInvalid(
                 "面の境界・接続が不正です。重なった穴や接合する輪郭を確認してください。"));
         solids.push_back(solid);

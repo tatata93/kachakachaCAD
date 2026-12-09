@@ -24,6 +24,7 @@
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QStyleOptionViewItem>
 #include <QStyle>
 #include <QRect>
@@ -58,8 +59,10 @@ V2EntityTree::V2EntityTree(QWidget* parent) : QTreeWidget(parent)
     setExpandsOnDoubleClick(false);setAutoExpandDelay(650);
     setEditTriggers(QAbstractItemView::EditKeyPressed);
     const auto rowsChanged=[this]{InvalidateAccessibleRows(*this);};
-    QObject::connect(this,&QTreeWidget::expanded,this,rowsChanged);
-    QObject::connect(this,&QTreeWidget::collapsed,this,rowsChanged);
+    const auto foldChanged=[this,rowsChanged]{rowsChanged();RefreshSelectionHints();};
+    QObject::connect(this,&QTreeWidget::expanded,this,foldChanged);
+    QObject::connect(this,&QTreeWidget::collapsed,this,foldChanged);
+    QObject::connect(selectionModel(),&QItemSelectionModel::selectionChanged,this,[this]{RefreshSelectionHints();});
     QObject::connect(model(),&QAbstractItemModel::modelAboutToBeReset,this,rowsChanged);
     QObject::connect(model(),&QAbstractItemModel::modelReset,this,rowsChanged);
     QObject::connect(model(),&QAbstractItemModel::rowsAboutToBeRemoved,this,rowsChanged);
@@ -151,6 +154,56 @@ void V2EntityTree::RefreshAccessibleLayout() {
     InvalidateAccessibleRows(*this);
     QTreeWidget::doItemsLayout();
     InvalidateAccessibleRows(*this);
+    RefreshSelectionHints();
+}
+
+void V2EntityTree::RefreshSelectionHints()
+{
+    std::map<QString,int> next;
+    std::set<std::pair<QString,QString>> counted;
+    // The selection model includes descendants of collapsed rows. Search
+    // hides rows explicitly, so a filtered-out selection does not add a badge.
+    for(const auto& index:selectionModel()->selectedRows(0)) {
+        const auto* item=itemFromIndex(index);
+        const auto identity=KeyOf(item);
+        if(!item||item->isHidden()||!identity.startsWith(QStringLiteral("entity:")))continue;
+        const QTreeWidgetItem* visibleFold=nullptr;
+        for(auto* parent=item->parent();parent;parent=parent->parent()) {
+            if(parent->isHidden()){visibleFold=nullptr;break;}
+            if(!parent->isExpanded())visibleFold=parent;
+        }
+        const auto key=KeyOf(visibleFold);
+        if(!key.isEmpty()&&counted.emplace(key,identity).second)++next[key];
+    }
+    if(next==selectionHints_)return;
+    selectionHints_=std::move(next);
+    viewport()->update();
+}
+
+int V2EntityTree::SelectedDescendantCount(const QTreeWidgetItem* item) const
+{
+    const auto found=selectionHints_.find(KeyOf(item));
+    return found==selectionHints_.end()?0:found->second;
+}
+
+void V2EntityTree::drawRow(QPainter* painter,const QStyleOptionViewItem& option,
+    const QModelIndex& index) const
+{
+    QTreeWidget::drawRow(painter,option,index);
+    if(selectionHints_.empty())return;
+    const int count=SelectedDescendantCount(itemFromIndex(index));
+    if(count==0)return;
+    const auto label=QStringLiteral("選択%1件").arg(count);
+    const int width=option.fontMetrics.horizontalAdvance(label)+12;
+    const auto row=option.rect.intersected(viewport()->rect());
+    const QRect badge(row.right()-width-3,row.top()+1,width,row.height()-2);
+    painter->save();
+    painter->setClipRect(row,Qt::IntersectClip);
+    painter->fillRect(badge,option.palette.highlight());
+    painter->setPen(option.palette.highlightedText().color());
+    painter->setFont(option.font);
+    painter->drawText(badge,Qt::AlignCenter,label);
+    painter->restore();
 }
 std::map<QString,bool> V2EntityTree::ExpansionState() const {
     std::map<QString,bool> state;

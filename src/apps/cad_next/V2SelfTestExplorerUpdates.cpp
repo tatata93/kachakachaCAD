@@ -722,6 +722,95 @@ bool FolderAncestorDrop(V2MainWindow& w){
     if(!Explain("moving the selection to root also preserves nested membership",!parent(a)&&preserved()))return false;
     return Explain("nested multi-selection move survives save and reopen",w.SaveAndReopen("folder-ancestor-move.kcd2")&&preserved());
 }
+bool FoldedSelectionHints(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    const auto outer=NamedFolder(w,"前頭部"),inner=NamedFolder(w,"窓",outer),other=NamedFolder(w,"車体");
+    auto* tree=w.EntityTree();
+    const auto folder=[&](base::GroupId id){return tree->FindKey("group:"+QString::fromStdString(id.ToString()));};
+    const auto wire=[&](double y,const char* name){
+        return w.AddPlainWire({geometry::CurveSegment::MakeLine({0,y,0},{12,y,0}).Value()},name,false);
+    };
+    const auto a=wire(0,"窓上"),b=wire(1,"窓下"),c=wire(2,"側面");
+    if(!Explain("the sample contains three wires and both destination folders",
+        !a.IsNil()&&!b.IsNil()&&!c.IsNil()&&folder(inner)&&folder(other)))return false;
+    w.RunCommand("edit.undo");w.RunCommand("edit.redo");
+    if(!Explain("all fixture wires have model tree rows",
+        w.ItemOfEntity(a)&&w.ItemOfEntity(b)&&w.ItemOfEntity(c)))return false;
+    tree->DropOnto({w.ItemOfEntity(a),w.ItemOfEntity(b)},folder(inner));
+    tree->DropOnto({w.ItemOfEntity(c)},folder(other));
+    auto* upper=folder(outer);auto* nested=folder(inner);auto* side=folder(other);
+    if(!Explain("the moved wire rows and their ancestor folders are present",
+        upper&&nested&&side&&w.ItemOfEntity(a)&&w.ItemOfEntity(c)))return false;
+    auto* category=w.ItemOfEntity(a)->parent();auto* sideCategory=w.ItemOfEntity(c)->parent();
+    tree->expandAll();category->setExpanded(false);sideCategory->setExpanded(false);upper->setExpanded(false);
+    const auto saved=tree->ExpansionState();
+    const auto revision=w.Session().GetDocument().Revision();
+    const app::SelectionSet wanted{{a,b,c}};
+    w.Viewport().SetSelection(wanted);
+    const auto count=[&](const auto* row){return tree->SelectedDescendantCount(row);};
+    if(!Explain("each collapsed path marks only its nearest visible row",
+        count(upper)==2&&count(nested)==0&&count(category)==0&&count(sideCategory)==1))return false;
+    if(!Explain("selection hints neither select nor open ancestor rows",
+        !upper->isSelected()&&!sideCategory->isSelected()&&tree->ExpansionState()==saved
+        &&w.Viewport().Selection().entityIds==wanted.entityIds&&w.Session().GetDocument().Revision()==revision))return false;
+    SaveInteractionShot(w,"folded-selection-hints");
+    upper->setExpanded(true);
+    if(!Explain("expanding a parent moves its hint to the still-folded type row",
+        count(upper)==0&&count(category)==2&&count(sideCategory)==1))return false;
+    category->setExpanded(true);
+    if(!Explain("a visible selection removes its type hint",count(category)==0))return false;
+    upper->setExpanded(false);
+    w.SetEntityFilterText(QStringLiteral("一致しない検索"));
+    if(!Explain("a filtered-out selection leaves no stale marker",count(upper)==0&&count(sideCategory)==0))return false;
+    w.SetEntityFilterText({});
+    if(!Explain("clearing search restores fold markers without changing selection",
+        !upper->isExpanded()&&count(upper)==2&&count(sideCategory)==1
+        &&w.Viewport().Selection().entityIds==wanted.entityIds))return false;
+
+    tree->DropOnto({w.ItemOfEntity(a)},folder(other));
+    w.Viewport().SetSelection(wanted);
+    if(!Explain("moved and rebuilt rows update their ancestor counts",
+        count(folder(outer))==1&&count(w.ItemOfEntity(c)->parent())==2))return false;
+    w.RunCommand("edit.undo");
+    w.Viewport().SetSelection(wanted);
+    if(!Explain("undo recomputes the original paths",
+        count(folder(outer))==2&&count(w.ItemOfEntity(c)->parent())==1))return false;
+    w.RunCommand("edit.redo");
+    w.Viewport().SetSelection(wanted);
+    if(!Explain("redo recomputes the moved paths",
+        count(folder(outer))==1&&count(w.ItemOfEntity(c)->parent())==2))return false;
+    w.Viewport().SetSelection({});
+    return Explain("clearing selection removes all folded markers",
+        count(folder(outer))==0&&count(w.ItemOfEntity(c)->parent())==0);
+}
+
+bool FoldedSelectionModel(V2MainWindow& w)
+{
+    const auto fixture=qEnvironmentVariable("KACHACAD_FOLDED_SELECTION_MODEL");
+    if(fixture.isEmpty())return true;
+    if(!w.OpenDocumentFile(fixture))return false;
+    auto* tree=w.EntityTree();
+    for(const auto& entity:w.Session().GetDocument().Snapshot().entities) {
+        auto* row=w.ItemOfEntity(entity.id);
+        if(!row||!row->parent()||entity.kind!=domain::EntityKind::Wire||!entity.groupId
+            ||entity.visibility!=domain::Visibility::Visible)continue;
+        for(auto* parent=row->parent();parent;parent=parent->parent())parent->setExpanded(true);
+        auto* category=row->parent();
+        tree->scrollToItem(category);
+        category->setExpanded(false);
+        const auto revision=w.Session().GetDocument().Revision();
+        w.Viewport().SetSelection(app::SelectionSet{{entity.id}});
+        QApplication::processEvents();
+        SaveInteractionShot(w,"folded-selection-er1");
+        return Explain("ER1 collapsed category marks its selected wire",
+            tree->SelectedDescendantCount(category)==1&&!category->isExpanded()&&!category->isSelected()
+            &&w.Viewport().Selection().entityIds==std::vector{entity.id}
+            &&w.Session().GetDocument().Revision()==revision);
+    }
+    return false;
+}
+
 bool FolderMenuStable(V2MainWindow& w){
     w.RunCommand("file.new");const auto wire=DrawRectangleAtByHand(w,.25,.3,.45,.5),other=DrawRectangleAtByHand(w,.6,.3,.8,.5);
     if(wire.IsNil()||other.IsNil())return false;
@@ -749,6 +838,8 @@ std::vector<SelfTestCase> ExplorerUpdateCases(){return {{"HP-PERF-04 mesh displa
     {"HP-XP-A11Y bulk tree changes preserve accessible row identities",AccessibleTreeRows},
     {"HP-XP-LAYOUT accessible cell queries cannot dispose themselves",AccessibleCellDuringLayout},
     {"HP-XP-BULK selection restoration is batched and keeps all rows",BulkSelectionRestore},
+    {"HP-XP-HINT folded parents indicate selected entities after tree changes",FoldedSelectionHints},
+    {"HP-XP-HINT-OWNER ER1 wire selection shows the folded category",FoldedSelectionModel},
     {"HP-XP-BEADS bulk wire selection and child folder move preserve geometry",BulkWireGroupMove},
     {"HP-XP-GENERATED type folders preserve other outputs Undo and reload",GeneratedCategories},
     {"HP-XP-06 bulk categories preserve selection and Undo",Categories},

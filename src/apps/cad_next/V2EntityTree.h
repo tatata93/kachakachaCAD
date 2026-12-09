@@ -20,6 +20,7 @@
 class QDropEvent;
 class QTreeWidgetItem;
 class QMouseEvent;
+class QPainter;
 
 class V2EntityTree final : public QTreeWidget {
 public:
@@ -46,10 +47,13 @@ public:
     bool BeginFilter(const QString& term);
     static bool AncestorsExpanded(const QTreeWidgetItem* item);
     QTreeWidgetItem* FindKey(const QString& key) const;
+    [[nodiscard]] int SelectedDescendantCount(const QTreeWidgetItem* item) const;
     void SetChangeHandler(std::function<void(QTreeWidgetItem*)> handler);
     Qt::KeyboardModifiers ContextModifiers() const noexcept { return contextModifiers_; }
 
 protected:
+    void drawRow(QPainter* painter,const QStyleOptionViewItem& option,
+        const QModelIndex& index) const override;
     void dropEvent(QDropEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
@@ -68,6 +72,7 @@ private:
     QString currentKey_;
     std::set<QString> selectedKeys_;
     std::map<QString,QPersistentModelIndex> rows_;
+    std::map<QString,int> selectionHints_;
     struct Change {QString text;Qt::CheckState check;};
     std::map<QString,Change> changes_;
     std::function<void(QTreeWidgetItem*)> changed_;
@@ -77,4 +82,5 @@ private:
     Qt::KeyboardModifiers contextModifiers_ = Qt::NoModifier;
     bool CheckHit(QTreeWidgetItem* row,const QPoint& point) const;
     void FlushChanges();
+    void RefreshSelectionHints();
 };

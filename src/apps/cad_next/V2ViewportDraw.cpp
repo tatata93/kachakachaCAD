@@ -4,6 +4,8 @@
 
 #include "V2Viewport.h"
 #include "V2WireOcclusion.h"
+#include "V2WirePaintLayer.h"
+#include "V2WorkPlaneCrossingCache.h"
 #include "kachakacha/geometry/CurveRange.h"
 #include "V2RenderSelection.h"
 #include "V2TransformPreview.h"
@@ -333,17 +335,14 @@ QPen SelectionStroke(const QColor& color,double width,double sourceWidth,Qt::Pen
     }
     return pen;
 }
-void DrawHighlightOutline(QPainter& painter,const QPainterPath& path,double width,
+void AppendHighlightOutline(std::vector<V2WireStroke>& strokes,const QPainterPath& path,double width,
     bool hasRole,const QColor& accent,Qt::PenStyle style)
 {
     // White and dark rims separate the ink from light planes, dark faces and images.
-    painter.setPen(SelectionStroke(Qt::white,width+(hasRole?8.:4.),width,style));
-    painter.drawPath(path);
-    painter.setPen(SelectionStroke(QColor(24,24,24),width+(hasRole?6.:2.),width,style));
-    painter.drawPath(path);
+    strokes.push_back({path,SelectionStroke(Qt::white,width+(hasRole?8.:4.),width,style)});
+    strokes.push_back({path,SelectionStroke(QColor(24,24,24),width+(hasRole?6.:2.),width,style)});
     if(hasRole) {
-        painter.setPen(SelectionStroke(accent,width+4.,width,style));
-        painter.drawPath(path);
+        strokes.push_back({path,SelectionStroke(accent,width+4.,width,style)});
     }
 }
 
@@ -460,6 +459,8 @@ void V2Viewport::DrawDocument(QPainter& painter) const
     const auto& selection=V2RenderSelectionOf(*this);
     std::vector<const kachakacha::v2::modeling::SnapCurve*> selectedCurves;
     std::vector<const kachakacha::v2::modeling::SnapCurve*> hoveredCurves;
+    std::vector<V2WireStroke> strokes;
+    strokes.reserve(scene.curves.size());
     const auto drawCurve=[&](const auto& curve,SemanticState state) {
         if(sectionView_){const auto* e=session_->GetDocument().FindEntity(curve.entityId);
             if(e&&(e->kind==kachakacha::v2::domain::EntityKind::Part||e->kind==kachakacha::v2::domain::EntityKind::GuideSurface))return;}
@@ -511,12 +512,10 @@ void V2Viewport::DrawDocument(QPainter& painter) const
         const Qt::PenStyle style = curve.datum
             ? Qt::DashDotLine
             : PenStyleOf(curve.construction ? display_.constructionStyle : display_.wireStyle);
-        painter.setBrush(Qt::NoBrush);
         if((state==SemanticState::Selected||state==SemanticState::Hover)
             &&!DeletionPreviewContains(curve.entityId))
-            DrawHighlightOutline(painter,path,width,role.has_value(),SemanticColor(state),style);
-        painter.setPen(QPen(color, width, style, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(path);
+            AppendHighlightOutline(strokes,path,width,role.has_value(),SemanticColor(state),style);
+        strokes.push_back({path,QPen(color,width,style,Qt::RoundCap,Qt::RoundJoin)});
         if (state == SemanticState::Selected && bodyDrag_.active && bodyDrag_.gesture.IsDrag()) {
             // 掴んでいる間の行き先を出す。元の線はそのまま残して、両方見せる。
             // 出さないと、離すまでどこへ行くのか分からない。
@@ -526,8 +525,7 @@ void V2Viewport::DrawDocument(QPainter& painter) const
                 bodyDrag_.delta), ghostStarted);
             if (ghostStarted) {
                 // 行き先は確定した形ではない。Preview のペンで出す(§3 規則3)。
-                painter.setPen(PreviewPen());
-                painter.drawPath(ghost);
+                strokes.push_back({ghost,PreviewPen()});
             }
         }
     };
@@ -541,6 +539,7 @@ void V2Viewport::DrawDocument(QPainter& painter) const
     }
     for(const auto* curve:selectedCurves)drawCurve(*curve,SemanticState::Selected);
     for(const auto* curve:hoveredCurves)drawCurve(*curve,SemanticState::Hover);
+    V2PaintWireLayer(*this,painter,std::move(strokes));
     DrawPoints(painter);
     DrawControlPoints(painter);
     DrawFoldPreview(painter);
@@ -721,6 +720,7 @@ void V2Viewport::DrawWorkPlaneCrossings(QPainter& painter) const
     }
     const auto& document = session_->GetDocument().Snapshot();
     const auto& tolerance = document.settings.tolerance;
+    V2BeginPlaneCrossings(*this,document.revision,scene.workPlane,tolerance);
     std::unordered_set<kachakacha::v2::base::EntityId> wires;
     for (const auto& entity : document.entities) {
         if (entity.kind == kachakacha::v2::domain::EntityKind::Wire) wires.insert(entity.id);
@@ -731,10 +731,8 @@ void V2Viewport::DrawWorkPlaneCrossings(QPainter& painter) const
     for (const auto& curve : scene.curves) {
         if (!wires.contains(curve.entityId) || !EntityShown(curve.entityId)
             || (curve.construction && !display_.constructionVisible)) continue;
-        const auto roots = kachakacha::v2::geometry::IntersectCurveWithPlane(curve.segment,
-            scene.workPlane.origin, scene.workPlane.normal, tolerance);
-        for (const auto& root : roots) {
-            const auto screen = ToScreen(root.position);
+        for (const auto& root : V2CachedPlaneCrossings(*this,curve.segment)) {
+            const auto screen = ToScreen(root);
             if (!screen || !visible.contains(*screen)) continue;
             markers.moveTo(screen->x(), screen->y() - radius);
             markers.lineTo(screen->x() + radius, screen->y());
@@ -744,11 +742,8 @@ void V2Viewport::DrawWorkPlaneCrossings(QPainter& painter) const
         }
     }
     if (markers.isEmpty()) return;
-    painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(QColor(255, 255, 255, 225), 3.5));
-    painter.drawPath(markers);
-    painter.setPen(QPen(SemanticColor(SemanticState::Snap), 1.5));
-    painter.drawPath(markers);
+    V2PaintWireLayer(*this,painter,{{markers,QPen(QColor(255,255,255,225),3.5)},
+        {markers,QPen(SemanticColor(SemanticState::Snap),1.5)}},"planeCrossingPaintLayer");
 }
 
 void V2Viewport::DrawSnap(QPainter& painter) const

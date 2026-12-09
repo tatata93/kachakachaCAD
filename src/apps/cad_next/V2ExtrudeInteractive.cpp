@@ -18,6 +18,7 @@
 #include "V2ExtrudeDock.h"
 #include "V2ContactStopInput.h"
 #include "V2ExtrudeInputDistance.h"
+#include "V2ExtrudeGapFeedback.h"
 #include "V2ParameterDock.h"
 #include "V2Viewport.h"
 
@@ -389,6 +390,7 @@ void V2MainWindow::UpdateExtrudePreview(double distanceMm)
 
 void V2MainWindow::EndExtrudePreview(bool keepTool)
 {
+    V2ClearExtrudeGaps(*viewport_);
     viewport_->setProperty("explicitProfilePicking",false);
     viewport_->CancelBoxSelect();
     extrudeDock_->activeInput.reset();
@@ -630,6 +632,14 @@ void V2MainWindow::RefreshExtrudeStatus(const kachakacha::v2::app::ExtrudePlan& 
     // 作るものが1つも無いなら確定させない。理由は上の行に出ている。
     if (!extrudeDock_->DirectionReady())
         lines.push_back(QStringLiteral("方向の直線を選択するか、0ではない方向を指定してください。"));
+    const auto gapCount=extrudeSnapshot_
+        ? V2ShowExtrudeGaps(*viewport_,extrudeSnapshot_->profiles,document.Snapshot().settings.tolerance) : 0;
+    if (!extrudeSnapshot_) V2ClearExtrudeGaps(*viewport_);
+    if (gapCount) {
+        std::erase_if(lines,[](const QString& line){return line.contains(QStringLiteral("入力は有効"));});
+        lines.push_back(QStringLiteral("切れ目が %1 か所あります。赤い印か距離表示をクリックすると拡大します。")
+            .arg(gapCount));
+    }
     extrudeDock_->ShowStatusLines(lines, plan.readyToPreview && state.outputs.Any() && extrudeDock_->DirectionReady());
     // 「選んだ面まで」の相手(作業平面)は文書から。棚だけで全部決められるように。
     extrudeDock_->SetTargets(ExtrudeStopChoices());

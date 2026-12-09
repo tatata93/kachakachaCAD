@@ -1,4 +1,5 @@
 #include "V2WireOcclusion.h"
+#include "V2CurveDisplayKey.h"
 #include "V2Viewport.h"
 #include "kachakacha/geometry/CurveSampling.h"
 #include "kachakacha/view/SurfaceRaster.h"
@@ -14,16 +15,6 @@
 namespace {
 using namespace kachakacha::v2;
 using Key = std::vector<std::uint64_t>;
-Key CurveKey(const geometry::CurveSegment& curve) {
-    Key key{std::uint64_t(curve.Kind())};
-    key.reserve(13+3*curve.ControlPoints().size());
-    const auto number=[&](double value){key.push_back(std::bit_cast<std::uint64_t>(value));};
-    const auto point=[&](const auto& p){number(p.x);number(p.y);number(p.z);};
-    point(curve.Center());point(curve.Normal());point(curve.ReferenceDirection());
-    number(curve.Radius());number(curve.StartAngleRad());number(curve.SweepAngleRad());
-    for(const auto& p:curve.ControlPoints())point(p);
-    return key;
-}
 void CountBuild(const V2Viewport& view,const char* name) {
     auto& owner=const_cast<V2Viewport&>(view);
     owner.setProperty(name,owner.property(name).toULongLong()+1);
@@ -116,7 +107,7 @@ V2WireIntervals ComputeIntervals(const V2Viewport& v,const geometry::CurveSegmen
     return intervals;
 }
 WireProjection& Projection(const V2Viewport& view,const geometry::CurveSegment& curve,Occlusion& cache) {
-    auto key=CurveKey(curve);
+    auto key=V2CurveDisplayKey(curve);
     if(const auto found=cache.curves.find(key);found!=cache.curves.end())return found->second;
     auto intervals=ComputeIntervals(view,curve,cache);
     CountBuild(view,"wireOcclusionCurveBuilds");

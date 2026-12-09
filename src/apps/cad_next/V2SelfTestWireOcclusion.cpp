@@ -2,6 +2,7 @@
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "V2WireOcclusion.h"
+#include "V2WorkPlaneCrossingCache.h"
 #include <QApplication>
 #include <QString>
 #include <map>
@@ -14,6 +15,64 @@
 #include "kachakacha/app/SceneBuilder.h"
 
 namespace kachakacha::v2::selftest {
+bool WorkPlaneCrossingReuse(V2MainWindow& w) {
+    auto& v=w.Viewport();modeling::SnapWorkPlane plane;plane.active=true;
+    auto tolerance=geometry::GeometryTolerance::Default();
+    const auto curve=geometry::CurveSegment::MakeLine({0,0,-1},{0,0,1}).Value();
+    V2BeginPlaneCrossings(v,1,plane,tolerance);
+    auto points=V2CachedPlaneCrossings(v,curve);
+    if(!Explain("existing plane intersection is retained",points.size()==1&&points.front().Length()<1e-12))return false;
+    auto count=[&]{return v.property("planeCrossingBuilds").toULongLong();};
+    auto builds=count();v.OrbitByPixels(5,3);v.SetVisibleWidthMm(50);
+    V2BeginPlaneCrossings(v,1,plane,tolerance);
+    if(!Explain("cursor and camera changes reuse world intersections",V2CachedPlaneCrossings(v,curve)==points&&count()==builds))return false;
+    plane.origin.z=.5;V2BeginPlaneCrossings(v,1,plane,tolerance);points=V2CachedPlaneCrossings(v,curve);
+    if(!Explain("moving the work plane changes the intersection",count()>builds&&points.size()==1&&std::abs(points[0].z-.5)<1e-12))return false;
+    builds=count();const auto moved=geometry::CurveSegment::MakeLine({3,0,-1},{3,0,1}).Value();
+    points=V2CachedPlaneCrossings(v,moved);
+    if(!Explain("changed source geometry does not reuse an old intersection",count()>builds&&points[0].x==3))return false;
+    builds=count();tolerance.modelLinearMm*=2;V2BeginPlaneCrossings(v,1,plane,tolerance);V2CachedPlaneCrossings(v,curve);
+    if(!Explain("document tolerances invalidate intersection answers",count()>builds))return false;
+    builds=count();V2BeginPlaneCrossings(v,2,plane,tolerance);V2CachedPlaneCrossings(v,curve);
+    return Explain("document edits expire the crossing cache",count()>builds);
+}
+
+bool WirePaintLayerReuse(V2MainWindow& w) {
+    auto& v=w.Viewport();v.SetViewDirection(ViewDirection::Top);v.SetViewCenter({0,0,0});v.SetVisibleWidthMm(60);
+    base::RandomIdGenerator ids;auto scene=w.Session().Scene();
+    for(int i=0;i<80;++i) {
+        const auto curve=geometry::CurveSegment::MakeLine({-25.,i*.5-20,0},{25.,20-i*.5,0}).Value();
+        scene.curves.push_back({ids.NextTyped<base::IdKind::Entity>(),ids.NextTyped<base::IdKind::Segment>(),curve});
+    }
+    w.Session().SetScene(scene);
+    const auto frame=[&]{QImage image(v.size(),QImage::Format_ARGB32);image.fill(Qt::transparent);v.render(&image);return image;};
+    v.setProperty("wireLayerCacheDisabled",true);const auto reference=frame();
+    v.setProperty("wireLayerCacheDisabled",false);const auto cached=frame();
+    int maximum=0;
+    for(int y=0;y<reference.height();++y)for(int x=0;x<reference.width();++x) {
+        const auto a=reference.pixelColor(x,y),b=cached.pixelColor(x,y);
+        maximum=std::max({maximum,std::abs(a.red()-b.red()),std::abs(a.green()-b.green()),std::abs(a.blue()-b.blue())});
+    }
+    if(!Explain("cached wire layer preserves stroke coverage within alpha rounding",maximum<=3))return false;
+    const auto count=[&]{return v.property("wireLayerBuilds").toULongLong();};
+    auto builds=count();
+    w.SelectTool(modeling::DrawingTool::Line);
+    v.HoverAt({v.width()*.95,v.height()*.9});const auto drawing=frame();builds=count();
+    v.HoverAt({v.width()*.94,v.height()*.89});frame();
+    if(!Explain("moving a drawing cursor reuses unchanged wire pixels",count()==builds))return false;
+    auto settings=v.DisplaySettingsNow();settings.wireWidthPx+=.5;v.SetDisplaySettings(settings);
+    if(!Explain("line width invalidates wire pixels",frame()!=drawing&&count()>builds))return false;
+    builds=count();v.SetSelection(app::SelectionSet{{scene.curves.back().entityId}});frame();
+    if(!Explain("selection highlighting invalidates the drawing layer",count()>builds))return false;
+    builds=count();v.SetVisibleWidthMm(55);frame();
+    if(!Explain("camera changes invalidate wire pixels",count()>builds))return false;
+    builds=count();scene.curves.back().segment=geometry::CurveSegment::MakeLine({-25,0,0},{0,25,0}).Value();
+    w.Session().SetScene(scene);frame();
+    if(!Explain("source replacement with the same identifiers invalidates wire pixels",count()>builds))return false;
+    builds=count();scene.curves.clear();w.Session().SetScene(scene);frame();
+    return Explain("removed wires clear the drawing layer",count()>builds);
+}
+
 bool WireOcclusionControls(V2MainWindow& w) {
     auto& v=w.Viewport();
     auto* button=w.findChild<QToolButton*>("quickWireThrough");

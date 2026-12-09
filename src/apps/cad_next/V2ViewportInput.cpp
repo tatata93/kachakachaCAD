@@ -4,6 +4,7 @@
 #include "V2RenderSelection.h"
 #include "V2TransformPreview.h"
 #include "V2PointTarget.h"
+#include "V2ExtrudeGapFeedback.h"
 //! マウスとキーの土台(V1同等、docs/v2/v1-input-parity.md)。
 //!
 //! ここに集めたのは、V1にあって V2 に無かったものである。
@@ -1366,6 +1367,7 @@ void V2Viewport::mousePressEvent(QMouseEvent* event)
     if (PressViewNavigator(event->position(), modifier) != ViewPress::None) {
         return;
     }
+    if(event->button()==Qt::LeftButton&&!PickPending()&&!ReferencePickPending()&&V2ClickExtrudeGap(*this,event->position()))return;
     // A requested point owns the click, independently of the underlying tool.
     if(event->button()==Qt::LeftButton&&PickPending()&&!V2ToolSelection::Active(*this)) {
         ClickAt(event->position());return;

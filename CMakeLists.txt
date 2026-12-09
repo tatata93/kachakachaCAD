@@ -1275,6 +1275,10 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2CurvePointsTool.cpp
         src/apps/cad_next/V2SelfTestUsability.cpp
         src/apps/cad_next/V2SelfTestWireOcclusion.cpp
+        src/apps/cad_next/V2ExtrudeGapFeedback.cpp
+        src/apps/cad_next/V2WirePaintLayer.cpp
+        src/apps/cad_next/V2WorkPlaneCrossingCache.cpp
+        src/apps/cad_next/V2SelfTestExtrudeGaps.cpp
         src/apps/cad_next/V2ImageTool.cpp
         src/apps/cad_next/V2InstructionWorkspace.cpp
         src/apps/cad_next/V2InstructionControls.cpp

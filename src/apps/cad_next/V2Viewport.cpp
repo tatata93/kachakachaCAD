@@ -11,6 +11,7 @@
 #include "V2NavigatorHighlight.h"
 #include "V2QuickDisplayControls.h"
 #include "V2NativeCanvas.h"
+#include "V2ExtrudeGapFeedback.h"
 
 #include "kachakacha/app/CursorInput.h"
 #include "kachakacha/app/GrabToMove.h"
@@ -822,8 +823,11 @@ void V2Viewport::PaintScene(QPainter& painter)
     const auto documentTime=paintTimer.nsecsElapsed();
     DrawGuideRows(painter);
     DrawPreview(painter);
+    const auto previewTime=paintTimer.nsecsElapsed();
     DrawWorkPlaneCrossings(painter);
+    const auto crossingsTime=paintTimer.nsecsElapsed();
     DrawSnap(painter);
+    const auto snapPaintTime=paintTimer.nsecsElapsed();
     // 道具の下見(面を作る)は、文書の線の上・矢印の下に出す。
     DrawToolPreview(painter);
     DrawDirectionGuide(painter);
@@ -833,9 +837,12 @@ void V2Viewport::PaintScene(QPainter& painter)
     DrawExtrudeHandle(painter);
     // 役割の札は一番上。線や矢印に隠れると読めない。
     DrawToolRoleLabels(painter);
+    V2DrawExtrudeGaps(painter,*this);
     DrawBoxSelect(painter);
     DrawScaleBar(painter);
     DrawHud(painter);
+    if(trace)std::fprintf(stderr,"interaction overlay ms %.3f %.3f %.3f %.3f\n",(previewTime-documentTime)/1e6,
+        (crossingsTime-previewTime)/1e6,(snapPaintTime-crossingsTime)/1e6,(paintTimer.nsecsElapsed()-snapPaintTime)/1e6);
     // 輪 → キューブ → ボタン の順で描く。
     // キューブを先に描くと、真横を向いた輪がキューブの上を横切って、
     // キューブが押せないように見える。押すときはキューブが勝つので、

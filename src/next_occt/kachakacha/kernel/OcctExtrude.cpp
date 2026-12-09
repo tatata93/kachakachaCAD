@@ -15,6 +15,7 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBndLib.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
@@ -263,6 +264,25 @@ template<class Function>
         solids.push_back(shape);
     }
     return solids;
+}
+
+// Validate every output before registering any of them. A successful prism
+// builder and matching face/volume counts do not imply valid cap wires.
+[[nodiscard]] Result<std::vector<TopoDS_Solid>> ValidatedSolids(
+    const std::vector<TopoDS_Shape>& shapes)
+{
+    using Out = Result<std::vector<TopoDS_Solid>>;
+    std::vector<TopoDS_Solid> solids;
+    for(const auto& shape:shapes)for(const auto& raw:SolidsOf(shape)) {
+        if(raw.ShapeType()!=TopAbs_SOLID)
+            return Out::Failure(modeling::MakeResultInvalid("閉じた立体を作れませんでした。"));
+        auto solid=TopoDS::Solid(raw);
+        if(!BRepLib::OrientClosedSolid(solid)||!BRepCheck_Analyzer(solid).IsValid())
+            return Out::Failure(modeling::MakeResultInvalid(
+                "面の境界・接続が不正です。重なった穴や接合する輪郭を確認してください。"));
+        solids.push_back(solid);
+    }
+    return Out::Success(std::move(solids));
 }
 
 //! 押し出しで出来た面と、その意味的キーの対応。
@@ -537,35 +557,30 @@ Result<ExtrudeBuildResult> BuildExtrude(const ExtrudeRequest& request,
         }
 
         // ---- 結果をまとめる ----
-        for (const TopoDS_Shape& shape : finished) {
-            for (const TopoDS_Shape& rawSolid : SolidsOf(shape)) {
-                auto solid = TopoDS::Solid(rawSolid);
-                if (!BRepLib::OrientClosedSolid(solid)) {
-                    return Out::Failure(MakeError(kExtrudeBuildFailed,
-                        "押し出した立体の内外を決められません。", "輪郭と接合を確認してください。"));
+        auto solids=ValidatedSolids(finished);
+        if(!solids.HasValue())return Out::Failure(solids.Diagnostics());
+        for (const auto& solid : solids.Value()) {
+            ExtrudedPart part;
+            part.volumeMm3 = VolumeOf(solid);
+            part.faceCount = CountOf(solid, TopAbs_FACE);
+            for (TopExp_Explorer explorer(solid, TopAbs_FACE); explorer.More();
+                explorer.Next()) {
+                std::string key = faceKeys.Find(explorer.Current());
+                if (key.empty()) {
+                    // 演算で作り直された面。どこから来たかを演算の由来として残す。
+                    key = modeling::MakeBooleanProvenance(
+                        request.profiles.empty() ? base::EntityId{}
+                                                 : request.profiles.front()
+                                                       .sourceEntityId,
+                        modeling::MakeExtrudeSide(base::SegmentId{}).ToString())
+                              .ToString();
                 }
-                ExtrudedPart part;
-                part.volumeMm3 = VolumeOf(solid);
-                part.faceCount = CountOf(solid, TopAbs_FACE);
-                for (TopExp_Explorer explorer(solid, TopAbs_FACE); explorer.More();
-                    explorer.Next()) {
-                    std::string key = faceKeys.Find(explorer.Current());
-                    if (key.empty()) {
-                        // 演算で作り直された面。どこから来たかを演算の由来として残す。
-                        key = modeling::MakeBooleanProvenance(
-                            request.profiles.empty() ? base::EntityId{}
-                                                     : request.profiles.front()
-                                                           .sourceEntityId,
-                            modeling::MakeExtrudeSide(base::SegmentId{}).ToString())
-                                  .ToString();
-                    }
-                    part.faceKeys.push_back(std::move(key));
-                }
-                part.handle = StoreShape(solid);
-                built.totalVolumeMm3 += part.volumeMm3;
-                built.totalFaceCount += part.faceCount;
-                built.parts.push_back(std::move(part));
+                part.faceKeys.push_back(std::move(key));
             }
+            part.handle = StoreShape(solid);
+            built.totalVolumeMm3 += part.volumeMm3;
+            built.totalFaceCount += part.faceCount;
+            built.parts.push_back(std::move(part));
         }
 
         // ---- 輪郭ワイヤーと側面の境界ワイヤー ----

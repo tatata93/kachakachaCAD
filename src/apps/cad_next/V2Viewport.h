@@ -312,8 +312,11 @@ public:
         QColor color;
         bool prioritizeOverHover = false;
     };
-    void SetFaceRoleColors(std::vector<FaceRoleColor> colors);
+    using FaceReference = std::pair<kachakacha::v2::base::EntityId, std::optional<std::size_t>>;
+    void SetFaceRoleColors(std::vector<FaceRoleColor> colors, std::vector<FaceReference> outlineFaces = {});
     [[nodiscard]] std::optional<QColor> FaceRoleColorOf(
+        const kachakacha::v2::base::EntityId& id, std::size_t faceIndex) const;
+    [[nodiscard]] bool FaceOutlineOnly(
         const kachakacha::v2::base::EntityId& id, std::size_t faceIndex) const;
     //! いま出ている札。試験から読む。
     [[nodiscard]] const std::vector<PlacedRoleLabel>& ToolRoleLabels() const noexcept
@@ -1201,6 +1204,7 @@ private:
     std::vector<PlacedRoleLabel> toolRoleLabels_;
     std::vector<std::pair<kachakacha::v2::base::EntityId, QColor>> roleColors_;
     std::vector<FaceRoleColor> faceRoleColors_;
+    std::vector<FaceReference> faceRoleOutlines_;
     std::vector<SegmentRoleColor> segmentRoleColors_;
     struct RoleShapePiece { kachakacha::v2::modeling::ShapeMesh mesh;
         std::size_t faceIndex=kachakacha::v2::modeling::kNoFaceIndex; };

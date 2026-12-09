@@ -16,6 +16,7 @@ public:
         const kachakacha::v2::modeling::ShapeMesh* mesh;
         unsigned fill, edge;
         bool visible, emphasized;
+        bool fillVisible = true;
     };
     V2GpuRenderer();
     ~V2GpuRenderer();

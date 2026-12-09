@@ -28,9 +28,18 @@ std::optional<QColor> V2Viewport::FaceRoleColorOf(
     return role != faceRoleColors_.end() ? std::optional(role->color) : std::nullopt;
 }
 
-void V2Viewport::SetFaceRoleColors(std::vector<FaceRoleColor> colors)
+bool V2Viewport::FaceOutlineOnly(
+    const kachakacha::v2::base::EntityId& id, std::size_t faceIndex) const
+{
+    return std::any_of(faceRoleOutlines_.begin(), faceRoleOutlines_.end(), [&](const auto& source) {
+        return source.first == id && (!source.second || *source.second == faceIndex);
+    });
+}
+
+void V2Viewport::SetFaceRoleColors(std::vector<FaceRoleColor> colors, std::vector<FaceReference> outlineFaces)
 {
     faceRoleColors_ = std::move(colors);
+    faceRoleOutlines_ = std::move(outlineFaces);
     RefreshFaceRolePieces();
 }
 

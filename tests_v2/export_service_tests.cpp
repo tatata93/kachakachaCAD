@@ -189,9 +189,10 @@ KACHA_V2_TEST(export_service, 通れば書ける)
     request.path = scratch.path;
     const auto written = RunExport(request, []() {
         return kachakacha::v2::base::Result<std::string>::Success(
-            "ISO-10303-21;\nHEADER;\n");
+            "ISO-10303-21;\nHEADER;\n", {kachakacha::v2::base::MakeWarning("EXP-TEST", "書き出しの注意")});
     });
     Require(written.HasValue(), "書ける");
+    RequireEqual(FirstCode(written.Diagnostics()), "EXP-TEST", "出力時の警告を保持する");
     RequireEqual(written.Value().path, scratch.path + ".step", "拡張子が付く");
     Require(written.Value().byteCount > 0, "中身がある");
     Require(kachakacha::v2::io::PathExists(written.Value().path), "ファイルがある");

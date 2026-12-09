@@ -15,6 +15,7 @@
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Pnt.hxx>
 #include <gp_Vec.hxx>
 
@@ -62,6 +63,9 @@ struct CorrectedFitBoundary;
 
 std::optional<StoppedShape> TryFittedThicknessContact(const TopoDS_Shape& stock, const CorrectedFitBoundary& fit,
     const std::vector<ContactStopTarget>& targets, double tolerance, std::string& correctionReport);
+std::optional<StoppedShape> TryFittedContactAfterPartialStart(const TopoDS_Shape& stock, const TopoDS_Face& start,
+    const CorrectedFitBoundary& fit, const std::vector<ContactStopTarget>& targets, double tolerance,
+    std::string& correctionReport);
 TopoDS_Shape TightenContactTolerances(TopoDS_Shape shape);
 
 base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners);
@@ -118,6 +122,21 @@ struct SolidContactSet {
     bool usesFaceFilter = false;
     bool touchesSheet = false;
 };
+
+std::optional<gp_Pln> IncomingPlane(const TopoDS_Face& face, const gp_Vec& travel);
+bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
+    std::span<const gp_Pln> starts, double tolerance);
+struct ThicknessStartCoverage {
+    bool fullyCovered = false;
+    // The original support and its unblocked region after subtracting proven
+    // curved entrance patches.
+    TopoDS_Shape remaining;
+    std::vector<base::EntityId> owners;
+    TopoDS_Face start;
+    bool selectedEntrance = false;
+};
+ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets, double tolerance);
 
 enum class EntranceCheck { Planar, Certified };
 

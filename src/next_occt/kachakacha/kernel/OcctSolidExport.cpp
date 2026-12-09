@@ -573,7 +573,7 @@ Result<SelectedExport> BuildBinaryStlForSelection(
         return Out::Failure(stl.Diagnostics());
     }
     result.content = stl.Value();
-    return Out::Success(std::move(result));
+    return Out::Success(std::move(result), stl.Diagnostics());
 }
 
 #else // KACHACAD_V2_WITH_OCCT

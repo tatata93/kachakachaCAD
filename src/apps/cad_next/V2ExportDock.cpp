@@ -400,8 +400,12 @@ bool V2ExportDock::RunNow()
         Report(outcome.Diagnostics());
         return false;
     }
-    SetMessage(QString::fromStdString(
-        kachakacha::v2::app::ExportOutcomeTextJa(outcome.Value())));
+    auto message = QString::fromStdString(kachakacha::v2::app::ExportOutcomeTextJa(outcome.Value()));
+    if (!outcome.Diagnostics().empty()) {
+        Report(outcome.Diagnostics());
+        message.prepend(lastMessage_ + QStringLiteral(" "));
+    }
+    SetMessage(message);
     Refresh();
     return true;
 }

@@ -50,7 +50,6 @@
 #include <GProp_GProps.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierSurface.hxx>
-#include <GeomTools.hxx>
 #include <NCollection_Array2.hxx>
 #include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
@@ -125,35 +124,14 @@ bool IsTransverse(const TopoDS_Face& face, const gp_Vec& travel)
     return true;
 }
 
-// A cap pointing against the motion marks material that the sweep enters.
-std::optional<gp_Pln> IncomingPlane(const TopoDS_Face& face, const gp_Vec& travel)
-{
-    const BRepAdaptor_Surface surface(face);
-    if (surface.GetType() != GeomAbs_Plane) return {};
-    const auto plane = surface.Plane();
-    auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
-    if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
-    return normal.Dot(travel) < -travel.Magnitude() * 1e-10 ? std::optional(plane) : std::nullopt;
-}
-
 std::vector<gp_Pln> SweepEntrancePlanes(const TopoDS_Shape& stock, const gp_Vec* travel)
 {
     std::vector<gp_Pln> starts;
     if (!travel) return starts;
     for (TopExp_Explorer face(stock, TopAbs_FACE); face.More(); face.Next()) {
-        if (const auto plane = IncomingPlane(TopoDS::Face(face.Current()), *travel)) starts.push_back(*plane);
+        if (const auto plane = detail::IncomingPlane(TopoDS::Face(face.Current()), *travel)) starts.push_back(*plane);
     }
     return starts;
-}
-
-bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
-    std::span<const gp_Pln> starts, double tolerance)
-{
-    const auto plane = IncomingPlane(stop, travel);
-    return plane && std::any_of(starts.begin(), starts.end(), [&](const auto& start) {
-        return start.Axis().Direction().IsParallel(plane->Axis().Direction(), 1e-10)
-            && start.Distance(plane->Location()) <= tolerance;
-    });
 }
 
 struct RadialSweep {
@@ -813,7 +791,7 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
         const bool wholeSolid = !target.face && solidBoundary;
         if (wholeSolid) solidTargets.push_back(obstacle);
         const auto atEntrance = [&](int i) {
-            return solidBoundary && travel && OnOccupiedEntrance(TopoDS::Face(faces(i)), *travel, starts, tolerance);
+            return solidBoundary && travel && detail::OnOccupiedEntrance(TopoDS::Face(faces(i)), *travel, starts, tolerance);
         };
         std::vector<int> order(static_cast<std::size_t>(faces.Extent()));
         std::iota(order.begin(), order.end(), 1);
@@ -1023,100 +1001,6 @@ SweepDirection ThicknessTravel(const TopoDS_Shape& source, double thickness,
     return RadialThicknessTravel(face, surface, signedLength, tolerance);
 }
 
-std::string SurfaceDefinition(const TopoDS_Face& face)
-{
-    std::ostringstream definition;
-    GeomTools::Write(BRep_Tool::Surface(face), definition);
-    return definition.str();
-}
-
-bool OnSameCylinderSide(const gp_Cylinder& start, TopAbs_Orientation exterior, const TopoDS_Face& patch)
-{
-    const BRepAdaptor_Surface surface(patch);
-    const auto orientation = patch.Orientation();
-    if (surface.GetType() != GeomAbs_Cylinder || (orientation != TopAbs_FORWARD && orientation != TopAbs_REVERSED))
-        return false;
-    const auto stop = surface.Cylinder();
-    const bool startPointsOut = start.Direct() == (exterior == TopAbs_FORWARD);
-    const bool stopPointsOut = stop.Direct() == (orientation == TopAbs_FORWARD);
-    return startPointsOut == stopPointsOut
-        && std::abs(start.Radius() - stop.Radius()) <= Precision::Confusion()
-        && start.Axis().Direction().IsParallel(stop.Axis().Direction(), Precision::Angular())
-        && gp_Lin(start.Axis()).Distance(stop.Location()) <= Precision::Confusion();
-}
-
-std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
-    const std::vector<ContactStopTarget>& targets)
-{
-    TopExp_Explorer faces(source, TopAbs_FACE);
-    if (!faces.More()) return std::nullopt;
-    const auto start = TopoDS::Face(faces.Current());
-    faces.Next();
-    if (faces.More() || (start.Orientation() != TopAbs_FORWARD && start.Orientation() != TopAbs_REVERSED))
-        return std::nullopt;
-    const BRepAdaptor_Surface support(start);
-    const auto startSurface = support.GetType();
-    const auto exterior = placement == fabrication::ThicknessPlacement::Outside
-        ? TopAbs::Reverse(start.Orientation()) : start.Orientation();
-    const auto startPlane = startSurface == GeomAbs_Plane ? std::optional(support.Plane()) : std::nullopt;
-    const auto startCylinder = startSurface == GeomAbs_Cylinder ? std::optional(support.Cylinder()) : std::nullopt;
-    gp_Vec planarTravel;
-    if (startPlane) {
-        planarTravel = gp_Vec(startPlane->XAxis().Direction()).Crossed(gp_Vec(startPlane->YAxis().Direction()));
-        if (exterior == TopAbs_FORWARD) planarTravel.Reverse();
-    }
-    Bnd_Box sourceBounds;
-    BRepBndLib::Add(start, sourceBounds, false);
-    std::string definition;
-    TopoDS_Shape uncovered = start;
-    std::optional<double> uncoveredArea;
-    std::vector<base::EntityId> owners;
-    for (const auto& target : targets) {
-        TopoDS_Shape obstacle;
-        if (target.face || !LookupShape(target.shape, obstacle) || !OnlySolid(obstacle)) continue;
-        Bnd_Box bounds;
-        BRepBndLib::Add(obstacle, bounds, false);
-        if (sourceBounds.IsOut(bounds)) continue;
-        for (TopExp_Explorer boundary(obstacle, TopAbs_FACE); boundary.More(); boundary.Next()) {
-            const auto patch = TopoDS::Face(boundary.Current());
-            if (startPlane) {
-                if (patch.Orientation() != TopAbs_FORWARD && patch.Orientation() != TopAbs_REVERSED) continue;
-                const std::span<const gp_Pln> planes(&startPlane.value(), 1);
-                if (!OnOccupiedEntrance(patch, planarTravel, planes, Precision::Confusion())) continue;
-            } else if (startCylinder) {
-                if (!OnSameCylinderSide(*startCylinder, exterior, patch)) continue;
-            } else if (patch.Orientation() != exterior || BRepAdaptor_Surface(patch).GetType() != startSurface) {
-                continue;
-            }
-            if (start.IsSame(patch)) {
-                owners.clear();
-                AddContactOwner(owners, target.owner);
-                return owners;
-            }
-            if (!startPlane && !startCylinder) {
-                if (definition.empty()) definition = SurfaceDefinition(start);
-                if (definition != SurfaceDefinition(patch)) continue;
-            }
-            // Subtract trimmed patches on the coincident support. Several solids may
-            // cover the source together, and any face left over still admits material.
-            BRepAlgoAPI_Cut leftover;
-            if (!Perform(leftover, uncovered, patch) || leftover.Shape().IsNull()) continue;
-            if (!TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More()) {
-                AddContactOwner(owners, target.owner);
-                return owners;
-            }
-            if (!uncoveredArea) uncoveredArea = detail::Area(uncovered);
-            const double remainingArea = detail::Area(leftover.Shape());
-            if (remainingArea < *uncoveredArea) {
-                uncovered = leftover.Shape();
-                uncoveredArea = remainingArea;
-                AddContactOwner(owners, target.owner);
-            }
-        }
-    }
-    return std::nullopt;
-}
-
 std::string CorrectionBeforeContact(const ThickenedSolid& stock, fabrication::ThicknessPlacement placement)
 {
     if (!stock.corrected) return {};
@@ -1268,32 +1152,107 @@ std::optional<CorrectedContactTargets> StopsAheadOfCorrectedSource(const TopoDS_
     return {};
 }
 
+base::Result<StoppedShape> StopAtPartialCurvedStart(const detail::ThicknessStartCoverage& coverage,
+    const detail::CorrectedFitBoundary& fit, const std::optional<geometry::Vector3>& correctionSweep,
+    bool corrected, double thickness, fabrication::ThicknessPlacement placement,
+    const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
+    std::string& correctionReport)
+{
+    using Result = base::Result<StoppedShape>;
+    const auto refused = [&] {
+        return Result::Failure(ContactFailure(
+            "指定フェイスと重なる開始範囲を除いた後、閉じた厚みを作れません。", coverage.owners));
+    };
+    const double linear = tolerance.modelLinearMm;
+    const double signedThickness = corrected ? 0 :
+        (placement == fabrication::ThicknessPlacement::Inside ? -thickness : thickness);
+    BRep_Builder builder;
+    TopoDS_Compound components;
+    builder.MakeCompound(components);
+    StoppedShape result;
+    result.changed = true;
+    result.contactOwners = coverage.owners;
+    for (TopExp_Explorer faces(coverage.remaining, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        if (!BRepCheck_Analyzer(face).IsValid()) return refused();
+        const auto travel = correctionSweep
+            ? SweepDirection{gp_Vec(correctionSweep->x, correctionSweep->y, correctionSweep->z)}
+            : ThicknessTravel(face, thickness, placement, linear);
+        TopoDS_Shape material;
+        if (correctionSweep) {
+            BRepPrimAPI_MakePrism prism(face, std::get<gp_Vec>(travel), true, true);
+            if (!prism.IsDone()) return refused();
+            auto solid = OnlySolid(prism.Shape());
+            if (!solid || !BRepLib::OrientClosedSolid(*solid)) return refused();
+            material = *solid;
+        } else if (corrected) {
+            const auto wall = detail::BuildFittedStartWall(fit, coverage.start, face, linear);
+            if (!wall) return refused();
+            material = *wall;
+        } else {
+            const ShapeGuard input{StoreShape(face)};
+            const auto built = ThickenSurface(input.handle, thickness, placement, tolerance);
+            if (!built.HasValue()) return refused();
+            const ShapeGuard stock{built.Value().handle};
+            if (!LookupShape(stock.handle, material)) return refused();
+        }
+        auto fitted = fit.source.IsNull() ? std::nullopt :
+            detail::TryFittedContactAfterPartialStart(material, face, fit, targets, linear, correctionReport);
+        if (!fitted && !coverage.selectedEntrance) return refused();
+        const auto clipped = fitted ? Result::Success(std::move(*fitted)) :
+            TrimAtContacts(material, face, travel, targets, linear, signedThickness, ContactHandling::TrimAndSeparate);
+        if (!clipped.HasValue()) return Result::Failure(clipped.Diagnostics());
+        for (TopExp_Explorer prior(components, TopAbs_SOLID); prior.More(); prior.Next()) {
+            for (TopExp_Explorer next(clipped.Value().shape, TopAbs_SOLID); next.More(); next.Next()) {
+                if (OverlapsSolid(next.Current(), prior.Current(), linear)) return refused();
+            }
+        }
+        for (const auto owner : clipped.Value().contactOwners) AddContactOwner(result.contactOwners, owner);
+        builder.Add(components, clipped.Value().shape);
+        result.relievedJunction |= clipped.Value().relievedJunction;
+        result.edgeProjectionBoundMm = std::max(result.edgeProjectionBoundMm, clipped.Value().edgeProjectionBoundMm);
+    }
+    result.shape = MaterialPieces(components);
+    return result.shape.IsNull() ? refused() : Result::Success(std::move(result));
+}
+
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct,
     bool oneSided, bool separate, std::string& correctionReport)
 {
     using Result = base::Result<StoppedShape>;
-    if (auto owners = FindOccupiedStart(source, placement, targets)) {
+    auto coverage = detail::FindThicknessStartCoverage(source, placement, targets, tolerance.modelLinearMm);
+    if (coverage.fullyCovered) {
         if (!oneSided) {
             // For centered thickness, a proven empty half can leave material on the other side.
             StoppedShape empty;
             empty.changed = true;
-            empty.contactOwners = std::move(*owners);
+            empty.contactOwners = std::move(coverage.owners);
             return Result::Success(std::move(empty));
         }
         auto diagnostic = Failure("元の面全体から厚みを増やす側が既存部品に占有され、残る部分がありません。");
-        diagnostic.entityIds = std::move(*owners);
+        diagnostic.entityIds = std::move(coverage.owners);
         return Result::Failure(std::move(diagnostic));
     }
     std::optional<geometry::Vector3> correctionSweep;
     detail::CorrectedFitBoundary fit;
-    const bool checkOccupiedFit = correct && oneSided && (targets.size() == 1 ? !targets.front().face : separate);
+    const bool checkOccupiedFit = correct && (!coverage.remaining.IsNull()
+        || (oneSided && (targets.size() == 1 ? !targets.front().face : separate)));
     const auto nominal = detail::ThickenSurfaceWithCorrectionSweep(
         sourceHandle,thickness,placement,tolerance,correct,correctionSweep,checkOccupiedFit ? &fit : nullptr);
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
     const ShapeGuard owned{nominal.Value().handle};
     correctionReport += CorrectionBeforeContact(nominal.Value(), placement);
+    if (!coverage.remaining.IsNull() && (coverage.selectedEntrance || !fit.source.IsNull())) {
+        std::string partialReport;
+        auto partial = StopAtPartialCurvedStart(coverage, fit, correctionSweep, nominal.Value().corrected,
+            thickness, placement, targets, tolerance, partialReport);
+        if (partial.HasValue() || coverage.selectedEntrance) {
+            correctionReport += partialReport;
+            return partial;
+        }
+    }
     TopoDS_Shape shape;
     if (!LookupShape(owned.handle, shape))
         return Result::Failure(Failure("厚みの下見を読み取れません。"));

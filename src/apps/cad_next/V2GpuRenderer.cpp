@@ -142,14 +142,15 @@ struct V2GpuRenderer::State {
         auto* gl=QOpenGLContext::currentContext()->functions(); shader.setUniformValue("edges",edges);
         if(edges) { gl->glDepthMask(GL_FALSE); gl->glDepthFunc(GL_LEQUAL); }
         else { gl->glEnable(GL_POLYGON_OFFSET_FILL); gl->glPolygonOffset(1,1); }
+        const auto shown = [edges](const Item& item) { return item.visible && (edges || item.fillVisible); };
         for(std::size_t i=0;i<items.size();) {
-            if(!items[i].visible){++i;continue;}
+            if(!shown(items[i])){++i;continue;}
             const auto& b=batches[i];
             const auto color=edges?items[i].edge:items[i].fill;
             int count=edges?b.edgeCount:b.triangleCount;
             std::size_t end=i+1;
             for(;end<items.size();++end) {
-                if(!items[end].visible || (edges?items[end].edge:items[end].fill)!=color
+                if(!shown(items[end]) || (edges?items[end].edge:items[end].fill)!=color
                     || (!edges && batches[end].closed!=b.closed)
                     || (edges && items[end].emphasized!=items[i].emphasized))break;
                 count+=edges?batches[end].edgeCount:batches[end].triangleCount;
@@ -177,7 +178,8 @@ QImage V2GpuRenderer::Render(const std::vector<Item>& items, std::uint64_t revis
     if(!s.paintingFrame) {
         style.reserve(items.size());
         for(const auto& item:items)style.push_back(std::uint64_t(item.fill)|(std::uint64_t(item.edge)<<24)
-            |(std::uint64_t(item.visible)<<48)|(std::uint64_t(item.emphasized)<<49));
+            |(std::uint64_t(item.visible)<<48)|(std::uint64_t(item.emphasized)<<49)
+            |(std::uint64_t(item.fillVisible)<<50));
     }
     if(!s.paintingFrame && s.cachedRevision==revision && s.cachedMatrix==mapping.matrix && s.cachedStyle==style
         && s.cachedImageRevision==imageRevision&&s.cachedImages==images

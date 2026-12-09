@@ -32,6 +32,14 @@ V2OutputTool* CurrentOutput(V2MainWindow& w) {
         if(auto* output=dynamic_cast<V2OutputTool*>(dialog))return output;
     return nullptr;
 }
+bool SelectMergeFormat(V2OutputTool& output)
+{
+    auto* format = output.findChild<QComboBox*>("outputFormat");
+    const int merge = format ? format->findText(QStringLiteral("別のKCD2とまとめて新規保存")) : -1;
+    if (merge < 0) return false;
+    format->setCurrentIndex(merge);
+    return true;
+}
 bool MakeSource(V2MainWindow& w) {
     w.RunCommand("file.new");if(!DrawRectangleByHand(w))return false;
     const auto& entities=w.Session().GetDocument().Snapshot().entities;
@@ -60,9 +68,8 @@ bool MakeTarget(const QString& path,io::DocumentFile& file,std::string& bytes) {
     return io::WriteFileAtomically(path.toStdString(),bytes).HasValue();
 }
 V2OutputTool* OpenMerge(V2MainWindow& w,const QString& target) {
-    w.RunCommand("output.copy");auto* output=CurrentOutput(w);if(!output)return nullptr;
-    auto* format=output->findChild<QComboBox*>("outputFormat");if(!format||format->count()!=5)return nullptr;
-    format->setCurrentIndex(4);auto* choose=output->findChild<QPushButton*>("outputMergeChoose");
+    w.RunCommand("output.copy");auto* output=CurrentOutput(w);if(!output||!SelectMergeFormat(*output))return nullptr;
+    auto* choose=output->findChild<QPushButton*>("outputMergeChoose");
     if(!choose||!choose->isVisible())return nullptr;
     w.SetPathChooser([target](bool){return target;});choose->click();return output;
 }
@@ -117,8 +124,8 @@ bool MergeChangedDuringRead(V2MainWindow& w) {
     const auto revision=w.Session().GetDocument().Revision();
     for(bool remove:{false,true}) {
         if(!io::WriteFileAtomically(target.toStdString(),bytes).HasValue())return false;
-        w.RunCommand("output.copy");auto* output=CurrentOutput(w);if(!output)return false;
-        output->ChooseFormat(4);w.SetPathChooser([target](bool){return target;});
+        w.RunCommand("output.copy");auto* output=CurrentOutput(w);if(!output||!SelectMergeFormat(*output))return false;
+        w.SetPathChooser([target](bool){return target;});
         bool changed=false;QTimer timer;timer.setInterval(1);
         QObject::connect(&timer,&QTimer::timeout,&w,[&]{
             if(changed||!V2GeometryJob::Active())return;
@@ -156,11 +163,8 @@ bool MergeEntry(V2MainWindow& w) {
     w.RunCommand("file.new");
     if(!DrawRectangleByHand(w))return false;
     w.RunCommand("output.copy");
-    V2OutputTool* output=nullptr;
-    for(auto* dialog:w.findChildren<QDialog*>())if(dialog->objectName()=="selectionOutput")output=dynamic_cast<V2OutputTool*>(dialog);
-    auto* format=output?output->findChild<QComboBox*>("outputFormat"):nullptr;
-    if(!Explain("independent output offers merging with an existing KCD2",format&&format->count()==5))return false;
-    format->setCurrentIndex(4);
+    auto* output=CurrentOutput(w);
+    if(!Explain("independent output offers merging with an existing KCD2",output&&SelectMergeFormat(*output)))return false;
     auto* choose=output->findChild<QPushButton*>("outputMergeChoose");
     auto* save=output->findChild<QPushButton*>("outputConfirm");
     const bool passed=Explain("merge asks for an existing file before enabling save",choose&&choose->isVisible()&&save&&!save->isEnabled());

@@ -19,6 +19,7 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <Precision.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -55,7 +56,13 @@ std::optional<std::vector<Target>> ReadTargets(const std::vector<ContactStopTarg
             if (*target.face >= static_cast<std::size_t>(faces.Extent())) return {};
             shape=faces(static_cast<int>(*target.face)+1);
         }
-        if (shape.ShapeType()!=TopAbs_SOLID && TopExp_Explorer(shape,TopAbs_SOLID).More()) return {};
+        if (shape.ShapeType()!=TopAbs_SOLID && TopExp_Explorer(shape,TopAbs_SOLID).More()) {
+            // Frozen Boolean results can wrap a closed solid in a compound.
+            // Preserve the stop boundary of the solid and reject extra sheets.
+            const auto solid = OnlySolid(shape);
+            if (!solid || TopExp_Explorer(shape,TopAbs_FACE,TopAbs_SOLID).More()) return {};
+            shape = *solid;
+        }
         result.push_back({shape,target.owner,target.face});
     }
     // Sequential Boolean cuts can partition the same boundary differently when their order changes.
@@ -221,8 +228,10 @@ double RootedArea(const TopoDS_Shape& solid, const TopoDS_Face& start)
     return area;
 }
 
+enum class RootValidation { Tighten, KeepValid };
+
 std::optional<TopoDS_Shape> RootedMaterial(const TopoDS_Shape& cut, const TopoDS_Shape& stock,
-    const TopoDS_Face& start, double tolerance)
+    const TopoDS_Face& start, double tolerance, RootValidation validation)
 {
     const double startArea=RootedArea(stock,start);
     if (!(startArea>0.) || !std::isfinite(startArea)) return {};
@@ -249,9 +258,13 @@ std::optional<TopoDS_Shape> RootedMaterial(const TopoDS_Shape& cut, const TopoDS
             continue;
         }
         if (classifier.State()!=TopAbs_OUT) return {};
-        const auto checked=TightenContactTolerances(BRepBuilderAPI_Copy(piece,true,false).Shape());
+        // An already validated shadow cut can need its existing edge tolerances
+        // at a near-tangent join. Use the same export check either way.
+        const bool valid = validation == RootValidation::KeepValid && CheckedSolid(piece,tolerance);
+        const auto checked = valid ? piece : TightenContactTolerances(BRepBuilderAPI_Copy(piece,true,false).Shape());
         BRepAlgoAPI_Common common;
-        if (!Perform(common,checked,start) || common.HasWarnings() || !CheckedSolid(checked,tolerance)) return {};
+        if (!Perform(common,checked,start) || common.HasWarnings() || (!valid && !CheckedSolid(checked,tolerance)))
+            return {};
         const double reached=TrimArea(common.Shape());
         if (!(reached>0.) || std::abs(reached-expected)>tolerance*std::sqrt(expected)) return {};
         for (TopoDS_Iterator previous(kept);previous.More();previous.Next())
@@ -261,6 +274,29 @@ std::optional<TopoDS_Shape> RootedMaterial(const TopoDS_Shape& cut, const TopoDS
     }
     if (!(rootedArea>0.) || std::abs(rootedArea-startArea)>tolerance*std::sqrt(startArea)) return {};
     return kept;
+}
+
+void ReportFittedProjection(double error, std::string& correctionReport)
+{
+    std::ostringstream report;
+    report<<"\n停止面の境界の投影誤差（標本最大 "<<std::scientific<<std::setprecision(2)<<error<<" mm）。";
+    correctionReport+=report.str();
+}
+
+bool ParallelToFittedPaths(const TopoDS_Face& face, const FittedContactPaths& paths)
+{
+    const BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) return false;
+    const gp_Vec normal(surface.Plane().Axis().Direction());
+    // Matching spline bases and weights make each path direction a weighted
+    // combination of the pole displacements.
+    for (int u = 1; u <= paths.start->NbUPoles(); ++u) {
+        for (int v = 1; v <= paths.start->NbVPoles(); ++v) {
+            const gp_Vec travel(paths.start->Pole(u,v), paths.opposite->Pole(u,v));
+            if (std::abs(normal.Dot(travel)) > Precision::Angular() * travel.Magnitude()) return false;
+        }
+    }
+    return true;
 }
 } // namespace
 
@@ -303,15 +339,74 @@ try {
     }
     const auto cut=CutMaterial(stock,cutters);
     if (!cut) return {};
-    const auto rooted=RootedMaterial(*cut,stock,fit.source,tolerance);
+    const auto rooted=RootedMaterial(*cut,stock,fit.source,tolerance,RootValidation::Tighten);
     if (!rooted) return {};
     for (const auto& target : *targets)
         if (target.shape.ShapeType()==TopAbs_SOLID && OverlapsSolid(*rooted,target.shape,tolerance)) return {};
     result.shape=*rooted;
     result.changed=!result.shape.IsSame(nominal);
-    std::ostringstream report;
-    report<<"\n停止面の境界の投影誤差（標本最大 "<<std::scientific<<std::setprecision(2)<<error<<" mm）。";
-    correctionReport+=report.str();
+    ReportFittedProjection(error,correctionReport);
+    return result;
+} catch (const Standard_Failure&) {
+    return {};
+}
+
+std::optional<StoppedShape> TryFittedContactAfterPartialStart(const TopoDS_Shape& stock, const TopoDS_Face& start,
+    const CorrectedFitBoundary& fit, const std::vector<ContactStopTarget>& requested, double tolerance,
+    std::string& correctionReport)
+try {
+    const auto paths = MakeFittedContactPaths(fit);
+    const auto targets = ReadTargets(requested);
+    if (!paths || !targets) return {};
+
+    Cutters cutters;
+    StoppedShape result;
+    double error = 0.;
+    for (const auto& target : *targets) {
+        if (target.shape.ShapeType() == TopAbs_SOLID) {
+            TopoDS_Shape occupied;
+            // The first crossing of a closed obstacle is an entry if the
+            // remaining material starts outside it. All later shadows are redundant.
+            if (InsidePatch(target.shape, start, tolerance, occupied, true, false, true) != Contact::None)
+                return {};
+        }
+        for (TopExp_Explorer faces(target.shape, TopAbs_FACE); faces.More(); faces.Next()) {
+            const auto face = TopoDS::Face(faces.Current());
+            if (ParallelToFittedPaths(face, *paths)) continue;
+            TopoDS_Shape inside;
+            const auto contact = InsidePatch(stock, face, tolerance, inside);
+            if (contact == Contact::Failed) return {};
+            if (contact == Contact::None) continue;
+            AddContactOwner(result.contactOwners, target.owner);
+            for (TopExp_Explorer patches(inside, TopAbs_FACE); patches.More(); patches.Next()) {
+                if (!AppendSheetShadows(TopoDS::Face(patches.Current()), *paths, tolerance, cutters, error))
+                    return {};
+            }
+        }
+    }
+    if (cutters.IsEmpty()) {
+        result.shape = stock;
+    } else {
+        const auto cut = CutMaterial(stock, cutters);
+        if (!cut) return {};
+        const auto rooted = RootedMaterial(*cut, stock, start, tolerance, RootValidation::KeepValid);
+        if (!rooted) return {};
+        result.shape = *rooted;
+        result.changed = true;
+    }
+    for (const auto& target : *targets) {
+        if (target.shape.ShapeType() == TopAbs_SOLID && OverlapsSolid(result.shape, target.shape, tolerance))
+            return {};
+        if (!result.changed || target.shape.ShapeType() == TopAbs_SOLID) continue;
+        for (TopExp_Explorer faces(target.shape, TopAbs_FACE); faces.More(); faces.Next()) {
+            const auto face = TopoDS::Face(faces.Current());
+            if (ParallelToFittedPaths(face, *paths)) continue;
+            TopoDS_Shape inside;
+            if (InsidePatch(result.shape, face, tolerance, inside) != Contact::None)
+                return {};
+        }
+    }
+    if (result.changed) ReportFittedProjection(error, correctionReport);
     return result;
 } catch (const Standard_Failure&) {
     return {};

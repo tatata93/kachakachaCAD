@@ -91,6 +91,7 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
     const auto sources = ExtrusionContactSources(extrudeSnapshot_->plan, {faceProfileSolid_,
         faceProfilePartFace_ ? std::optional(faceProfilePartFace_->index) : std::nullopt,
         faceProfilePartFace_ ? faceProfilePartFace_->parentAtPick : modeling::KernelShapeHandle{}});
+    contact->SetDisplaySources(sources);
     const auto targets = contact->Resolve(sources);
     if (!targets.HasValue()) {
         refuse(QString::fromStdString(targets.FirstSummaryJa()));

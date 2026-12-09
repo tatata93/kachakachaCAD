@@ -29,7 +29,8 @@ void V2Viewport::DrawSmoothShapes(QPainter& painter) const
         key.push_back(shape.entityId==hoveredEntityId_);
         for(const auto& piece:roleShapePieces_[&shape-shapeViews_.data()]) {
             const auto color=FaceRoleColorOf(shape.entityId,piece.faceIndex);
-            key.push_back(color?std::uint64_t(color->rgba()):0);
+            key.push_back((color ? std::uint64_t(color->rgba()) : 0)
+                | (std::uint64_t(FaceOutlineOnly(shape.entityId, piece.faceIndex)) << 32));
         }
     }
     for(const auto& image:imageViews_)key.push_back(EntityShown(image.entityId));
@@ -46,6 +47,7 @@ void V2Viewport::DrawSmoothShapes(QPainter& painter) const
         const std::uint32_t color = shape.surface ? (selected ? 0xb0d2e8 : 0x91bed9)
             : (selected ? 0xc8d4df : 0xb2bcc7);
         for (const auto& triangle : shape.mesh.triangles) {
+            if (!faceRoleOutlines_.empty() && FaceOutlineOnly(shape.entityId, triangle.faceIndex)) continue;
             const auto role = FaceRoleColorOf(shape.entityId, triangle.faceIndex);
             raster.Draw(triangle, mapping_, forward, shape.mesh.closed, role ? role->rgb() & 0xffffffu : color);
         }
@@ -103,7 +105,8 @@ bool V2Viewport::DrawGpuShapes(QPainter& painter) const
         for (const auto& piece : roleShapePieces_[&shape-shapeViews_.data()]) {
             const auto color=FaceRoleColorOf(shape.entityId,piece.faceIndex);
             items.push_back({&piece.mesh,color ? color->rgb()&0xffffffu : fill,
-                edge.rgb()&0xffffffu,display_.shapesVisible&&EntityShown(shape.entityId),selected||hovered});
+                edge.rgb()&0xffffffu,display_.shapesVisible&&EntityShown(shape.entityId),selected||hovered,
+                !FaceOutlineOnly(shape.entityId, piece.faceIndex)});
         }
     }
     const bool native=gpuRenderer_.PaintingFrame();

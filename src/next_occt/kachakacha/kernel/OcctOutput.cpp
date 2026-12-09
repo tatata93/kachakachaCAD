@@ -166,10 +166,13 @@ struct StlKeyHash {
     }
 };
 
-std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles) {
+using StlVertices = std::unordered_map<std::array<double,3>,std::size_t,StlKeyHash>;
+
+std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles,
+    StlVertices* closedVertices = nullptr) {
     // Check the exact float coordinates that will be serialized, per input part.
     // B-Rep validity alone can miss a boundary pinched along a coincident edge.
-    std::unordered_map<std::array<double,3>,std::size_t,StlKeyHash> vertices;
+    StlVertices vertices;
     vertices.reserve(triangles.size()/2);
     struct Use {int count=0;int orientation=0;};
     std::unordered_map<std::array<std::size_t,2>,Use,StlKeyHash> edges;
@@ -199,6 +202,7 @@ std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles) {
     if(open||nonmanifold||orientation||!(volume>0))
         return "open="+std::to_string(open)+" nonmanifold="+std::to_string(nonmanifold)
             +" winding="+std::to_string(orientation)+" volume="+std::to_string(volume);
+    if (closedVertices) *closedVertices = std::move(vertices);
     return {};
 }
 #ifdef KACHACAD_V2_WITH_OCCT
@@ -270,6 +274,7 @@ bool ValidOutputShape(const TopoDS_Shape& shape)
 struct ValidatedStl {
     std::string key;
     std::string content;
+    std::vector<base::Diagnostic> warnings;
     double volumeMm3;
     std::size_t shapeCount;
     double deflection;
@@ -375,15 +380,14 @@ std::string StlKey(const std::vector<KernelShapeHandle>& handles, double deflect
     }
 }
 
-std::optional<std::string> CachedStl(const std::string& key, double* volume)
+std::optional<Result<std::string>> CachedStl(const std::string& key, double* volume)
 {
     if (key.empty()) return std::nullopt;
     auto& cache = StlCache();
     std::lock_guard lock(cache.mutex);
     if (!cache.lastExport || cache.lastExport->key != key) return std::nullopt;
-    auto content = cache.lastExport->content;
     if (volume) *volume = cache.lastExport->volumeMm3;
-    return content;
+    return Result<std::string>::Success(cache.lastExport->content, cache.lastExport->warnings);
 }
 
 void CacheStl(ValidatedStl entry)
@@ -813,13 +817,15 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
     auto key = mightReuse ? StlKey(handles, deflection) : StlKeyPrefix(deflection);
     if (mightReuse) {
         if (auto cached = CachedStl(key, volumeMm3))
-            return Result<std::string>::Success(std::move(*cached));
+            return std::move(*cached);
     }
 #endif
     std::string bytes(84,'\0');std::uint32_t count=0;
     const auto append=[&](float f){std::uint32_t bits;std::memcpy(&bits,&f,4);for(int i=0;i<4;++i)bytes.push_back(static_cast<char>(bits>>(8*i)));};
     std::size_t outputIndex=0;
     double volume=0.0;
+    StlVertices fileVertices;
+    std::vector<base::Diagnostic> warnings;
     for(const auto handle:handles) {
         ++outputIndex;
         bool requireClosed=false;
@@ -854,7 +860,9 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
         if(!mesh.HasValue())return Result<std::string>::Failure(mesh.Diagnostics());
         if(mesh.Value().triangles.empty())return Result<std::string>::Failure(base::MakeError("EXP-P002","線や点はSTLにできません。","STEPかKCDを選ぶか、対象を外してください。"));
         auto triangles=StlTriangles(mesh.Value(), internalFaces);
-        auto problem=requireClosed?ClosedStlProblem(triangles):std::string();
+        const bool collectContacts = requireClosed && handles.size() > 1 && warnings.empty();
+        StlVertices partVertices;
+        auto problem=requireClosed?ClosedStlProblem(triangles, collectContacts ? &partVertices : nullptr):std::string();
 #ifdef KACHACAD_V2_WITH_OCCT
         if(!problem.empty()) {
             auto candidate = RetryClosedStl(handle, deflection, internalFaces);
@@ -874,6 +882,18 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
         if(!problem.empty())return Result<std::string>::Failure(base::MakeError("EXP-P001",
             "STLの三角形が閉じた立体を表していません。対象 "+std::to_string(outputIndex),
             "辺だけで接する部品や接合方向を確認してください。 / "+problem));
+        if (collectContacts) {
+            // A repaired mesh may have different vertices from the first attempt.
+            if (partVertices.empty()) (void) ClosedStlProblem(triangles, &partVertices);
+            // Moving nodes leaves only vertices already written by an earlier solid.
+            fileVertices.merge(partVertices);
+            if (!partVertices.empty()) {
+                warnings.push_back(base::MakeWarning("EXP-STL-CONTACT",
+                    "STL内で部品が接しています。個別出力には「部品ごとのSTL（ZIP）」を選べます。",
+                    "出力対象 " + std::to_string(outputIndex) + " は、他の部品とSTL上で頂点を共有しています。"));
+                fileVertices.clear();
+            }
+        }
         for(const auto& t:triangles){
             const auto n=Normalized(Cross(t[1]-t[0],t[2]-t[0]),0.0);
             for(const auto p:{n,t[0],t[1],t[2]}){append(static_cast<float>(p.x));append(static_cast<float>(p.y));append(static_cast<float>(p.z));}
@@ -885,12 +905,12 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
 #ifdef KACHACAD_V2_WITH_OCCT
     try {
         if (!key.empty() && bytes.size() <= stlCacheLimit - key.size())
-            CacheStl({std::move(key), bytes, volume, handles.size(), deflection});
+            CacheStl({std::move(key), bytes, warnings, volume, handles.size(), deflection});
     } catch (...) {
         // Failure to cache never makes a verified export fail.
     }
 #endif
-    return Result<std::string>::Success(std::move(bytes));
+    return Result<std::string>::Success(std::move(bytes), std::move(warnings));
 }
 }
 

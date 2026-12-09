@@ -668,7 +668,8 @@ bool ContactSiblingFace(V2MainWindow& w)
     view.OrbitByPixels(0., -50.);
     if (!(extrude ? World(w, {8,4.3,6}) : ListedFace(w, *owner, *ceiling))) return false;
     if (!Explain("Only the selected ceiling is highlighted", view.FaceRoleColorOf(*owner, *ceiling).has_value()
-        && !view.FaceRoleColorOf(*owner, *floor))) return false;
+        && !view.FaceRoleColorOf(*owner, *floor)
+        && view.FaceOutlineOnly(*owner, *floor) && !view.FaceOutlineOnly(*owner, *ceiling))) return false;
     if (!Explain("The selected face is highlighted before contact geometry is calculated",
         status->text().contains(QStringLiteral("停止先の選択を終えると下見を表示します"))
         && w.Session().GetDocument().Revision() == revision)) return false;
@@ -679,6 +680,7 @@ bool ContactSiblingFace(V2MainWindow& w)
     view.setFocus(Qt::ShortcutFocusReason);
     QApplication::processEvents();
     if (!Key(view, Qt::Key_Return) || !VerifyTubeContactResult(w, *owner)) return false;
+    if (!Explain("Committing restores fill on the starting face", !view.FaceOutlineOnly(*owner, *floor))) return false;
     if (!Key(view, Qt::Key_Z, Qt::ControlModifier) || CountOfKind(w, domain::EntityKind::Part) != 1) return false;
     if (!Key(view, Qt::Key_Y, Qt::ControlModifier) || !VerifyTubeContactResult(w, *owner)) return false;
     return w.SaveAndReopen(extrude ? "contact-sibling-extruded.kcd2" : "contact-sibling-thickened.kcd2")

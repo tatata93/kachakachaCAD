@@ -9,6 +9,8 @@
 #include "V2FabricationMaterial.h"
 #include "kachakacha/io/AtomicFile.h"
 #include "kachakacha/io/DocumentFile.h"
+#include "kachakacha/io/Zip.h"
+#include "kachakacha/document/Commands.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/app/ExtrudeOptions.h"
@@ -32,6 +34,7 @@
 #include <QWidget>
 #include <QTemporaryDir>
 #include <QComboBox>
+#include <QListWidget>
 #include <QDialog>
 #include <QPushButton>
 #include <QSize>
@@ -219,6 +222,78 @@ bool ExplicitHiddenOutput(V2MainWindow& w)
         &&CountOfKind(w,domain::EntityKind::Part)==1&&w.Viewport().ShapeViewCount()==1&&w.Viewport().ShapeViews().front().mesh.closed);
 }
 app::SelectionSet OutputSelection(V2MainWindow& window,bool wires){app::SelectionSet selection;for(const auto& entity:window.Session().GetDocument().Snapshot().entities)if(entity.kind==domain::EntityKind::Part || (wires&&entity.kind==domain::EntityKind::Wire))selection.entityIds.push_back(entity.id);return selection;}
+bool PartStlArchive(V2MainWindow& window)
+{
+    HiddenOutputFixture made;
+    QTemporaryDir folder;
+    if (!folder.isValid() || !PrepareHiddenOutput(window, made)) return false;
+    auto& document = window.Session().GetDocument();
+    for (const auto& id : {made.part, made.visiblePart}) {
+        if (!document.Run(document::RenameEntityCommand(id, "おでこ/試作")).committed) return false;
+    }
+    const auto revision = document.Revision();
+    auto* output = V2OutputTool::Open(window, 0);
+    if (!output) return false;
+    std::vector<std::string> separateStls;
+    for (const auto& id : {made.part, made.visiblePart}) {
+        const auto path = folder.filePath(QStringLiteral("single-%1.stl").arg(separateStls.size()));
+        window.Viewport().SetSelection(app::SelectionSet{{id}});
+        output->TakeSelection();
+        if (!output->SaveTo(path)) return false;
+        const auto single = io::ReadWholeFile(path.toStdString());
+        if (!single.HasValue() || single.Value().size() <= 84) return false;
+        separateStls.push_back(single.Value());
+    }
+
+    window.Viewport().SetSelection(app::SelectionSet{{made.part, made.visiblePart}});
+    output->TakeSelection();
+    if (!Explain("single STL for contacting parts reports the individual ZIP option",
+            output->SaveTo(folder.filePath("coincident.stl"))
+            && window.StatusText().startsWith(QStringLiteral("STL内で部品が接しています"))
+            && window.StatusText().contains(QStringLiteral("部品ごとのSTL（ZIP）")))) return false;
+    output->ChooseFormat(V2OutputTool::PartStlArchiveFormat);
+    const auto archivePath = folder.filePath(QStringLiteral("おでこ.zip"));
+    if (!Explain("coincident solids can be saved as independent STL entries", output->SaveTo(archivePath))) return false;
+    const auto bytes = io::ReadWholeFile(archivePath.toStdString());
+    if (!bytes.HasValue()) return false;
+    const auto zip = io::ReadZip(bytes.Value());
+    if (!Explain("reopened ZIP contains two files", zip.HasValue() && zip.Value().size() == 2)) return false;
+    if (!Explain("equal Japanese labels get distinct, safe names",
+            zip.Value()[0].path == "0001_おでこ_試作.stl" && zip.Value()[1].path == "0002_おでこ_試作.stl")) return false;
+    if (!Explain("both entries match their own individual exports",
+            zip.Value()[0].data == separateStls[0] && zip.Value()[1].data == separateStls[1])) return false;
+
+    window.Viewport().SetSelection(app::SelectionSet{{made.wire, made.visiblePart}});
+    output->TakeSelection();
+    if (!Explain("a mixed wire selection cannot replace the valid archive", !output->SaveTo(archivePath))) return false;
+    const auto unchanged = io::ReadWholeFile(archivePath.toStdString());
+    if (!Explain("the archive and document survive the rejected output",
+            unchanged.HasValue() && unchanged.Value() == bytes.Value() && document.Revision() == revision)) return false;
+
+    window.Viewport().SetSelection(app::SelectionSet{{made.part, made.visiblePart}});
+    output->TakeSelection();
+    auto* targets = output->findChild<QListWidget*>("outputTargets");
+    if (!targets || targets->count() != 2) return false;
+    targets->item(1)->setCheckState(Qt::Unchecked);
+    const auto subsetPath = folder.filePath("subset.zip");
+    if (!output->SaveTo(subsetPath)) return false;
+    output->close();
+    const auto subsetBytes = io::ReadWholeFile(subsetPath.toStdString());
+    if (!subsetBytes.HasValue()) return false;
+    const auto subset = io::ReadZip(subsetBytes.Value());
+    if (!Explain("retry writes only the checked part and leaves document geometry alone",
+        subset.HasValue() && subset.Value().size() == 1 && subset.Value().front().data == separateStls[0]
+        && document.Revision() == revision)) return false;
+
+    window.SetMode(app::UiMode::Output);
+    window.Viewport().SetSelection(app::SelectionSet{{made.part, made.visiblePart}});
+    auto& dock = window.ExportDock();
+    if (!dock.ChooseTarget(app::ExportTarget::SelectedParts) || !dock.ChooseFormat(app::ExportFormat::Stl)) return false;
+    dock.ChoosePath(folder.filePath("selected-parts.stl"));
+    return Explain("the output shelf carries the same warning through the successful save",
+        dock.RunNow() && dock.LastMessage().contains(QStringLiteral("部品ごとのSTL（ZIP）"))
+        && QFile::exists(folder.filePath("selected-parts.stl")) && document.Revision() == revision);
+}
 bool OutputPreviewReuse(V2MainWindow& window) {
     const auto model=qEnvironmentVariable("KACHACAD_OUTPUT_PERF_MODEL");
     if(model.isEmpty()){if(!OutputBox(window))return false;}else if(!window.OpenDocumentFile(model))return false;
@@ -689,6 +764,7 @@ bool FormatCommandResolvesCompatibleSelection(V2MainWindow&)
 }
 }
 std::vector<SelfTestCase> OutputCases(){auto cases=std::vector<SelfTestCase>{
+    {"HP-OUT-22 contacting parts export as individual closed STL entries", PartStlArchive},
     {"HP-OUT-21 pattern preview matches paper SVG coordinates", PatternPreviewPrintCoordinates},
     {"HP-OUT-20 compact native boundary remains reusable as one wire",CompactNativeBoundaryOutput},{"HP-OUT-19 explicit export format survives count refresh",FormatSurvivesCountRefresh},{"HP-OUT-18 format command resolves compatible explicit selection",FormatCommandResolvesCompatibleSelection},{"HP-OUT-15 native copy retains pickable edges after reopen",FrozenCopyKeepsPickableEdges},{"HP-OUT-13 visible output respects hidden ancestors",VisibleOutputHonorsAncestors},{"HP-OUT-14 explicit hidden wire and solid selection remains exportable",ExplicitHiddenOutput},{"HP-OUT-12 wire-only independent copy preserves existing shapes",WireCopyKeepsExistingShapes},{"HP-OUT-11 small STEP uses model accuracy",SmallAccurateStep},{"HP-OUT-10 selected fabrication patterns exclude other panels",SelectedPatternPanels},{"HP-OUT-09 same revision different document rejects stale export",OutputAcrossDocuments},{"HP-OUT-08 prepared output reuse and format changes",OutputPreviewReuse},{"HP-OUT-07 output snapshot and placement ownership",CaseOutputOwnership},{"HP-OUT-06 面と点の選択部分出力",CaseOutputSubelements},{"HP-OUT-04 近似の指定部材と生成配置の取消",CaseOutputManufacturing},{"HP-OUT-05 3D選択と選び直し",CaseOutputSelectionRecovery},{"HP-OUT-01 選択先行と道具先行の出力・3Dプレビュー・混在形式",CaseSelectedOutput},{"HP-OUT-02 同一と別KCDの配置・BRep保存・Undo再生成",CaseOutputPlacement},{"HP-OUT-03 不正な配置を拒否し元文書を保持",CaseOutputPlacementInvalid}};const auto merge=OutputMergeCases();cases.insert(cases.end(),merge.begin(),merge.end());return cases;}
 }

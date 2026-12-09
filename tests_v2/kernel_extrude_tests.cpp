@@ -24,6 +24,7 @@
 #include "kachakacha/kernel/OcctTessellate.h"
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -40,6 +41,9 @@
 #include <IntCurvesFace_ShapeIntersector.hxx>
 #include <NCollection_Array1.hxx>
 #include <NCollection_Array2.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopExp.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TopoDS_Wire.hxx>
 #include <TopoDS_Face.hxx>
@@ -1300,6 +1304,51 @@ void RequireContactSpan(KernelShapeHandle handle, double x, double y, double low
     Require(rays.IsDone() && rays.NbPnt()==2, "No separate material remains beyond the first hit");
     RequireNear(rays.WParameter(1),low,1e-6,"lower material endpoint");
     RequireNear(rays.WParameter(2),high,1e-6,"upper material endpoint");
+}
+
+KACHA_V2_TEST(kernel_extrude, ContactStopOnOffsetRoofKeepsTheFirstInnerSurface)
+{
+    using namespace kachakacha::v2::kernel;
+    using kachakacha::v2::fabrication::ThicknessPlacement;
+    // A shallow slice near the edge of a thickened arch clips an offset cap.
+    NCollection_Array2<gp_Pnt> poles(1,4,1,2);
+    for(int u=1;u<=4;++u)for(int v=1;v<=2;++v)
+        poles.SetValue(u,v,gp_Pnt(u<=2?-20.:20.,v==1?18.5:225.,u==1||u==4?28.5:40.5));
+    const Handle(Geom_BezierSurface) arch = new Geom_BezierSurface(poles);
+    const auto spline = GeomConvert::SurfaceToBSplineSurface(arch);
+    const auto guide = StoreShape(BRepBuilderAPI_MakeFace(spline,0,1,0,1,1e-7).Face());
+    const auto roof = ThickenSurface(guide,.30,ThicknessPlacement::Inside,Tolerance());
+    Require(roof.HasValue(),roof.FirstSummaryJa());
+    TopoDS_Shape obstacle;
+    Require(LookupShape(roof.Value().handle,obstacle),"offset roof solid");
+    const auto source = StoreShape(BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,28.5),gp_Dir(0,0,1)),
+        -19.7,19.7,223.7,224.).Face());
+    const auto nominal = BuildSurfaceExtrude(source,{0,0,1},0,10.,Tolerance());
+    Require(nominal.HasValue(),nominal.FirstSummaryJa());
+
+    NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
+    TopExp::MapShapes(obstacle,TopAbs_FACE,faces);
+    std::optional<std::size_t> inner;
+    for(int i=1;i<=faces.Extent();++i)
+        if(BRepAdaptor_Surface(TopoDS::Face(faces(i))).GetType()==GeomAbs_OffsetSurface)
+            inner=static_cast<std::size_t>(i-1);
+    Require(inner.has_value(),"native offset inner face");
+    IntCurvesFace_ShapeIntersector roofRays;
+    roofRays.Load(obstacle,1e-8);
+    for(const auto index:{std::optional<std::size_t>{},inner}) {
+        const auto part=StopExtrusionAtContacts(nominal.Value(),{0,0,1},10.,{{roof.Value().handle,index}},Tolerance());
+        Require(part.HasValue(),part.FirstSummaryJa());
+        Require(part.Value().parts.size()==1,"one closed component from the stock");
+        const auto handle=part.Value().parts.front().handle;
+        const auto closed=CheckSolidForExport(handle,Tolerance().modelLinearMm);
+        Require(closed.HasValue()&&closed.Value().Ok(),"the stopped cap makes a closed solid");
+        for(double x:{-19.69,-18.,-10.,0.,10.,18.,19.69})for(double y:{223.71,223.85,223.99}) {
+            roofRays.Perform(gp_Lin(gp_Pnt(x,y,0),gp_Dir(0,0,1)),28.50001,38.5);
+            Require(roofRays.IsDone()&&roofRays.NbPnt()>0,"the ray intersects the actual roof");
+            RequireContactSpan(handle,x,y,28.5,roofRays.WParameter(1));
+        }
+    }
+    ClearShapeCache();
 }
 
 KACHA_V2_TEST(kernel_extrude, ContactStopCylinderUsesFirstHitAcrossSeamAndHole)

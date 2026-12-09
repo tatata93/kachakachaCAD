@@ -627,6 +627,48 @@ bool SheetTouchesNormalStock(const TopoDS_Shape& stock, const TopoDS_Shape& shee
     return false;
 }
 
+// One planar entrance and straight side walls establish the origin of every sweep ray.
+TopoDS_Face LinearStockEntrance(const TopoDS_Shape& stock, const gp_Vec& travel)
+{
+    TopoDS_Face start;
+    for (TopExp_Explorer faces(stock, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        const BRepAdaptor_Surface surface(face);
+        if (surface.GetType() == GeomAbs_Plane) {
+            const auto plane = surface.Plane();
+            auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
+            if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
+            if (normal.Dot(travel) < 0) {
+                if (!start.IsNull() || !detail::IncomingPlane(face, travel)) return {};
+                start = face;
+            }
+        } else if (surface.GetType() == GeomAbs_Cylinder) {
+            if (gp_Vec(surface.Cylinder().Axis().Direction()).Crossed(travel).SquareMagnitude() != 0) return {};
+        } else if (surface.GetType() == GeomAbs_SurfaceOfExtrusion) {
+            if (gp_Vec(surface.Direction()).Crossed(travel).SquareMagnitude() != 0) return {};
+        } else {
+            // The stock must have a unique plane entrance, with no curved entrance along the same ray.
+            return {};
+        }
+    }
+    return start;
+}
+
+bool FaceWhollyAheadOfStart(const TopoDS_Face& face, const TopoDS_Shape& stock,
+    const gp_Vec& travel, double tolerance)
+{
+    const auto entrance = LinearStockEntrance(stock, travel);
+    if (entrance.IsNull()) return false;
+    const auto plane = detail::IncomingPlane(entrance, travel);
+    const gp_Dir forward(travel);
+    if (!plane || !plane->Axis().Direction().IsParallel(forward, Precision::Angular())) return false;
+    gp_Trsf toStartFrame;
+    toStartFrame.SetTransformation(gp_Ax3(plane->Location(), forward));
+    Bnd_Box bounds;
+    BRepBndLib::AddOptimal(face.Moved(TopLoc_Location(toStartFrame)), bounds, false, false);
+    return !bounds.IsVoid() && !bounds.IsOpen() && bounds.CornerMin().Z() >= -tolerance;
+}
+
 bool AllFacesBelongToSolids(const TopoDS_Shape& obstacle)
 {
     if (obstacle.ShapeType() == TopAbs_SOLID) return true;
@@ -643,27 +685,7 @@ bool AllFacesBelongToSolids(const TopoDS_Shape& obstacle)
 std::optional<detail::StoppedShape> detail::TryLinearSolidEntrances(const TopoDS_Shape& stock, const gp_Vec& travel,
     const std::vector<ContactStopTarget>& targets, double tolerance)
 try {
-    TopoDS_Face start;
-    for (TopExp_Explorer faces(stock, TopAbs_FACE); faces.More(); faces.Next()) {
-        const auto face = TopoDS::Face(faces.Current());
-        const BRepAdaptor_Surface surface(face);
-        if (surface.GetType() == GeomAbs_Plane) {
-            const auto plane = surface.Plane();
-            auto normal = gp_Vec(plane.XAxis().Direction()).Crossed(gp_Vec(plane.YAxis().Direction()));
-            if (face.Orientation() == TopAbs_REVERSED) normal.Reverse();
-            if (normal.Dot(travel) < 0) {
-                if (!start.IsNull() || !IncomingPlane(face, travel)) return {};
-                start = face;
-            }
-        } else if (surface.GetType() == GeomAbs_Cylinder) {
-            if (gp_Vec(surface.Cylinder().Axis().Direction()).Crossed(travel).SquareMagnitude() != 0) return {};
-        } else if (surface.GetType() == GeomAbs_SurfaceOfExtrusion) {
-            if (gp_Vec(surface.Direction()).Crossed(travel).SquareMagnitude() != 0) return {};
-        } else {
-            // The stock must have a unique plane entrance, with no curved entrance along the same ray.
-            return {};
-        }
-    }
+    const auto start = LinearStockEntrance(stock, travel);
     if (start.IsNull()) return {};
     Bnd_Box range;
     BRepBndLib::Add(stock, range, false);
@@ -843,6 +865,13 @@ base::Result<StoppedShape> TrimAtContacts(const TopoDS_Shape& nominal, const Top
             bool stopped = occupiedEntrance && RemoveShadow(cutResult, face, sweep, tolerance);
             if (!stopped) stopped = singleFaceStop && TryPlanarShadow(cutResult, face, *travel, tolerance);
             if (!stopped) stopped = RemoveShadow(cutResult, patch, sweep, tolerance);
+            // Some trimmed offset faces cannot form a closed swept solid after
+            // intersection with the stock. A whole face ahead of the source
+            // casts the same shadow inside the stock and keeps its native cap.
+            if (!stopped && travel && FaceWhollyAheadOfStart(face, nominal, *travel, tolerance)) {
+                cutResult = result.shape;
+                stopped = RemoveShadow(cutResult, face, sweep, tolerance);
+            }
             if (!stopped && !wholeSolid) {
                 if (const auto* radial = std::get_if<RadialSweep>(&sweep)) {
                     cutResult = result.shape;

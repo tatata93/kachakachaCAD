@@ -1,6 +1,7 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctContactStopDetail.h"
+#include "kachakacha/kernel/OcctCorrectedThicken.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
@@ -13,6 +14,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepLib.hxx>
+#include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <GCE2d_MakeSegment.hxx>
 #include <GeomConvert.hxx>
@@ -121,6 +123,47 @@ KACHA_V2_TEST(kernel_contact_stop_matrix, SelectedCurvedEntranceStopsOnlyItsTrim
             for (const auto& part : multiple.Value().parts) kernel::ReleaseShape(part.handle);
             std::reverse(both.begin(),both.end());
         }
+    }
+}
+
+KACHA_V2_TEST(kernel_contact_stop_matrix, FittedStopAfterPartialStartKeepsTheFirstBoundary)
+{
+    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+    for (int u = 0; u < 3; ++u) for (int v = 0; v < 3; ++v)
+        poles.SetValue(u+1, v+1, gp_Pnt(5*u, 5*v, .008*(u == 2)+.015*(v == 2)));
+    const occ::handle<Geom_BezierSurface> bezier = new Geom_BezierSurface(poles);
+    const auto support = GeomConvert::SurfaceToBSplineSurface(bezier);
+    const auto original = BRepBuilderAPI_MakeFace(support, 0., 1., 0., 1., 1e-7).Face();
+    const auto remaining = BRepBuilderAPI_MakeFace(support, .4, 1., 0., 1., 1e-7).Face();
+    const auto opposite = occ::handle<Geom_BSplineSurface>::DownCast(support->Translated(gp_Vec(0,0,.24)));
+    const kernel::detail::CorrectedFitBoundary fit{original,opposite};
+    const auto stock = kernel::detail::BuildFittedStartWall(fit, original, remaining, 1e-6);
+    Require(stock.has_value(), "the remaining footprint has a closed fitted thickness");
+
+    const auto slab = BRepPrimAPI_MakeBox(gp_Pnt(5,-1,.14), gp_Pnt(11,11,.16)).Solid();
+    const kernel::detail::ShapeGuard whole{kernel::StoreShape(slab)};
+    const auto patch = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,.09),gp_Dir(0,0,1)), 4.9,6.7,3.,7.).Face();
+    const kernel::detail::ShapeGuard finite{kernel::StoreShape(patch)};
+    std::vector<kernel::ContactStopTarget> targets{{whole.handle,{}}, {finite.handle,{}}};
+    for (int order = 0; order < 2; ++order) {
+        std::string report;
+        const auto stopped = kernel::detail::TryFittedContactAfterPartialStart(*stock, remaining, fit, targets, 1e-6, report);
+        Require(stopped.has_value() && stopped->changed, "both stops cut the fitted thickness");
+        const auto parts = kernel::detail::ContactPieces(stopped->shape,true);
+        Require(parts.size() == 1, "the remainder is one closed part");
+        BRepClass3d_SolidClassifier part(parts.front());
+        const auto verify = [&](double x, double depth, TopAbs_State expected) {
+            part.Perform(gp_Pnt(x,5,depth),1e-7);
+            Require(part.State() == expected, "material only reaches the first contact along its fitted path");
+        };
+        verify(2.,.05,TopAbs_OUT);
+        verify(4.5,.2,TopAbs_IN);
+        verify(6.,.05,TopAbs_IN);
+        verify(6.,.11,TopAbs_OUT);
+        verify(8.,.12,TopAbs_IN);
+        verify(8.,.19,TopAbs_OUT);
+        Require(!kernel::detail::OverlapsSolid(parts.front(), slab, 1e-6), "automatic solid stops leave no overlap");
+        std::reverse(targets.begin(),targets.end());
     }
 }
 

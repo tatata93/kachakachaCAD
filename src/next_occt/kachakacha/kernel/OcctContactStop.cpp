@@ -1155,7 +1155,8 @@ std::optional<CorrectedContactTargets> StopsAheadOfCorrectedSource(const TopoDS_
 base::Result<StoppedShape> StopAtPartialCurvedStart(const detail::ThicknessStartCoverage& coverage,
     const detail::CorrectedFitBoundary& fit, const std::optional<geometry::Vector3>& correctionSweep,
     bool corrected, double thickness, fabrication::ThicknessPlacement placement,
-    const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance)
+    const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
+    std::string& correctionReport)
 {
     using Result = base::Result<StoppedShape>;
     const auto refused = [&] {
@@ -1195,8 +1196,11 @@ base::Result<StoppedShape> StopAtPartialCurvedStart(const detail::ThicknessStart
             const ShapeGuard stock{built.Value().handle};
             if (!LookupShape(stock.handle, material)) return refused();
         }
-        const auto clipped = TrimAtContacts(material, face, travel, targets, linear, signedThickness,
-            ContactHandling::TrimAndSeparate);
+        auto fitted = fit.source.IsNull() ? std::nullopt :
+            detail::TryFittedContactAfterPartialStart(material, face, fit, targets, linear, correctionReport);
+        if (!fitted && !coverage.selectedEntrance) return refused();
+        const auto clipped = fitted ? Result::Success(std::move(*fitted)) :
+            TrimAtContacts(material, face, travel, targets, linear, signedThickness, ContactHandling::TrimAndSeparate);
         if (!clipped.HasValue()) return Result::Failure(clipped.Diagnostics());
         for (TopExp_Explorer prior(components, TopAbs_SOLID); prior.More(); prior.Next()) {
             for (TopExp_Explorer next(clipped.Value().shape, TopAbs_SOLID); next.More(); next.Next()) {
@@ -1240,9 +1244,15 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
     const ShapeGuard owned{nominal.Value().handle};
     correctionReport += CorrectionBeforeContact(nominal.Value(), placement);
-    if (!coverage.remaining.IsNull())
-        return StopAtPartialCurvedStart(coverage, fit, correctionSweep, nominal.Value().corrected, thickness,
-            placement, targets, tolerance);
+    if (!coverage.remaining.IsNull() && (coverage.selectedEntrance || !fit.source.IsNull())) {
+        std::string partialReport;
+        auto partial = StopAtPartialCurvedStart(coverage, fit, correctionSweep, nominal.Value().corrected,
+            thickness, placement, targets, tolerance, partialReport);
+        if (partial.HasValue() || coverage.selectedEntrance) {
+            correctionReport += partialReport;
+            return partial;
+        }
+    }
     TopoDS_Shape shape;
     if (!LookupShape(owned.handle, shape))
         return Result::Failure(Failure("厚みの下見を読み取れません。"));

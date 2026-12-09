@@ -63,6 +63,9 @@ struct CorrectedFitBoundary;
 
 std::optional<StoppedShape> TryFittedThicknessContact(const TopoDS_Shape& stock, const CorrectedFitBoundary& fit,
     const std::vector<ContactStopTarget>& targets, double tolerance, std::string& correctionReport);
+std::optional<StoppedShape> TryFittedContactAfterPartialStart(const TopoDS_Shape& stock, const TopoDS_Face& start,
+    const CorrectedFitBoundary& fit, const std::vector<ContactStopTarget>& targets, double tolerance,
+    std::string& correctionReport);
 TopoDS_Shape TightenContactTolerances(TopoDS_Shape shape);
 
 base::Diagnostic WithContactOwners(base::Diagnostic diagnostic, const std::vector<base::EntityId>& owners);
@@ -125,11 +128,12 @@ bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
     std::span<const gp_Pln> starts, double tolerance);
 struct ThicknessStartCoverage {
     bool fullyCovered = false;
-    // When a selected curved entrance covers only part of the start, this
-    // holds the source trimmed by the proven entrance patches.
+    // The original support and its unblocked region after subtracting proven
+    // curved entrance patches.
     TopoDS_Shape remaining;
     std::vector<base::EntityId> owners;
     TopoDS_Face start;
+    bool selectedEntrance = false;
 };
 ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
     fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets, double tolerance);

@@ -151,7 +151,7 @@ ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
     TopoDS_Shape uncovered = start;
     std::optional<double> uncoveredArea;
     std::vector<base::EntityId> owners;
-    bool selectedCurvedEntrance = false;
+    bool curvedEntrance = false, selectedEntrance = false;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (!LookupShape(target.shape, obstacle) || !OnlySolid(obstacle)) continue;
@@ -180,7 +180,7 @@ ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
             if (start.IsSame(patch)) {
                 owners.clear();
                 AddContactOwner(owners, target.owner);
-                return {true, {}, std::move(owners)};
+                return {true, {}, std::move(owners), {}, false};
             }
             if (!startPlane && !startCylinder) {
                 if (definition.empty()) definition = SurfaceDefinition(start);
@@ -192,21 +192,22 @@ ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
             if (!Perform(leftover, uncovered, patch) || leftover.Shape().IsNull()) continue;
             if (!TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More()) {
                 AddContactOwner(owners, target.owner);
-                return {true, {}, std::move(owners)};
+                return {true, {}, std::move(owners), {}, false};
             }
             if (!uncoveredArea) uncoveredArea = detail::Area(uncovered);
             const double remainingArea = detail::Area(leftover.Shape());
             if (remainingArea < *uncoveredArea) {
-                if (target.face && !startPlane
-                    && *uncoveredArea - remainingArea > tolerance * std::sqrt(*uncoveredArea))
-                    selectedCurvedEntrance = true;
+                if (!startPlane && *uncoveredArea - remainingArea > tolerance * std::sqrt(*uncoveredArea)) {
+                    curvedEntrance = true;
+                    selectedEntrance |= target.face.has_value();
+                }
                 uncovered = leftover.Shape();
                 uncoveredArea = remainingArea;
                 AddContactOwner(owners, target.owner);
             }
         }
     }
-    if (selectedCurvedEntrance) return {false, std::move(uncovered), std::move(owners), start};
+    if (curvedEntrance) return {false, std::move(uncovered), std::move(owners), start, selectedEntrance};
     return {};
 }
 

@@ -2,7 +2,7 @@
 #include "V2CurveDisplayKey.h"
 #include "V2Viewport.h"
 #include "kachakacha/geometry/CurveSampling.h"
-#include "kachakacha/view/SurfaceRaster.h"
+#include "V2WireDepth.h"
 #include <QWidget>
 #include <QPainterPath>
 #include <algorithm>
@@ -11,6 +11,8 @@
 #include <limits>
 #include <memory>
 #include <map>
+#include <QElapsedTimer>
+#include <cstdio>
 
 namespace {
 using namespace kachakacha::v2;
@@ -28,7 +30,10 @@ class Occlusion final : public QWidget {
 public:
     explicit Occlusion(V2Viewport& view) : QWidget(&view) { setObjectName("wireOcclusionCache");hide(); }
     std::vector<std::uint64_t> key;
-    std::unique_ptr<view::SurfaceRaster> raster;
+    std::unique_ptr<V2WireDepth> raster;
+    mutable std::vector<double> visibilityDepths;
+    geometry::ScreenMapping mapping;
+    int width=0,height=0;
     std::map<Key,WireProjection> curves;
     std::uint64_t documentRevision=0;
     void Prepare(const V2Viewport& v) {
@@ -39,32 +44,40 @@ public:
         next.push_back(std::bit_cast<std::uint64_t>(v.Mapping().heightPx));
         for(const auto& s:v.ShapeViews())next.push_back(v.EntityShown(s.entityId));
         if(next==key&&raster)return;
-        raster=std::make_unique<view::SurfaceRaster>(v.width(),v.height());
+        QElapsedTimer timer;timer.start();
+        mapping=v.Mapping();width=v.width();height=v.height();
+        raster=std::make_unique<V2WireDepth>(width,height);
         if(v.DisplaySettingsNow().shapesVisible)for(const auto& s:v.ShapeViews())if(v.EntityShown(s.entityId))
             for(const auto& t:s.mesh.triangles)
-                raster->Draw(t,v.Mapping(),view::ForwardOf(v.Orientation()),s.mesh.closed,0);
+                raster->Draw(t,mapping,view::ForwardOf(v.Orientation()),s.mesh.closed);
         key=std::move(next);
         curves.clear();
+        visibilityDepths.clear();
         CountBuild(v,"wireOcclusionDepthBuilds");
+        if(qEnvironmentVariableIsSet("KACHACAD_TRACE_RENDER"))std::fprintf(stderr,"wire depth ms %.3f\n",timer.nsecsElapsed()/1e6);
     }
-    bool Visible(const V2Viewport& v,const geometry::Vector3& point) const {
-        const auto screen=v.Mapping().Project(point);
-        if(!screen||screen->x<0||screen->y<0||screen->x>=v.width()||screen->y>=v.height())return false;
-        const auto& m=v.Mapping().matrix;
+    bool Visible(const geometry::Vector3& point) const {
+        const auto screen=mapping.Project(point);
+        if(!screen||screen->x<0||screen->y<0||screen->x>=width||screen->y>=height)return false;
+        const auto& m=mapping.matrix;
         const double w=m[12]*point.x+m[13]*point.y+m[14]*point.z+m[15];
         const double z=(m[8]*point.x+m[9]*point.y+m[10]*point.z+m[11])/w;
         if(!std::isfinite(z))return false;
         const int x=int(screen->x),y=int(screen->y);
         const auto& depths=raster->Depths();
-        const double depth=depths[std::size_t(y)*v.width()+x];
+        const double depth=depths[std::size_t(y)*width+x];
         if(!std::isfinite(depth))return true;
+        if(visibilityDepths.empty())visibilityDepths.assign(depths.size(),std::numeric_limits<double>::quiet_NaN());
+        auto& limit=visibilityDepths[std::size_t(y)*width+x];
+        if(std::isfinite(limit))return z<=limit;
         double low=depth,high=depth;
-        for(int j=std::max(0,y-1);j<=std::min(v.height()-1,y+1);++j)
-            for(int i=std::max(0,x-1);i<=std::min(v.width()-1,x+1);++i) {
-                const double d=depths[std::size_t(j)*v.width()+i];
+        for(int j=std::max(0,y-1);j<=std::min(height-1,y+1);++j)
+            for(int i=std::max(0,x-1);i<=std::min(width-1,x+1);++i) {
+                const double d=depths[std::size_t(j)*width+i];
                 if(std::isfinite(d)){low=std::min(low,d);high=std::max(high,d);}
             }
-        return z<=depth+1e-7+(high-low);
+        limit=depth+1e-7+(high-low);
+        return z<=limit;
     }
 };
 Occlusion& Cache(const V2Viewport& view) {
@@ -74,14 +87,15 @@ Occlusion& Cache(const V2Viewport& view) {
 }
 V2WireIntervals ComputeIntervals(const V2Viewport& v,const geometry::CurveSegment& curve,const Occlusion& cache) {
     if(V2WireThroughEnabled(v)||!v.DisplaySettingsNow().shapesVisible)return {{0,1}};
-    const double scale=std::max({v.Mapping().PixelsPerMillimeterAt(curve.Evaluate(0)),
-        v.Mapping().PixelsPerMillimeterAt(curve.Evaluate(.5)),v.Mapping().PixelsPerMillimeterAt(curve.Evaluate(1)),1e-9});
+    const auto& mapping=cache.mapping;
+    const double scale=std::max({mapping.PixelsPerMillimeterAt(curve.Evaluate(0)),
+        mapping.PixelsPerMillimeterAt(curve.Evaluate(.5)),mapping.PixelsPerMillimeterAt(curve.Evaluate(1)),1e-9});
     const auto samples=kachakacha::v2::geometry::SampleCurve(curve,.1/scale);
     std::vector<std::pair<double,double>> intervals;
     bool drawing=false;double start=0,last=0;
     const auto finish=[&]{if(drawing&&last>start)intervals.emplace_back(start,last);drawing=false;};
     for(std::size_t i=1;i<samples.size();++i) {
-        const auto a=v.Mapping().Project(samples[i-1].position),b=v.Mapping().Project(samples[i].position);
+        const auto a=mapping.Project(samples[i-1].position),b=mapping.Project(samples[i].position);
         if(!a||!b){finish();continue;}
         const double dx=b->x-a->x,dy=b->y-a->y;
         double first=0,end=1;
@@ -96,7 +110,7 @@ V2WireIntervals ComputeIntervals(const V2Viewport& v,const geometry::CurveSegmen
         for(int j=0;j<=steps;++j) {
             const double fraction=first+(end-first)*j/steps;
             const double t=samples[i-1].parameter+(samples[i].parameter-samples[i-1].parameter)*fraction;
-            const bool shown=cache.Visible(v,curve.Evaluate(t));
+            const bool shown=cache.Visible(curve.Evaluate(t));
             if(shown&&!drawing){start=t;drawing=true;}
             if(!shown&&drawing){if(last>start)intervals.emplace_back(start,last);drawing=false;}
             last=t;

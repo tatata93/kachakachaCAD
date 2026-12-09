@@ -3,6 +3,8 @@
 #include "V2Viewport.h"
 #include "V2WireOcclusion.h"
 #include "V2WorkPlaneCrossingCache.h"
+#include "V2WireDepth.h"
+#include "kachakacha/view/SurfaceRaster.h"
 #include <QApplication>
 #include <QString>
 #include <map>
@@ -11,10 +13,36 @@
 #include <QTemporaryDir>
 #include <QImage>
 #include <cmath>
+#include <random>
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/app/SceneBuilder.h"
 
 namespace kachakacha::v2::selftest {
+bool WireDepthMatchesSurfaceRaster(V2MainWindow& w) {
+    auto& v=w.Viewport();
+    std::mt19937 random(19251);
+    std::uniform_real_distribution<double> coordinate(-35,35);
+    for(const bool closed:{false,true})for(const auto direction:{ViewDirection::Top,ViewDirection::Bottom,ViewDirection::Isometric}) {
+        v.resize(143,109);v.SetViewDirection(direction);v.SetViewCenter({0,0,0});v.SetVisibleWidthMm(50);
+        view::SurfaceRaster reference(v.width(),v.height());
+        V2WireDepth depth(v.width(),v.height());
+        for(int i=0;i<72;++i) {
+            modeling::MeshTriangle t;
+            for(auto& p:t.points)p={coordinate(random),coordinate(random),coordinate(random)};
+            t.normal=geometry::Normalized(geometry::Cross(t.points[1]-t.points[0],t.points[2]-t.points[0]));
+            if(i%9==0)t.normal={}; // The same invalid/degenerate triangles stay excluded.
+            if(i%13==0)t.points[1]=t.points[0];
+            if(i%7==0)t.points[2]=t.points[0]+(t.points[1]-t.points[0])*.3+geometry::Vector3{1e-8,1e-8,0};
+            const auto forward=view::ForwardOf(v.Orientation());
+            reference.Draw(t,v.Mapping(),forward,closed,0x91bed9);
+            depth.Draw(t,v.Mapping(),forward,closed);
+        }
+        if(!Explain("depth-only raster exactly preserves covered pixels and all depths",reference.Depths()==depth.Depths()))return false;
+    }
+    V2WireDepth empty(0,0);
+    return Explain("empty occlusion viewport has no pixels",empty.Depths().empty());
+}
+
 bool WorkPlaneCrossingReuse(V2MainWindow& w) {
     auto& v=w.Viewport();modeling::SnapWorkPlane plane;plane.active=true;
     auto tolerance=geometry::GeometryTolerance::Default();
@@ -55,22 +83,24 @@ bool WirePaintLayerReuse(V2MainWindow& w) {
     }
     if(!Explain("cached wire layer preserves stroke coverage within alpha rounding",maximum<=3))return false;
     const auto count=[&]{return v.property("wireLayerBuilds").toULongLong();};
+    const bool gpu=v.property("wireLayerGpuFrames").toULongLong()>0;
     auto builds=count();
     w.SelectTool(modeling::DrawingTool::Line);
     v.HoverAt({v.width()*.95,v.height()*.9});const auto drawing=frame();builds=count();
     v.HoverAt({v.width()*.94,v.height()*.89});frame();
-    if(!Explain("moving a drawing cursor reuses unchanged wire pixels",count()==builds))return false;
+    if(!Explain("moving a drawing cursor does not rebuild CPU wire pixels",count()==builds))return false;
     auto settings=v.DisplaySettingsNow();settings.wireWidthPx+=.5;v.SetDisplaySettings(settings);
-    if(!Explain("line width invalidates wire pixels",frame()!=drawing&&count()>builds))return false;
+    const auto refreshed=[&](auto previous){return gpu?count()==previous:count()>previous;};
+    if(!Explain("line width refreshes wire pixels",frame()!=drawing&&refreshed(builds)))return false;
     builds=count();v.SetSelection(app::SelectionSet{{scene.curves.back().entityId}});frame();
-    if(!Explain("selection highlighting invalidates the drawing layer",count()>builds))return false;
+    if(!Explain("selection highlighting refreshes the drawing layer",refreshed(builds)))return false;
     builds=count();v.SetVisibleWidthMm(55);frame();
-    if(!Explain("camera changes invalidate wire pixels",count()>builds))return false;
+    if(!Explain("camera changes refresh wire pixels without CPU raster on GPU",refreshed(builds)))return false;
     builds=count();scene.curves.back().segment=geometry::CurveSegment::MakeLine({-25,0,0},{0,25,0}).Value();
     w.Session().SetScene(scene);frame();
-    if(!Explain("source replacement with the same identifiers invalidates wire pixels",count()>builds))return false;
+    if(!Explain("source replacement with the same identifiers refreshes wire pixels",refreshed(builds)))return false;
     builds=count();scene.curves.clear();w.Session().SetScene(scene);frame();
-    return Explain("removed wires clear the drawing layer",count()>builds);
+    return Explain("removed wires clear the drawing layer",refreshed(builds));
 }
 
 bool WireOcclusionControls(V2MainWindow& w) {

@@ -458,6 +458,7 @@ void V2MainWindow::RefreshThickenPreview()
     thicken_->previewRevision = revision;
     if (!thicken_->builtMesh.edges.empty()) {
         ShowSolidOutputPreview(*viewport_, thicken_->builtMesh, thickenDock_->OutputMode());
+        if (stopped) contact->SetDisplaySources(sources, true);
     }
 }
 

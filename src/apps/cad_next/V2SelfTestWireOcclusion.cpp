@@ -9,9 +9,13 @@
 #include <QString>
 #include <map>
 #include <algorithm>
+#include <array>
 #include <QToolButton>
 #include <QTemporaryDir>
 #include <QImage>
+#ifdef KACHACAD_NATIVE_VIEWPORT
+#include <QOpenGLWidget>
+#endif
 #include <cmath>
 #include <random>
 #include "kachakacha/document/Commands.h"
@@ -39,6 +43,24 @@ bool WireDepthMatchesSurfaceRaster(V2MainWindow& w) {
         }
         if(!Explain("depth-only raster exactly preserves covered pixels and all depths",reference.Depths()==depth.Depths()))return false;
     }
+    v.resize(143,109);v.SetViewDirection(ViewDirection::Isometric);
+    v.SetViewCenter({0,0,0});v.SetVisibleWidthMm(50);
+    const auto forward=view::ForwardOf(v.Orientation());
+    V2WireDepth serial(v.width(),v.height()), batched(v.width(),v.height());
+    modeling::ShapeMesh open, closed;
+    closed.closed=true;
+    for(int i=0;i<12000;++i) {
+        const geometry::Vector3 p{coordinate(random),coordinate(random),coordinate(random)};
+        const geometry::Vector3 a{coordinate(random)*.08,coordinate(random)*.08,coordinate(random)*.08};
+        const geometry::Vector3 b{coordinate(random)*.08,coordinate(random)*.08,coordinate(random)*.08};
+        const modeling::MeshTriangle triangle{{p,p+a,p+b},geometry::Normalized(geometry::Cross(a,b))};
+        (i%2?open:closed).triangles.push_back(triangle);
+    }
+    const std::array<const modeling::ShapeMesh*,2> meshes{&open,&closed};
+    for(const auto* mesh:meshes)
+        for(const auto& triangle:mesh->triangles)serial.Draw(triangle,v.Mapping(),forward,mesh->closed);
+    batched.DrawMeshes(meshes,v.Mapping(),forward);
+    if(!Explain("batched meshes preserve every serial depth across row boundaries",batched.Depths()==serial.Depths()))return false;
     V2WireDepth empty(0,0);
     return Explain("empty occlusion viewport has no pixels",empty.Depths().empty());
 }
@@ -73,6 +95,18 @@ bool WirePaintLayerReuse(V2MainWindow& w) {
         scene.curves.push_back({ids.NextTyped<base::IdKind::Entity>(),ids.NextTyped<base::IdKind::Segment>(),curve});
     }
     w.Session().SetScene(scene);
+#ifdef KACHACAD_NATIVE_VIEWPORT
+    QApplication::processEvents();
+    auto* native=v.findChild<QOpenGLWidget*>("nativeViewportCanvas");
+    if(native&&native->isVisible()&&native->property("nativeReady").toBool()) {
+        v.setProperty("wireLayerCacheDisabled",true);
+        const auto original=native->grabFramebuffer();
+        v.setProperty("wireLayerCacheDisabled",false);
+        const auto batched=native->grabFramebuffer();
+        if(!Explain("native batching preserves crossing solid strokes pixel for pixel",
+            !original.isNull()&&original==batched))return false;
+    }
+#endif
     const auto frame=[&]{QImage image(v.size(),QImage::Format_ARGB32);image.fill(Qt::transparent);v.render(&image);return image;};
     v.setProperty("wireLayerCacheDisabled",true);const auto reference=frame();
     v.setProperty("wireLayerCacheDisabled",false);const auto cached=frame();

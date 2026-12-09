@@ -80,7 +80,7 @@ template<class Function>
     } catch (const Standard_Failure& failure) {
         return ResultType::Failure(MakeError(kExtrudeBuildFailed,
             "幾何カーネルが押し出しを行えませんでした。",
-            std::string(what) + ": " + std::string(failure.GetMessageString())));
+            std::string(what) + ": " + std::string(failure.what())));
     } catch (const std::exception& error) {
         return ResultType::Failure(MakeError(kExtrudeBuildFailed,
             "幾何カーネルが押し出しを行えませんでした。",
@@ -137,7 +137,7 @@ template<class Function>
     if (!outer.HasValue()) {
         return Result<TopoDS_Face>::Failure(outer.Diagnostics());
     }
-    BRepBuilderAPI_MakeFace maker(plane, outer.Value(), Standard_True);
+    BRepBuilderAPI_MakeFace maker(plane, outer.Value(), true);
     if (!maker.IsDone()) {
         return Result<TopoDS_Face>::Failure(MakeError(kExtrudeBuildFailed,
             "輪郭から面を作れませんでした。", {}));
@@ -149,7 +149,7 @@ template<class Function>
         }
         // 入力の回り順は任意。外周と同じ平面で一度外周として向きを揃えてから
         // 反転する。無条件に元Wireを反転すると、逆向きの穴が埋まってしまう。
-        BRepBuilderAPI_MakeFace holeFace(plane, hole.Value(), Standard_True);
+        BRepBuilderAPI_MakeFace holeFace(plane, hole.Value(), true);
         if (!holeFace.IsDone()) {
             return Result<TopoDS_Face>::Failure(MakeError(kExtrudeBuildFailed,
                 "穴の向きを判定できませんでした。", {}));
@@ -173,7 +173,7 @@ template<class Function>
     }
     gp_Trsf move;
     move.SetTranslation(ToVector(direction) * distance);
-    return BRepBuilderAPI_Transform(shape, move, Standard_True).Shape();
+    return BRepBuilderAPI_Transform(shape, move, true).Shape();
 }
 
 //! 押し出す先の面を、押し出しの範囲を覆う大きさで作る。

@@ -623,6 +623,38 @@ std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHa
     return std::move(result.Value());
 }
 
+static std::optional<TopoDS_Solid> SewFittedStartWall(BRepBuilderAPI_Sewing& shell,
+    const TopoDS_Face& retained, const Surface& opposite, double sewing)
+{
+    // Both skins share a UV bridge. Follow the trimmed boundary on each skin.
+    shell.SetMaxTolerance(sewing);
+    shell.Add(retained);
+    if (!AddTrimmedSkin(shell, retained, opposite, sewing)) return {};
+    shell.Perform();
+    const auto& stitched = shell.SewedShape();
+    if (stitched.IsNull() || stitched.ShapeType() != TopAbs_SHELL || shell.NbFreeEdges()
+        || shell.NbMultipleEdges()) return {};
+    auto solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(stitched)).Solid();
+    GProp_GProps mass;
+    VolumeProperties(solid, mass);
+    if (mass.Mass() < 0.) solid.Reverse();
+    return solid;
+}
+
+std::optional<TopoDS_Solid> BuildFittedStartWall(const CorrectedFitBoundary& fit,
+    const TopoDS_Face& start, const TopoDS_Face& retained, double sewing)
+{
+    if (fit.source.IsNull() || fit.opposite.IsNull() || start.IsNull() || retained.IsNull()) return {};
+    // The fit preserves the source parameters on a deep copy of the support.
+    // Compare the Boolean result with the original face used in that cut.
+    TopLoc_Location startLocation, remainingLocation;
+    const auto startSupport = BRep_Tool::Surface(start, startLocation);
+    if (BRep_Tool::Surface(retained, remainingLocation) != startSupport || remainingLocation != startLocation)
+        return {};
+    BRepBuilderAPI_Sewing shell(sewing);
+    return SewFittedStartWall(shell, retained, fit.opposite, sewing);
+}
+
 std::optional<TopoDS_Solid> TrimOccupiedFittedStart(const CorrectedFitBoundary& fit,
     const TopoDS_Solid& obstacle, double tolerance)
 try {
@@ -662,27 +694,16 @@ try {
         }
         if (retained.IsNull() || removed <= areaTolerance || std::abs(area - sourceArea) > areaTolerance) continue;
 
-        // Keep both fitted supports. The new wall follows the same UV curve on
-        // each skin, removing all material behind the occupied start.
         BRepBuilderAPI_Sewing shell(sewing);
-        shell.SetMaxTolerance(sewing);
-        shell.Add(retained);
-        if (!AddTrimmedSkin(shell, retained, fit.opposite, sewing)) continue;
-        shell.Perform();
-        const auto& stitched = shell.SewedShape();
-        if (stitched.IsNull() || stitched.ShapeType() != TopAbs_SHELL || shell.NbFreeEdges()
-            || shell.NbMultipleEdges()) continue;
-        auto solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(stitched)).Solid();
-        GProp_GProps mass;
-        VolumeProperties(solid, mass);
-        if (mass.Mass() < 0.) solid.Reverse();
+        const auto solid = SewFittedStartWall(shell, retained, fit.opposite, sewing);
+        if (!solid) continue;
 
         // This fallback only applies when erasing the occupied start clears the
         // entire obstacle. Other intersections still need the regular stop path.
         BRepAlgoAPI_Common overlap;
-        if (!DivideAtObstacle(overlap, solid, obstacle) || TopExp_Explorer(overlap.Shape(), TopAbs_SOLID).More())
+        if (!DivideAtObstacle(overlap, *solid, obstacle) || TopExp_Explorer(overlap.Shape(), TopAbs_SOLID).More())
             continue;
-        const auto handle = StoreShape(solid);
+        const auto handle = StoreShape(*solid);
         const auto check = CheckSolidForExport(handle, tolerance);
         ReleaseShape(handle);
         if (check.HasValue() && check.Value().Ok()) return solid;

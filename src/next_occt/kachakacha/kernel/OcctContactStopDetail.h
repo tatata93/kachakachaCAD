@@ -123,8 +123,16 @@ struct SolidContactSet {
 std::optional<gp_Pln> IncomingPlane(const TopoDS_Face& face, const gp_Vec& travel);
 bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
     std::span<const gp_Pln> starts, double tolerance);
-std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
-    const std::vector<ContactStopTarget>& targets);
+struct ThicknessStartCoverage {
+    bool fullyCovered = false;
+    // When a selected curved entrance covers only part of the start, this
+    // holds the source trimmed by the proven entrance patches.
+    TopoDS_Shape remaining;
+    std::vector<base::EntityId> owners;
+    TopoDS_Face start;
+};
+ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets, double tolerance);
 
 enum class EntranceCheck { Planar, Certified };
 

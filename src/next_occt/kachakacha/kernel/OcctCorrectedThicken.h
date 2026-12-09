@@ -19,6 +19,8 @@ struct CorrectedFitBoundary {
 
 std::optional<TopoDS_Solid> TrimOccupiedFittedStart(const CorrectedFitBoundary& fit,
     const TopoDS_Solid& obstacle, double tolerance);
+std::optional<TopoDS_Solid> BuildFittedStartWall(const CorrectedFitBoundary& fit,
+    const TopoDS_Face& start, const TopoDS_Face& retained, double sewing);
 #endif
 
 // Explicitly selected correction, never a silent fallback from strict mode.

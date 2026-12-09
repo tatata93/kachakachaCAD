@@ -125,15 +125,15 @@ bool OnOccupiedEntrance(const TopoDS_Face& stop, const gp_Vec& travel,
     });
 }
 
-std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape& source, fabrication::ThicknessPlacement placement,
-    const std::vector<ContactStopTarget>& targets)
+ThicknessStartCoverage FindThicknessStartCoverage(const TopoDS_Shape& source,
+    fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets, double tolerance)
 {
     TopExp_Explorer faces(source, TopAbs_FACE);
-    if (!faces.More()) return std::nullopt;
+    if (!faces.More()) return {};
     const auto start = TopoDS::Face(faces.Current());
     faces.Next();
     if (faces.More() || (start.Orientation() != TopAbs_FORWARD && start.Orientation() != TopAbs_REVERSED))
-        return std::nullopt;
+        return {};
     const BRepAdaptor_Surface support(start);
     const auto startSurface = support.GetType();
     const auto exterior = placement == fabrication::ThicknessPlacement::Outside
@@ -151,6 +151,7 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
     TopoDS_Shape uncovered = start;
     std::optional<double> uncoveredArea;
     std::vector<base::EntityId> owners;
+    bool selectedCurvedEntrance = false;
     for (const auto& target : targets) {
         TopoDS_Shape obstacle;
         if (!LookupShape(target.shape, obstacle) || !OnlySolid(obstacle)) continue;
@@ -179,7 +180,7 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
             if (start.IsSame(patch)) {
                 owners.clear();
                 AddContactOwner(owners, target.owner);
-                return owners;
+                return {true, {}, std::move(owners)};
             }
             if (!startPlane && !startCylinder) {
                 if (definition.empty()) definition = SurfaceDefinition(start);
@@ -191,18 +192,22 @@ std::optional<std::vector<base::EntityId>> FindOccupiedStart(const TopoDS_Shape&
             if (!Perform(leftover, uncovered, patch) || leftover.Shape().IsNull()) continue;
             if (!TopExp_Explorer(leftover.Shape(), TopAbs_FACE).More()) {
                 AddContactOwner(owners, target.owner);
-                return owners;
+                return {true, {}, std::move(owners)};
             }
             if (!uncoveredArea) uncoveredArea = detail::Area(uncovered);
             const double remainingArea = detail::Area(leftover.Shape());
             if (remainingArea < *uncoveredArea) {
+                if (target.face && !startPlane
+                    && *uncoveredArea - remainingArea > tolerance * std::sqrt(*uncoveredArea))
+                    selectedCurvedEntrance = true;
                 uncovered = leftover.Shape();
                 uncoveredArea = remainingArea;
                 AddContactOwner(owners, target.owner);
             }
         }
     }
-    return std::nullopt;
+    if (selectedCurvedEntrance) return {false, std::move(uncovered), std::move(owners), start};
+    return {};
 }
 
 std::optional<TopoDS_Shape> CutAtSolidEntrances(const TopoDS_Shape& stock, const TopoDS_Shape& source,

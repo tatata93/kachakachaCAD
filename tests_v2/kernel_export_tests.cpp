@@ -59,6 +59,7 @@
 #include <gp_Pln.hxx>
 #include <gp_Trsf.hxx>
 #include <STEPControl_Reader.hxx>
+#include <STEPControl_Writer.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <BRepGProp.hxx>
 #include <GProp_GProps.hxx>
@@ -935,6 +936,36 @@ KACHA_V2_TEST(kernel_export, step_curve_comparison_checks_all_spans_and_orientat
     const auto reversed = BRepBuilderAPI_MakeEdge(circle->Reversed()).Edge();
     const auto reversedBound = kernel::detail::StepEdgeDistanceBound(forward, reversed, tolerance);
     Require(reversedBound && *reversedBound < 1e-8, "the same closed curve can be reversed");
+}
+
+KACHA_V2_TEST(kernel_export, step_boundary_verification_requires_every_original_edge)
+{
+    namespace detail = kachakacha::v2::kernel::detail;
+    const auto box = BRepPrimAPI_MakeBox(2., 3., 4.).Shape();
+    const auto edges = detail::CollectStepSourceEdges(box);
+    STEPControl_Writer writer;
+    writer.SetTolerance(0.004);
+    Require(writer.Transfer(box, STEPControl_AsIs) == IFSelect_RetDone, "native box transfers");
+    auto indexed = detail::IndexWrittenStepEdges(writer, edges);
+    Require(indexed.size() == 12, "all original edges are indexed");
+    std::ostringstream output;
+    Require(writer.WriteStream(output) == IFSelect_RetDone, "STEP text is written");
+    STEPControl_Reader reader;
+    std::istringstream input(output.str());
+    Require(reader.ReadStream("bounds.step", input) == IFSelect_RetDone && reader.TransferRoots() == 1,
+        "a standard reader restores the STEP solid");
+    const auto restored = reader.OneShape();
+    Require(detail::VerifyStepBoundaryEdges(reader, restored, indexed), "the 12 original edges match");
+
+    auto& changed = indexed.begin()->second;
+    const auto original = changed.locatedEdge;
+    gp_Trsf shift;
+    shift.SetTranslation(gp_Vec(.01, 0., 0.));
+    changed.locatedEdge.Move(TopLoc_Location(shift));
+    Require(!detail::VerifyStepBoundaryEdges(reader, restored, indexed), "a shifted boundary cannot pass");
+    changed.locatedEdge = original;
+    indexed.erase(indexed.begin());
+    Require(!detail::VerifyStepBoundaryEdges(reader, restored, indexed), "a missing boundary cannot pass");
 }
 
 KACHA_V2_TEST(kernel_export, legacy_offset_refusal_preserves_original)

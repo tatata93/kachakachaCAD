@@ -30,6 +30,8 @@ StepSourceEdges IndexWrittenStepEdges(STEPControl_Writer& writer,
 
 std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,
     const TopoDS_Shape& imported, const StepSourceEdges& original, std::set<int>& remeasuredGroups);
+bool VerifyStepBoundaryEdges(STEPControl_Reader& reader, const TopoDS_Shape& imported,
+    const StepSourceEdges& original);
 
 // Bounds the continuous 3D separation of two corresponding trimmed curves.
 std::optional<double> StepEdgeDistanceBound(const TopoDS_Edge& original,

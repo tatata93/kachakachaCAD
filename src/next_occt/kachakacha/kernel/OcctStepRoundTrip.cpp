@@ -16,6 +16,7 @@
 #include <GeomConvert.hxx>
 #include <GeomConvert_BSplineCurveToBezierCurve.hxx>
 #include <NCollection_Array1.hxx>
+#include <Precision.hxx>
 #include <STEPControl_Reader.hxx>
 #include <STEPControl_Writer.hxx>
 #include <StepData_StepModel.hxx>
@@ -272,23 +273,22 @@ std::optional<int> FindOccurrence(const TopTools_IndexedMapOfShape& edges, const
     return occurrence;
 }
 
-}
+struct MatchedStepEdges {
+    int sourceGroup = 0;
+    std::vector<std::pair<TopoDS_Edge, const StepSourceEdge*>> edges;
+};
 
-std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,
-    const TopoDS_Shape& imported, const StepSourceEdges& original, std::set<int>& remeasuredGroups)
+std::optional<MatchedStepEdges> MatchStepEdges(STEPControl_Reader& reader,
+    const TopoDS_Shape& solid, const StepSourceEdges& original)
 {
     if (original.empty()) return std::nullopt;
-    const auto solid = UnwrapSingleSolid(imported);
-    if (solid.ShapeType() != TopAbs_SOLID || !BRepCheck_Analyzer(solid).IsValid()) return std::nullopt;
     TopTools_IndexedMapOfShape edges;
     TopExp::MapShapes(solid, TopAbs_EDGE, edges);
     const auto model = reader.StepModel();
     const auto process = reader.WS()->TransferReader()->TransientProcess();
     if (model.IsNull() || process.IsNull()) return std::nullopt;
-    BRepBuilderAPI_Copy analysis(solid, true, false);
     TopTools_IndexedMapOfShape paired;
-    BRep_Builder builder;
-    int matchedGroup = 0;
+    MatchedStepEdges matched;
     for (int i = 1; i <= model->NbEntities(); ++i) {
         const auto& entity = model->Value(i);
         const auto source = original.find(model->IdentLabel(entity));
@@ -302,22 +302,55 @@ std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,
         const auto edge = TopoDS::Edge(edges(*occurrence));
         const auto& captured = source->second;
         if (paired.Contains(edge) || captured.edgeCount != edges.Extent()) return std::nullopt;
-        if (!matchedGroup) matchedGroup = captured.solidGroup;
-        if (matchedGroup != captured.solidGroup || remeasuredGroups.contains(matchedGroup)) return std::nullopt;
-        const auto budget = std::min(kMaxRecoveryToleranceMm, captured.toleranceMm);
-        if (BRep_Tool::Tolerance(edge) > budget || !StepEdgeDistanceBound(captured.locatedEdge, edge, budget))
-            return std::nullopt;
+        if (!matched.sourceGroup) matched.sourceGroup = captured.solidGroup;
+        if (matched.sourceGroup != captured.solidGroup) return std::nullopt;
         paired.Add(edge);
+        matched.edges.emplace_back(edge, &captured);
+    }
+    if (!matched.sourceGroup || paired.Extent() != edges.Extent()) return std::nullopt;
+    return matched;
+}
+
+}
+
+bool VerifyStepBoundaryEdges(STEPControl_Reader& reader, const TopoDS_Shape& imported,
+    const StepSourceEdges& original)
+{
+    const auto solid = UnwrapSingleSolid(imported);
+    if (solid.ShapeType() != TopAbs_SOLID) return false;
+    const auto matched = MatchStepEdges(reader, solid, original);
+    if (!matched) return false;
+    for (const auto& [edge, captured] : matched->edges) {
+        const auto budget = std::min(kMaxRecoveryToleranceMm, captured->toleranceMm);
+        if (BRep_Tool::Tolerance(edge) > captured->toleranceMm + Precision::Confusion()
+            || !StepEdgeDistanceBound(captured->locatedEdge, edge, budget)) return false;
+    }
+    return true;
+}
+
+std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,
+    const TopoDS_Shape& imported, const StepSourceEdges& original, std::set<int>& remeasuredGroups)
+{
+    if (original.empty()) return std::nullopt;
+    const auto solid = UnwrapSingleSolid(imported);
+    if (solid.ShapeType() != TopAbs_SOLID || !BRepCheck_Analyzer(solid).IsValid()) return std::nullopt;
+    const auto matched = MatchStepEdges(reader, solid, original);
+    if (!matched || remeasuredGroups.contains(matched->sourceGroup)) return std::nullopt;
+    BRepBuilderAPI_Copy analysis(solid, true, false);
+    BRep_Builder builder;
+    for (const auto& [edge, captured] : matched->edges) {
+        const auto budget = std::min(kMaxRecoveryToleranceMm, captured->toleranceMm);
+        if (BRep_Tool::Tolerance(edge) > budget || !StepEdgeDistanceBound(captured->locatedEdge, edge, budget))
+            return std::nullopt;
         const auto copied = analysis.ModifiedShape(edge);
         if (copied.IsNull() || copied.ShapeType() != TopAbs_EDGE) return std::nullopt;
         builder.UpdateEdge(TopoDS::Edge(copied), budget);
     }
-    if (!matchedGroup || paired.Extent() != edges.Extent()) return std::nullopt;
     GProp_GProps properties;
     if (!MeasureClosedStepTrimVolume(analysis.Shape(), properties, kMaxRecoveryToleranceMm) ||
         !(properties.Mass() > 0.))
         return std::nullopt;
-    remeasuredGroups.insert(matchedGroup);
+    remeasuredGroups.insert(matched->sourceGroup);
     return properties.Mass();
 }
 

@@ -37,7 +37,9 @@
 #include <BRepCheck_Shell.hxx>
 #include <BRep_Tool.hxx>
 #include <GeomAPI_ProjectPointOnSurf.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_Surface.hxx>
+#include <Precision.hxx>
 #include <STEPControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
 #include <StepData_Protocol.hxx>
@@ -538,7 +540,7 @@ enum class StepRealPrecision { Default, RoundTrip };
 
 bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
     STEPControl_Writer& writer, const std::vector<detail::StepSourceEdge>& edges, std::string& reason,
-    StepRealPrecision precision=StepRealPrecision::Default) {
+    StepRealPrecision precision, bool verifyBoundaries) {
     try {
     if(!source.count)return true; // Explicit surface/curve exports remain supported.
     STEPControl_Reader reader;std::istringstream in(content);
@@ -546,21 +548,27 @@ bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
     std::optional<detail::StepSourceEdges> originalEdges;
     std::set<int> remeasuredGroups;
     auto recoverVolume = [&](const TopoDS_Shape& solid) -> std::optional<double> {
-        if (edges.empty()) return std::nullopt;
+        if (verifyBoundaries || edges.empty()) return std::nullopt;
         if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
         return detail::MeasureCertifiedStepVolume(reader, solid, *originalEdges, remeasuredGroups);
     };
+    const auto imported = reader.OneShape();
     StepSolidFacts restored;
-    restored.Add(reader.OneShape(), nullptr, recoverVolume);
+    restored.Add(imported, nullptr, recoverVolume);
     reason="valid="+std::to_string(restored.valid)+" solids="+std::to_string(source.count)+"/"+std::to_string(restored.count);
     if (restored.firstInvalidSolid) {
         reason+=" 再読込した"+std::to_string(restored.firstInvalidSolid)+"番目の立体が形状検査を通りません。";
         return false;
     }
     reason+=" volume="+std::to_string(source.volume)+"/"+std::to_string(restored.volume);
-    return restored.valid && restored.count==source.count && StepVolumesAgree(source.volume,restored.volume)
+    const bool retained = restored.valid && restored.count==source.count && StepVolumesAgree(source.volume,restored.volume)
         && StepBoundsAgree(source,restored,reason)
-        && (precision==StepRealPrecision::Default || StepComponentsAgree(source,restored,reason));
+        && ((!verifyBoundaries && precision==StepRealPrecision::Default) || StepComponentsAgree(source,restored,reason));
+    if (!retained || !verifyBoundaries) return retained;
+    if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
+    if (detail::VerifyStepBoundaryEdges(reader, imported, *originalEdges)) return true;
+    reason += " 元の境界と再読込後の境界の一致を確認できません。";
+    return false;
     }catch(const Standard_Failure& failure){reason=failure.GetMessageString();return false;}
 }
 
@@ -578,8 +586,10 @@ bool WriteStepText(STEPControl_Writer& writer, std::ostream& out, StepRealPrecis
 }
 
 std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shapes, bool divide,
-    const StepSolidFacts& source, std::string& reason, StepRealPrecision precision=StepRealPrecision::Default) {
+    const StepSolidFacts& source, std::string& reason, StepRealPrecision precision=StepRealPrecision::Default,
+    std::optional<double> nativeUncertainty=std::nullopt) {
     STEPControl_Writer writer;
+    if (nativeUncertainty) writer.SetTolerance(*nativeUncertainty);
     BRep_Builder builder;TopoDS_Compound selection;builder.MakeCompound(selection);
     TopoDS_Shape single;
     for(auto shape:shapes) {
@@ -610,8 +620,28 @@ std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shap
     std::ostringstream out;
     if (!WriteStepText(writer,out,precision)) return std::nullopt;
     auto content = std::move(out).str();
-    if (!StepRetainsSolids(content, source, writer, edges, reason, precision)) return std::string{};
+    if (!StepRetainsSolids(content, source, writer, edges, reason, precision, nativeUncertainty.has_value()))
+        return std::string{};
     return content;
+}
+
+std::optional<double> NativeOffsetStepUncertainty(const TopoDS_Shape& solid)
+{
+    double uncertainty = Precision::Confusion();
+    for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        const auto offset = occ::down_cast<Geom_OffsetSurface>(BRep_Tool::Surface(face));
+        if (offset.IsNull()) continue;
+        if (offset->BasisSurface()->Continuity() == GeomAbs_C0
+            || offset->IsUClosed() || offset->IsVClosed()) return std::nullopt;
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            const double tolerance = BRep_Tool::Tolerance(TopoDS::Edge(edges.Current()));
+            if (!std::isfinite(tolerance)) return std::nullopt;
+            uncertainty = std::max(uncertainty, tolerance);
+        }
+    }
+    if (uncertainty > Precision::Confusion()) return uncertainty;
+    return std::nullopt;
 }
 
 std::vector<TopoDS_Shape> ReparameterizeStepBoundaries(const std::vector<TopoDS_Shape>& shapes)
@@ -835,6 +865,13 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 if (!divided.empty()) {
                     content = CheckedStepText(divided, false, source, reason, StepRealPrecision::RoundTrip);
                 }
+            }
+            if ((!content || content->empty()) && shapes.size()==1 && source.count==1) {
+                // The STEP reader can replace offset trims when the file declares less
+                // uncertainty than the native boundary already records. Use the saved
+                // tolerance for this solid only and verify its read-back edges independently.
+                if (const auto uncertainty = NativeOffsetStepUncertainty(source.solids.front()))
+                    content = CheckedStepText(shapes, false, source, reason, StepRealPrecision::Default, uncertainty);
             }
             if (!content || content->empty()) return Result<std::string>::Failure(base::MakeError(
             "EXP-P003","STEPを再読込すると立体の形または閉鎖性が変わります。",

@@ -84,33 +84,35 @@ std::optional<gp_Pnt2d> MeshUv(const TopoDS_Face& face, const Vector3& point)
     return result;
 }
 
-std::optional<Vector3> CurvedMidpoint(const TopoDS_Face& curved, const gp_Pln& plane,
+std::optional<Vector3> CurvedMidpoint(const TopoDS_Face& curved, const std::array<gp_Pln, 2>& planes,
     const Vector3& first, const Vector3& last, double deflection)
 {
     const auto from = MeshUv(curved, first);
     const auto to = MeshUv(curved, last);
     if (!from || !to) return {};
     const auto support = BRep_Tool::Surface(curved);
-    const gp_Vec normal(plane.Axis().Direction());
-    double side = 0.;
+    std::array<double, 2> sides{};
     std::optional<Vector3> candidate;
     for (const double fraction : {.25, .5, .75}) {
         const gp_Pnt2d uv(std::lerp(from->X(), to->X(), fraction), std::lerp(from->Y(), to->Y(), fraction));
         if (BRepClass_FaceClassifier(curved, uv, Precision::PConfusion()).State() != TopAbs_IN) return {};
         const auto point = support->Value(uv.X(), uv.Y());
-        const auto height = gp_Vec(plane.Location(), point).Dot(normal);
         const Vector3 onCurve{point.X(), point.Y(), point.Z()};
-        if (std::abs(height) <= Precision::Confusion() || height * side < 0.) return {};
         if (Distance(onCurve, first * (1. - fraction) + last * fraction) > deflection) return {};
-        side = height;
+        for (std::size_t index = 0; index < planes.size(); ++index) {
+            const auto& plane = planes[index];
+            const auto height = gp_Vec(plane.Location(), point).Dot(gp_Vec(plane.Axis().Direction()));
+            if (std::abs(height) <= Precision::Confusion() || height * sides[index] < 0.) return {};
+            sides[index] = height;
+        }
         if (fraction == .5) candidate = onCurve;
     }
     return candidate;
 }
 
-bool IsInteriorDiagonal(const std::vector<EdgeUse>& uses)
+bool HasOppositeUses(const std::vector<EdgeUse>& uses)
 {
-    return uses.size() == 2 && uses[0].face == uses[1].face && uses[0].forward != uses[1].forward;
+    return uses.size() == 2 && uses[0].forward != uses[1].forward;
 }
 
 bool AssignCurvedMidpoint(const std::vector<EdgeUse>& uses, const std::vector<TopoDS_Face>& faces,
@@ -122,12 +124,16 @@ bool AssignCurvedMidpoint(const std::vector<EdgeUse>& uses, const std::vector<To
         if (use.face >= faces.size()) return false;
         const auto type = BRepAdaptor_Surface(faces[use.face]).GetType();
         if (type == GeomAbs_Plane) planar.push_back(use);
-        if (type == GeomAbs_BSplineSurface) curved.push_back(use);
+        if (type == GeomAbs_BSplineSurface || type == GeomAbs_SurfaceOfExtrusion) curved.push_back(use);
     }
-    if (!IsInteriorDiagonal(planar) || !IsInteriorDiagonal(curved)) return false;
+    // Two planar uses can be a same-face diagonal or a seam between adjoining
+    // faces. Only the interior edge of the curved face is subdivided.
+    if (!HasOppositeUses(planar) || !HasOppositeUses(curved) || curved[0].face != curved[1].face) return false;
     const auto& edge = curved.front();
     const auto& triangle = mesh.triangles[edge.triangle];
-    const auto midpoint = CurvedMidpoint(faces[edge.face], BRepAdaptor_Surface(faces[planar.front().face]).Plane(),
+    const std::array planes{BRepAdaptor_Surface(faces[planar[0].face]).Plane(),
+                            BRepAdaptor_Surface(faces[planar[1].face]).Plane()};
+    const auto midpoint = CurvedMidpoint(faces[edge.face], planes,
         triangle.points[edge.side], triangle.points[(edge.side + 1) % 3], deflection);
     if (!midpoint) return false;
     for (const auto& use : curved) insertions[use.triangle][use.side] = *midpoint;

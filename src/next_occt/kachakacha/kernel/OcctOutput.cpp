@@ -31,6 +31,7 @@
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepAdaptor_Surface.hxx>
+#include <ShapeUpgrade_ShapeDivideClosed.hxx>
 #include <ShapeUpgrade_ShapeDivideContinuity.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepCheck_Shell.hxx>
@@ -226,10 +227,8 @@ std::vector<StlTriangle> RetryClosedStl(KernelShapeHandle handle, double deflect
     if (deflection <= 0.) return {};
     // A finer tessellation can use matching nodes along a trimmed edge.
     // A split with an internal face can leave short, nearly tangent edges.
-    const std::array factors{.8, .4};
-    const auto attempts = internalFaces.empty() ? 1U : factors.size();
-    for (std::size_t index = 0; index < attempts; ++index) {
-        const auto refined = BuildShapeMesh(handle, deflection * factors[index]);
+    for (const double factor : {.8, .6, .4}) {
+        const auto refined = BuildShapeMesh(handle, deflection * factor);
         if (refined.HasValue()) {
             triangles = StlTriangles(refined.Value(), internalFaces);
             if (ClosedStlProblem(triangles).empty()) return triangles;
@@ -633,6 +632,42 @@ std::vector<TopoDS_Shape> ReparameterizeStepBoundaries(const std::vector<TopoDS_
     return changed ? candidates : std::vector<TopoDS_Shape>{};
 }
 
+bool HasPeriodicFaceSeam(const TopoDS_Shape& shape)
+{
+    for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto& face = TopoDS::Face(faces.Current());
+        const BRepAdaptor_Surface surface(face);
+        if (!surface.IsUPeriodic() && !surface.IsVPeriodic()) continue;
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            if (BRep_Tool::IsClosed(TopoDS::Edge(edges.Current()), face)) return true;
+        }
+    }
+    return false;
+}
+
+std::vector<TopoDS_Shape> DivideClosedStepFaces(const std::vector<TopoDS_Shape>& shapes)
+{
+    auto candidates = shapes;
+    ShapeAnalysis_ShapeTolerance tolerances;
+    bool changed = false;
+    for (auto& candidate : candidates) {
+        if (!TopExp_Explorer(candidate, TopAbs_SOLID).More() || !HasPeriodicFaceSeam(candidate)) continue;
+        const double allowed = std::max(1.e-7, tolerances.Tolerance(candidate, 1));
+        BRepBuilderAPI_Copy copy(candidate, true, false);
+        ShapeUpgrade_ShapeDivideClosed split(copy.Shape());
+        split.SetNbSplitPoints(1);
+        split.SetPrecision(1.e-7);
+        split.SetMaxTolerance(allowed);
+        if (!split.Perform()) continue;
+        const auto result = split.Result();
+        if (result.IsNull() || tolerances.Tolerance(result, 1) > allowed
+            || !ValidOutputShape(result)) continue;
+        candidate = result;
+        changed = true;
+    }
+    return changed ? candidates : std::vector<TopoDS_Shape>{};
+}
+
 gp_Trsf Placement(const OutputPlacement& placement) {
     gp_Trsf trsf;
     if(!placement.keepPosition) {
@@ -791,6 +826,14 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 if (!content || content->empty()) {
                     const auto& candidates = repaired.empty() ? shapes : repaired;
                     content = CheckedStepText(candidates, false, source, reason, StepRealPrecision::RoundTrip);
+                }
+            }
+            if (!content || content->empty()) {
+                // Write a periodic seam as separate exact face patches when read-back
+                // cannot orient the adjoining cap. Validate against the original solids.
+                const auto divided = DivideClosedStepFaces(shapes);
+                if (!divided.empty()) {
+                    content = CheckedStepText(divided, false, source, reason, StepRealPrecision::RoundTrip);
                 }
             }
             if (!content || content->empty()) return Result<std::string>::Failure(base::MakeError(

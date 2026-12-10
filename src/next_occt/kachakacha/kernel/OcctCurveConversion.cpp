@@ -225,11 +225,19 @@ Result<TopoDS_Wire> ToWire(const std::vector<CurveSegment>& segments, double tol
     }
     const double closureGap = (segments.front().StartPoint() - segments.back().EndPoint()).Length();
     if (closureGap <= limit) jointGaps.front() = closureGap;
+    const bool protectShortEdges = segments.size() > 1
+        && std::any_of(segments.begin(), segments.end(), [limit](const auto& segment) {
+            const double chord = (segment.EndPoint() - segment.StartPoint()).Length();
+            return chord > Precision::Confusion() && chord <= limit;
+        });
     return Guarded([&]() -> Result<TopoDS_Wire> {
         BRepBuilderAPI_MakeWire maker;
         BRep_Builder builder;
-        const auto allowGap = [&](const TopoDS_Vertex& vertex, double gap) {
-            if (!vertex.IsNull() && gap > BRep_Tool::Tolerance(vertex)) {
+        const auto setJoinTolerance = [&](const TopoDS_Vertex& vertex, double gap) {
+            if (vertex.IsNull()) return;
+            if (!protectShortEdges) {
+                builder.UpdateVertex(vertex, limit);
+            } else if (gap > 0.) {
                 builder.UpdateVertex(vertex, std::min(limit, gap + Precision::Confusion()));
             }
         };
@@ -239,12 +247,12 @@ Result<TopoDS_Wire> ToWire(const std::vector<CurveSegment>& segments, double tol
                 return Result<TopoDS_Wire>::Failure(edge.Diagnostics());
             }
             const auto& shape = edge.Value();
-            // The joining limit admits a gap between consecutive segments. Using it
-            // for every vertex also lets OCCT merge the ends of intact short edges.
-            allowGap(TopExp::FirstVertex(shape, true), jointGaps[index]);
-            allowGap(TopExp::LastVertex(shape, true), jointGaps[(index + 1) % segments.size()]);
+            // Tighten individual joins when the normal tolerance can identify the
+            // ends of an intact short edge as the same vertex.
+            setJoinTolerance(TopExp::FirstVertex(shape, true), jointGaps[index]);
+            setJoinTolerance(TopExp::LastVertex(shape, true), jointGaps[(index + 1) % segments.size()]);
             maker.Add(shape);
-            if (!maker.IsDone()) break;
+            if (protectShortEdges && !maker.IsDone()) break;
         }
         if (!maker.IsDone()) {
             return Result<TopoDS_Wire>::Failure(MakeError(kKernelFailure,

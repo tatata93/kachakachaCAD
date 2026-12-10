@@ -204,5 +204,36 @@ KACHA_V2_TEST(extrude_topology, coincident_samples_do_not_delete_a_distinct_spli
     Require(geometry::Distance(holes[0].segments.front().Evaluate(.05),
         holes[1].segments.front().Evaluate(.05))>.01,"Actual curved boundary remains intact");
 }
+
+KACHA_V2_TEST(extrude_topology, separate_vertices_of_short_profile_edges_survive_extrusion)
+{
+    const std::vector<geometry::Vector3> points{
+        {0,0,0}, {10,0,0}, {10,4,0}, {10-4.5e-5,4,0},
+        {10-4.5e-5,6,0}, {10-4.5e-5-1.2e-6,6,0}, {10-4.5e-5-1.2e-6,7,0}, {0,7,0}};
+    modeling::ExtrudeProfile profile;
+    profile.closed = true;
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto edge = geometry::CurveSegment::MakeLine(points[i], points[(i+1) % points.size()]);
+        Require(edge.HasValue(), "Each short line is longer than the model tolerance");
+        profile.segments.push_back(edge.Value());
+    }
+    const auto tolerance = geometry::GeometryTolerance::Default();
+    modeling::ExtrudeRequest request;
+    request.profiles = {profile};
+    request.directionMode = modeling::ExtrudeDirectionMode::WorldZ;
+    request.outputs.part = true;
+    for (const double distance : {1., .3}) {
+        request.distanceMm = distance;
+        const auto analysis = modeling::AnalyzeExtrudeRequest(request, tolerance);
+        Require(analysis.HasValue(), "The stepped profile has a closed planar outline");
+        const auto result = kernel::BuildExtrude(request, analysis.Value(), tolerance);
+        Require(result.HasValue() && result.Value().parts.size() == 1, "Both distances produce a closed solid");
+        const auto& part = result.Value().parts.front();
+        Require(part.faceCount == points.size()+2, "Each original segment generates its own side face");
+        test::RequireNear(part.volumeMm3, (70. - 3.*4.5e-5 - 1.2e-6)*distance, 1e-8,
+            "The short steps retain their original dimensions");
+        kernel::ReleaseShape(part.handle);
+    }
+}
 KACHA_V2_TEST_MAIN("kernel_extrude_topology_tests")
 

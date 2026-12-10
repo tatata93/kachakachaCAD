@@ -18,6 +18,7 @@
 #include <NCollection_Array1.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
+#include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
@@ -210,6 +211,7 @@ Result<TopoDS_Wire> ToWire(const std::vector<CurveSegment>& segments, double tol
     // 繋がっていない並びを OCCT へ渡すと、黙って隙間を埋めた「それらしい何か」が出る。
     // ここで断る。許容差の100倍までは繋がっているとみなす(UIの結合許容差に合わせる)。
     const double limit = std::max(toleranceMm, 1.0e-6) * 100.0;
+    std::vector<double> jointGaps(segments.size());
     for (std::size_t index = 1; index < segments.size(); ++index) {
         const double gap =
             (segments[index].StartPoint() - segments[index - 1].EndPoint()).Length();
@@ -219,25 +221,30 @@ Result<TopoDS_Wire> ToWire(const std::vector<CurveSegment>& segments, double tol
                 std::to_string(index) + " 本目の始点が前の終点から "
                     + std::to_string(gap) + " mm 離れています。"));
         }
+        jointGaps[index] = gap;
     }
+    const double closureGap = (segments.front().StartPoint() - segments.back().EndPoint()).Length();
+    if (closureGap <= limit) jointGaps.front() = closureGap;
     return Guarded([&]() -> Result<TopoDS_Wire> {
         BRepBuilderAPI_MakeWire maker;
         BRep_Builder builder;
-        for (const CurveSegment& segment : segments) {
-            auto edge = ToEdge(segment);
+        const auto allowGap = [&](const TopoDS_Vertex& vertex, double gap) {
+            if (!vertex.IsNull() && gap > BRep_Tool::Tolerance(vertex)) {
+                builder.UpdateVertex(vertex, std::min(limit, gap + Precision::Confusion()));
+            }
+        };
+        for (std::size_t index = 0; index < segments.size(); ++index) {
+            auto edge = ToEdge(segments[index]);
             if (!edge.HasValue()) {
                 return Result<TopoDS_Wire>::Failure(edge.Diagnostics());
             }
-            TopoDS_Edge shape = edge.Value();
-            // 端点の許容差を、上で認めた継ぎ目の幅に合わせて申告する。
-            // これをしないと OCCT は既定の 1e-7 でしか繋がず、
-            // 利用者が結合許容差として認めた隙間でもワイヤーにならない。
-            // 形を動かすのではなく「この点はこの幅までは同じ点である」と言うだけである。
-            for (TopExp_Explorer explorer(shape, TopAbs_VERTEX); explorer.More();
-                explorer.Next()) {
-                builder.UpdateVertex(TopoDS::Vertex(explorer.Current()), limit);
-            }
+            const auto& shape = edge.Value();
+            // The joining limit admits a gap between consecutive segments. Using it
+            // for every vertex also lets OCCT merge the ends of intact short edges.
+            allowGap(TopExp::FirstVertex(shape, true), jointGaps[index]);
+            allowGap(TopExp::LastVertex(shape, true), jointGaps[(index + 1) % segments.size()]);
             maker.Add(shape);
+            if (!maker.IsDone()) break;
         }
         if (!maker.IsDone()) {
             return Result<TopoDS_Wire>::Failure(MakeError(kKernelFailure,

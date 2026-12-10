@@ -41,6 +41,7 @@
 #include <QPointF>
 #include <QPushButton>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidgetItem>
 
@@ -1057,6 +1058,49 @@ bool ChooseExplorerEndpoint(V2MainWindow& window, base::EntityId entity, const Q
     return chosen;
 }
 
+[[nodiscard]] bool CaseCurvatureCentersFromViewportAndTree(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    const auto curve = geometry::CurveSegment::MakeCubicBezier(
+        {{10,15,0},{10+16./3.,15,0},{10+32./3.,15+16./3.,0},{26,31,0}}).Value();
+    const auto wire = window.AddPlainWire({curve}, "曲率中心の検証曲線");
+    window.RunCommand("edit.undo");
+    window.RunCommand("edit.redo");
+    auto& view = window.Viewport();
+    (void)PrepareTopView(window);
+    window.SelectTool(DrawingTool::Select);
+    const auto at = view.Mapping().Project(curve.Evaluate(.25));
+    if (!Explain("the curve is visible in the 3D view", at.has_value())) return false;
+    view.SelectAt(QPointF(at->x, at->y), Qt::NoModifier);
+    window.RunCommand("wire.center_points");
+    const auto hasPoint = [&](const geometry::Vector3& position) {
+        const auto& points = window.Session().Scene().points;
+        return std::any_of(points.begin(), points.end(), [&](const auto& point) {
+            return geometry::Distance(point.position, position) < 1.e-3;
+        });
+    };
+    if (!Explain("3D selection uses the clicked quarter of the curve", hasPoint({9,26,0}))) return false;
+    if (!Explain("the left tree exposes the start of the same curve",
+            ChooseExplorerEndpoint(window, wire, QStringLiteral("始点"), Qt::NoModifier))) return false;
+    window.RunCommand("wire.center_points");
+    if (!Explain("the tree's start point uses the local curvature center", hasPoint({10,23,0}))) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("undo removes just the tree point", !hasPoint({10,23,0}) && hasPoint({9,26,0}))) return false;
+    window.RunCommand("edit.redo");
+    QTemporaryDir directory;
+    if (!directory.isValid()) return false;
+    const auto path = directory.filePath(QStringLiteral("curvature-centers.kcd2"));
+    window.SetPathChooser([path](bool) { return path; });
+    window.RunCommand("file.save_as");
+    window.RunCommand("file.open");
+    window.SetPathChooser({});
+    const auto& curves = window.Session().Scene().curves;
+    return Explain("the original wire and both 3D centers survive reopening",
+        QFileInfo::exists(path) && window.DocumentPath() == path && hasPoint({9,26,0}) && hasPoint({10,23,0})
+            && curves.size() == 1 && curves.front().entityId == wire
+            && curves.front().segment.ControlPoints() == curve.ControlPoints());
+}
+
 [[nodiscard]] bool CaseAutomaticSelectionMeasurements(V2MainWindow& window)
 {
     window.RunCommand("file.new");
@@ -1178,6 +1222,7 @@ std::vector<SelfTestCase> DrawingCases()
         {"HP-OFFSET-LOOP 順不同の結合と複数輪郭オフセットの下見確定が一致する", &CaseClosedOffsetViaVisiblePanel},
         {"交点に点と基準線が効く", &CaseIntersectionPointsAndDatum},
         {"形から中心や端点に点を作れる", &CasePointsFromCurveShape},
+        {"HP-DRAW-CURVATURE 曲率中心点を3Dビューと左一覧から作成できる", &CaseCurvatureCentersFromViewportAndTree},
         {"右の棚が道具に合わせて変わる", &CaseShelfFollowsTheTool},
         {"グリッドの棚で間隔・副点・基準が変わる", &CaseGridDockAppliesSpacingSubdivisionAndOrigin},
         {"表示の棚で太さ・様式・色と段が変わる", &CaseDisplayDockStylesAndStages},

@@ -13,13 +13,18 @@
 #include "kachakacha/base/Ids.h"
 #include "kachakacha/domain/Feature.h"
 #include "kachakacha/geometry/CurveSegment.h"
+#include "kachakacha/geometry/GeometryTolerance.h"
 #include "kachakacha/geometry/Measurement.h"
 
 #include <optional>
 #include <string>
 #include <vector>
 
+namespace kachakacha::v2::modeling { struct SnapScene; }
+
 namespace kachakacha::v2::app {
+
+struct SelectionSet;
 
 using base::EntityId;
 using geometry::CurveSegment;
@@ -30,6 +35,7 @@ enum class PointSourceKind {
     MeasuredPoint,     //!< 測った位置そのもの
     MeasuredMidpoint,  //!< 2点測定の中点
     CurveCenter,       //!< 円・円弧の中心
+    CurvatureCenter,   //!< 指定位置で接する曲率円の中心
     CurveStart,
     CurveEnd,
     CurveMidpoint,
@@ -53,6 +59,15 @@ struct PointCandidate {
 //! その曲線から作れる点を全部挙げる。順番は決まっている(同じ入力なら同じ並び)。
 [[nodiscard]] std::vector<PointCandidate> PointCandidatesOfCurve(const CurveSegment& curve,
     std::optional<EntityId> sourceEntityId);
+
+struct CurveCenterPoints {
+    std::vector<PointCandidate> points;
+    std::size_t undefinedCount = 0;
+};
+
+//! 位置付きの部分選択を優先し、曲線全体を選んだ場合はパラメータ中央で求める。
+[[nodiscard]] CurveCenterPoints SelectedCurveCenterPoints(const SelectionSet& selection,
+    const modeling::SnapScene& scene, const geometry::GeometryTolerance& tolerance);
 
 //! 2点測定から作れる点(両端と中点)。
 [[nodiscard]] std::vector<PointCandidate> PointCandidatesOfDistance(

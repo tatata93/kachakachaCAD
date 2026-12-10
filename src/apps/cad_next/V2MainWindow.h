@@ -1129,7 +1129,7 @@ private:
     //! 選んだ線どうしの交点に作図点を作る(V1 の「交点に点」)。
     void CopyDiagnostics();
     void MakeIntersectionPoints();
-    //! 選んだ線の形から作図点を作る。centersOnly なら円・円弧の中心だけ、
+    //! 選んだ線の形から作図点を作る。centersOnly なら円中心または選択位置の曲率中心、
     //! そうでなければ始点・終点・中点。線は変えない。
     void MakePointsFromCurves(bool centersOnly);
     //! 選んだ線を基準線にする / やめる。

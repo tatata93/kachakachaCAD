@@ -1,8 +1,11 @@
 #include "kachakacha/app/PointSources.h"
 
+#include "kachakacha/app/Selection.h"
 #include "kachakacha/geometry/CurveSampling.h"
 
 #include <cmath>
+#include <map>
+#include <utility>
 
 namespace kachakacha::v2::app {
 namespace {
@@ -10,6 +13,22 @@ namespace {
 using base::MakeError;
 using base::Result;
 using geometry::CurveKind;
+
+std::optional<Vector3> LocalCurvatureCenter(const CurveSegment& curve, double parameter, double tolerance)
+{
+    if (!std::isfinite(parameter) || parameter < 0.0 || parameter > 1.0) return {};
+    const auto velocity = curve.FirstDerivative(parameter);
+    const auto speed = velocity.Length();
+    if (!std::isfinite(speed) || speed <= tolerance) return {};
+    const auto tangent = velocity * (1.0 / speed);
+    const auto normalAcceleration = Cross(Cross(tangent, curve.SecondDerivative(parameter)), tangent);
+    const auto acceleration = normalAcceleration.Length();
+    if (!std::isfinite(acceleration) || acceleration <= tolerance) return {};
+    // The normal acceleration has magnitude speed²/radius.
+    const auto center = curve.Evaluate(parameter)
+        + (normalAcceleration * (1.0 / acceleration)) * (speed * (speed / acceleration));
+    return center.IsFinite() ? std::optional{center} : std::nullopt;
+}
 
 } // namespace
 
@@ -19,6 +38,7 @@ std::string PointSourceKindNameJa(PointSourceKind kind)
     case PointSourceKind::MeasuredPoint:    return "測った点";
     case PointSourceKind::MeasuredMidpoint: return "測った2点の中点";
     case PointSourceKind::CurveCenter:      return "中心";
+    case PointSourceKind::CurvatureCenter:  return "曲率中心";
     case PointSourceKind::CurveStart:       return "始点";
     case PointSourceKind::CurveEnd:         return "終点";
     case PointSourceKind::CurveMidpoint:    return "中点";
@@ -67,6 +87,41 @@ std::vector<PointCandidate> PointCandidatesOfCurve(const CurveSegment& curve,
         }
     }
     return candidates;
+}
+
+CurveCenterPoints SelectedCurveCenterPoints(const SelectionSet& selection,
+    const modeling::SnapScene& scene, const geometry::GeometryTolerance& tolerance)
+{
+    auto curves = selection;
+    std::map<std::pair<EntityId, base::SegmentId>, std::vector<double>> parameters;
+    // Selecting a point on a wire keeps its segment and curve parameter.
+    for (auto& ref : curves.ordered) {
+        if (!ref.segmentId || !ref.curveParameter) continue;
+        if (ref.kind == SelectionElementKind::Vertex) ref.kind = SelectionElementKind::Edge;
+        if (ref.kind == SelectionElementKind::Edge)
+            parameters[{ref.entityId, *ref.segmentId}].push_back(*ref.curveParameter);
+    }
+    CurveCenterPoints result;
+    for (const auto* span : SelectedCurveSpans(curves, scene)) {
+        const auto& curve = span->segment;
+        if (curve.Kind() == CurveKind::CircularArc || curve.Kind() == CurveKind::Circle) {
+            const auto kind = PointSourceKind::CurveCenter;
+            result.points.push_back({kind, curve.Center(), PointSourceKindNameJa(kind), span->entityId});
+            continue;
+        }
+        const auto append = [&](double parameter) {
+            if (const auto center = LocalCurvatureCenter(curve, parameter, tolerance.modelLinearMm)) {
+                const auto kind = PointSourceKind::CurvatureCenter;
+                result.points.push_back({kind, *center, PointSourceKindNameJa(kind), span->entityId});
+            } else {
+                ++result.undefinedCount;
+            }
+        };
+        const auto position = parameters.find({span->entityId, span->segmentId});
+        if (position == parameters.end()) append(0.5);
+        else for (const double parameter : position->second) append(parameter);
+    }
+    return result;
 }
 
 std::vector<PointCandidate> PointCandidatesOfDistance(

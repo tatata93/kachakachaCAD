@@ -562,28 +562,25 @@ void V2MainWindow::MakePointsFromCurves(bool centersOnly)
 
     // 候補を挙げるのは core(app/PointSources)。ここは選り分けて文書へ入れるだけ。
     const auto& selection = viewport_->Selection();
-    const auto inputs = kachakacha::v2::app::SelectedCurves(selection, session_->Scene());
     const QString label = centersOnly ? QStringLiteral("中心に点")
                                       : QStringLiteral("端点と中点に点");
-    if (inputs.empty()) {
-        SetStatus(label + QStringLiteral(": 先に線を選んでください。"));
-        return;
-    }
     std::vector<PointCandidate> wanted;
-    for (const auto& curve : inputs) {
-        for (const auto& candidate : PointCandidatesOfCurve(curve, std::nullopt)) {
-            const bool isCenter = candidate.kind == PointSourceKind::CurveCenter;
-            // 中心だけの命令で端点まで作ると、円を1つ選ぶたびに点が3つ増える。
-            if (isCenter != centersOnly) {
-                continue;
+    std::size_t undefinedCount = 0;
+    if (centersOnly) {
+        const auto tolerance = session_->GetDocument().Snapshot().settings.tolerance;
+        auto centers = kachakacha::v2::app::SelectedCurveCenterPoints(selection, session_->Scene(), tolerance);
+        undefinedCount = centers.undefinedCount;
+        wanted = std::move(centers.points);
+    } else {
+        for (const auto& curve : kachakacha::v2::app::SelectedCurves(selection, session_->Scene())) {
+            for (const auto& candidate : PointCandidatesOfCurve(curve, std::nullopt)) {
+                if (candidate.kind != PointSourceKind::CurveCenter) wanted.push_back(candidate);
             }
-            wanted.push_back(candidate);
         }
     }
     if (wanted.empty()) {
-        SetStatus(centersOnly
-                ? QStringLiteral("中心に点: 選んだ中に、中心のある線(円・円弧)がありません。")
-                : QStringLiteral("端点と中点に点: 選んだ中に、端点のある線がありません。"));
+        SetStatus(undefinedCount ? QStringLiteral("直線や、曲率または接線が定まらない位置には中心を作れません。")
+                                 : QStringLiteral("先に線を選んでください。"));
         return;
     }
     // ひとまとまりで入れる。元に戻すのは一度で済む。線は変えない。
@@ -618,8 +615,9 @@ void V2MainWindow::MakePointsFromCurves(bool centersOnly)
     }
     session_->GetDocument().EndCompound();
     AdoptCurrentDocument();
-    SetStatus(label + QStringLiteral(": %1 か所に作図点を作りました。線は変わっていません。")
-            .arg(made));
+    auto status = QStringLiteral("%1で%2か所に作図点を作りました。").arg(label).arg(made);
+    if (undefinedCount) status += QStringLiteral("曲率中心を定められない位置が%1か所あります。").arg(undefinedCount);
+    SetStatus(status);
 }
 
 void V2MainWindow::SetSelectedDatum(bool datum)

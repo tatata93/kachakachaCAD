@@ -1,5 +1,6 @@
 // 測定や既にある形から作図点を作る(AT-MEA-005 / PRD-072)。
 #include "kachakacha/app/PointSources.h"
+#include "kachakacha/app/Selection.h"
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/document/Document.h"
@@ -62,7 +63,7 @@ KACHA_V2_TEST(point_source, 出どころの名前がそろっている)
 {
     std::set<std::string> names;
     for (PointSourceKind kind : {PointSourceKind::MeasuredPoint,
-             PointSourceKind::MeasuredMidpoint, PointSourceKind::CurveCenter,
+             PointSourceKind::MeasuredMidpoint, PointSourceKind::CurveCenter, PointSourceKind::CurvatureCenter,
              PointSourceKind::CurveStart, PointSourceKind::CurveEnd,
              PointSourceKind::CurveMidpoint, PointSourceKind::ControlPoint,
              PointSourceKind::ClosestApproach}) {
@@ -70,6 +71,51 @@ KACHA_V2_TEST(point_source, 出どころの名前がそろっている)
         Require(!name.empty() && name != "不明", "名前がある");
         Require(names.insert(name).second, "重ならない: " + name);
     }
+}
+
+KACHA_V2_TEST(point_source, curvature_center_uses_a_selected_position_and_a_whole_curve_default)
+{
+    using namespace kachakacha::v2;
+    DeterministicIdGenerator ids;
+    const auto bezierId = ids.NextTyped<IdKind::Entity>();
+    const auto bezierSpan = ids.NextTyped<IdKind::Segment>();
+    const auto splineId = ids.NextTyped<IdKind::Entity>();
+    const auto splineSpan = ids.NextTyped<IdKind::Segment>();
+    // (t,t²,0), and the same parabola standing in XZ at a translated origin.
+    const auto bezier = CurveSegment::MakeCubicBezier({{0,0,0},{1./3.,0,0},{2./3.,1./3.,0},{1,1,0}}).Value();
+    const auto spline = CurveSegment::MakeCubicBSpline(
+        {{9,2,5.+2./3.},{10,2,5.-1./3.},{11,2,5.+2./3.},{12,2,5.+11./3.}}).Value();
+    modeling::SnapScene scene;
+    scene.curves = {{bezierId,bezierSpan,bezier}, {splineId,splineSpan,spline}};
+    app::SelectionRef clicked;
+    clicked.entityId = bezierId;
+    clicked.segmentId = bezierSpan;
+    clicked.kind = app::SelectionElementKind::Vertex;
+    clicked.curveParameter = .25;
+    app::SelectionRef whole;
+    whole.entityId = splineId;
+    const auto result = app::SelectedCurveCenterPoints({{bezierId,splineId},{clicked,whole}},scene,{});
+    Require(result.points.size() == 2 && result.undefinedCount == 0, "both selected parabolas yield a center");
+    Require(result.points[0].kind == PointSourceKind::CurvatureCenter, "general center is separately identified");
+    RequireNear(geometry::Distance(result.points[0].positionMm,{-.0625,.6875,0}), 0., 1.e-10,
+        "a point on the curve sets the station, rather than the segment midpoint");
+    RequireNear(geometry::Distance(result.points[1].positionMm,{9.5,2,6.25}), 0., 1.e-10,
+        "a whole spline uses its midpoint in its own 3D coordinates");
+}
+
+KACHA_V2_TEST(point_source, curvature_center_refuses_a_line_inflection_and_stationary_point)
+{
+    using namespace kachakacha::v2;
+    DeterministicIdGenerator ids;
+    const auto a = ids.NextTyped<IdKind::Entity>();
+    const auto b = ids.NextTyped<IdKind::Entity>();
+    const auto c = ids.NextTyped<IdKind::Entity>();
+    modeling::SnapScene scene;
+    scene.curves = {{a, ids.NextTyped<IdKind::Segment>(), CurveSegment::MakeLine({0,0,0},{1,0,0}).Value()},
+        {b, ids.NextTyped<IdKind::Segment>(), CurveSegment::MakeCubicBezier({{0,0,0},{1,1,0},{2,-1,0},{3,0,0}}).Value()},
+        {c, ids.NextTyped<IdKind::Segment>(), CurveSegment::MakeCubicBezier({{0,0,0},{1,1,0},{0,1,0},{1,0,0}}).Value()}};
+    const auto result = app::SelectedCurveCenterPoints({{a,b,c},{}}, scene, {});
+    Require(result.points.empty() && result.undefinedCount == 3, "a center requires regular, nonzero curvature");
 }
 
 KACHA_V2_TEST(point_source, 円の中心から点を作れる)

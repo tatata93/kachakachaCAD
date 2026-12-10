@@ -90,7 +90,7 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 | `wire.meet_lines` | 2線を交点まで | 直線2本 | TransformWire(MeetLines) | AT-WIR-006 |
 | `wire.intersection_points` | 交点に点 | ワイヤー2以上 | 交点ごとに CreatePoint。線は変えない | AT-MEA-005 |
 | `help.copy_diagnostics` | 診断情報をコピー | いつでも | いまの状態を短い文にして貼り板へ。文書は変えない | AT-UIX-011 |
-| `wire.center_points` | 中心に点 | ワイヤー1以上 | 円・円弧の中心に CreatePoint。線は変えない | AT-MEA-005 |
+| `wire.center_points` | 中心に点 | ワイヤーまたは曲線上の位置1以上 | 円・円弧の中心、または選んだ位置で曲線に接する曲率円の中心に CreatePoint。元線を保持 | AT-MEA-005 |
 | `wire.key_points` | 端点と中点に点 | ワイヤー1以上 | 始点・終点・中点に CreatePoint。線は変えない | AT-MEA-005 |
 | `wire.spaced_points` | 曲線に等間隔の点 | 辺を複数選択、間隔mm／等分数、端点有無、向き反転、下見→確定 | 各辺の弧長に沿う座標固定のCreatePointをまとめて1回のUndo。最大1,000点。元線への依存なし。辺をまたがず、閉曲線の重複終点は作らない | AT-MEA-005 |
 | `wire.corner_chamfer` | 角の加工(落とす) | ワイヤー1以上、面取り量、面取りの棚の「この頂点の角だけ」+ 頂点番号 | TransformWire(CornerChamfer、cornerIndex)を線ごとに 1 つ(まとめて 1 回で戻る)。直線どうしの角を全部、または 1 つ | AT-WIR-006 |

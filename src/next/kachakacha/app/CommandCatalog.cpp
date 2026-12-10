@@ -339,7 +339,7 @@ const std::vector<CommandDescriptor>& CommandCatalog()
             {"AT-UIX-011"}},
         {"wire.center_points", "中心に点", CommandMode::Instant, "center_points", "",
             SelectionPredicate::OneOrMoreWires, "ワイヤーを1つ以上選んでください。",
-            "選んだ円・円弧の中心に作図点を作ります。線は変わりません。", true,
+            "円・円弧や、選んだ位置で曲線に接する曲率円の中心に作図点を作ります。", true,
             {"AT-MEA-005"}},
         {"wire.key_points", "端点と中点に点", CommandMode::Instant, "key_points", "",
             SelectionPredicate::OneOrMoreWires, "ワイヤーを1つ以上選んでください。",

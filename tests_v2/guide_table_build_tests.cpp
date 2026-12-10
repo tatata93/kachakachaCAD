@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <string>
 #include <utility>
 
@@ -111,6 +112,59 @@ KACHA_V2_TEST(guide_table_build, split_interval_and_reverse_survive_saved_defini
     Require(geometry::Distance(curve.StartPoint(), {8, 0, 0}) < 1e-8
         && geometry::Distance(curve.EndPoint(), {3, 0, 0}) < 1e-8,
         "区間と向きが同じに戻る");
+}
+
+KACHA_V2_TEST(guide_table_build, saved_planar_arcs_recover_only_unambiguous_line_overruns)
+{
+    using namespace kachakacha::v2;
+    for (const double rightEnd : {18.5, 19.5, 19.0}) {
+        Fixture fixture;
+        const auto outer = CurveSegment::MakeCircularArc(
+            {0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 20, 0, std::numbers::pi).Value();
+        const auto inner = CurveSegment::MakeCircularArc(
+            {0, 0, 0}, {0, 0, 1}, {1, 0, 0}, 19, 0, std::numbers::pi).Value();
+        const auto left = CurveSegment::MakeLine({-20, 0, 0}, {-18.5, 0, 0}).Value();
+        const auto right = CurveSegment::MakeLine({20, 0, 0}, {rightEnd, 0, 0}).Value();
+
+        GuideTable saved;
+        saved.method = GuideSurfaceMethod::PlanarBoundary;
+        modeling::GuideTableRow row;
+        row.role = ChainRole::OuterBoundary;
+        row.sourceWireIds = {fixture.AddCurve(outer, "outer"), fixture.AddCurve(left, "left"),
+            fixture.AddCurve(inner, "inner"), fixture.AddCurve(right, "right")};
+        row.segments = {outer, left, geometry::ReverseCurve(inner).Value(),
+            geometry::ReverseCurve(right).Value()};
+        saved.rows.push_back(row);
+        const auto scene = fixture.Scene();
+        const auto definition = DefinitionFromGuideTable(saved, scene, 1.0e-6);
+        Require(definition.HasValue(), "full line references are saved");
+        const auto reopened = GuideTableFromDefinition(fixture.document, {}, definition.Value());
+        Require(reopened.HasValue(), "hidden inputs are read from their saved features");
+
+        const auto& curves = reopened.Value().rows.front().segments;
+        if (rightEnd > 19.0) {
+            Require(geometry::Distance(curves[1].EndPoint(), left.EndPoint()) < 1.0e-9,
+                "a real gap elsewhere leaves the original boundary intact");
+            Require(geometry::Distance(curves[3].StartPoint(), right.EndPoint()) < 1.0e-9,
+                "the short line is never extended across a gap");
+            continue;
+        }
+        Require(geometry::Distance(curves[1].EndPoint(), inner.EndPoint()) < 1.0e-9,
+            "the left overrun ends at the inner arc");
+        Require(geometry::Distance(curves[3].StartPoint(), inner.StartPoint()) < 1.0e-9,
+            "the opposite line is restored in the directed loop");
+        Require(curves[0].Radius() == 20 && curves[2].Radius() == 19, "radii are unchanged");
+        const auto& tolerance = fixture.document.Snapshot().settings.tolerance;
+        const auto request = modeling::ToGuideSurfaceRequest(reopened.Value(), tolerance);
+        Require(request.HasValue()
+                && modeling::AnalyzeGuideSurfaceRequest(request.Value(), tolerance).HasValue(),
+            "the recovered contour passes normal planar guide analysis");
+        const auto originalLeft = GuideSelectionOf(fixture.document, {}, row.sourceWireIds[1]);
+        Require(originalLeft && geometry::Distance(originalLeft->segments[0].EndPoint(),
+                left.EndPoint()) < 1.0e-9, "the document still has the full source line");
+        Require(definition.Value().chains[0].segments[1].endParameter == 1.0,
+            "the stored reference interval still covers the full wire");
+    }
 }
 
 KACHA_V2_TEST(guide_table_build, reversed_spline_boundary_ranges_keep_the_source_reference)

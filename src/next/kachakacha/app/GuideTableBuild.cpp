@@ -93,6 +93,62 @@ GuideTableDraft AutoSectionTable(const document::Document& document,
 
 namespace {
 
+// A saved full-length line may extend past the endpoint of its adjacent arc.
+// Recover the common interval on a copy of the boundary. The source line and
+// the stored references still represent the user's full-length wire.
+void RestorePlanarLineOverruns(GuideTable& table, double toleranceMm)
+{
+    using geometry::CurveKind;
+    using geometry::Distance;
+    using geometry::Dot;
+    if (table.method != GuideSurfaceMethod::PlanarBoundary) return;
+
+    for (auto& row : table.rows) {
+        const auto& source = row.segments;
+        if ((row.role != ChainRole::OuterBoundary && row.role != ChainRole::HoleBoundary)
+            || source.size() < 3) continue;
+
+        std::vector<geometry::CurveSegment> boundary;
+        for (std::size_t i = 0; i < source.size(); ++i) {
+            const auto& line = source[i];
+            const auto& previous = source[(i + source.size() - 1) % source.size()];
+            const auto& next = source[(i + 1) % source.size()];
+            if (line.Kind() != CurveKind::Line || previous.Kind() != CurveKind::CircularArc
+                || next.Kind() != CurveKind::CircularArc) continue;
+
+            const auto start = line.StartPoint();
+            const auto end = line.EndPoint();
+            const auto direction = end - start;
+            const auto junctionBefore = previous.EndPoint();
+            const auto junctionAfter = next.StartPoint();
+            const bool startJoined = Distance(start, junctionBefore) <= toleranceMm;
+            const bool endJoined = Distance(end, junctionAfter) <= toleranceMm;
+            if (startJoined == endJoined) continue;
+
+            const auto junction = startJoined ? junctionAfter : junctionBefore;
+            const double position = Dot(junction - start, direction) / direction.LengthSquared();
+            if (!(position > 0.0 && position < 1.0)
+                || Distance(start + direction * position, junction) > toleranceMm
+                || Distance(junction, startJoined ? start : end) <= toleranceMm) continue;
+
+            const auto shortened = geometry::CurveSegment::MakeLine(
+                startJoined ? start : junction, endJoined ? end : junction);
+            if (!shortened.HasValue()) continue;
+            if (boundary.empty()) boundary = source;
+            boundary[i] = shortened.Value();
+        }
+
+        if (boundary.empty()) continue;
+        bool closed = true;
+        auto previousEnd = boundary.back().EndPoint();
+        for (const auto& curve : boundary) {
+            closed = closed && Distance(previousEnd, curve.StartPoint()) <= toleranceMm;
+            previousEnd = curve.EndPoint();
+        }
+        if (closed) row.segments = std::move(boundary);
+    }
+}
+
 bool MatchesPlanarHoleRows(const GuideTable& table, const detail::PlanarBoundaryAlignment& alignment,
     const geometry::GeometryTolerance& tolerance)
 {
@@ -250,6 +306,7 @@ Result<GuideTable> GuideTableFromDefinition(const document::Document& document,
         }
     }
     RestorePlanarHoleAlignment(table, document.Snapshot().settings.tolerance);
+    RestorePlanarLineOverruns(table, document.Snapshot().settings.tolerance.modelLinearMm);
     return Result<GuideTable>::Success(std::move(table));
 }
 

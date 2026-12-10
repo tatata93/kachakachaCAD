@@ -29,6 +29,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepLib.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_Circle.hxx>
@@ -966,6 +967,30 @@ KACHA_V2_TEST(kernel_export, step_boundary_verification_requires_every_original_
     changed.locatedEdge = original;
     indexed.erase(indexed.begin());
     Require(!detail::VerifyStepBoundaryEdges(reader, restored, indexed), "a missing boundary cannot pass");
+}
+
+KACHA_V2_TEST(kernel_export, step_offset_seam_diagnosis_uses_only_the_trimmed_face)
+{
+    namespace detail = kachakacha::v2::kernel::detail;
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 2);
+    for (int u=1; u<=3; ++u) {
+        for (int v=1; v<=2; ++v) poles(u, v) = gp_Pnt(u-1., v-1., u==3 ? 1. : 0.);
+    }
+    NCollection_Array1<double> uKnots(1, 3), vKnots(1, 2);
+    NCollection_Array1<int> uMultiplicities(1, 3), vMultiplicities(1, 2);
+    uKnots(1)=0.; uKnots(2)=1.; uKnots(3)=2.;
+    vKnots(1)=0.; vKnots(2)=1.;
+    uMultiplicities(1)=2; uMultiplicities(2)=1; uMultiplicities(3)=2;
+    vMultiplicities(1)=2; vMultiplicities(2)=2;
+    const occ::handle<Geom_Surface> basis = new Geom_BSplineSurface(poles, uKnots, vKnots,
+        uMultiplicities, vMultiplicities, 1, 1);
+    const occ::handle<Geom_Surface> legacy = new Geom_OffsetSurface(basis, .3, true);
+    const auto crossing = BRepBuilderAPI_MakeFace(legacy, .1, 1.9, .1, .9, 1e-6).Face();
+    const auto away = BRepBuilderAPI_MakeFace(legacy, .1, .9, .1, .9, 1e-6).Face();
+    const auto gap = detail::MeasureNativeOffsetSeamGap(crossing);
+    Require(gap && std::abs(*gap - .3 * std::sqrt(2. - std::sqrt(2.))) < 1e-6,
+        "the active crease gap equals the difference of the two displaced normals");
+    Require(!detail::MeasureNativeOffsetSeamGap(away), "a crease outside the trim is irrelevant");
 }
 
 KACHA_V2_TEST(kernel_export, legacy_offset_refusal_preserves_original)

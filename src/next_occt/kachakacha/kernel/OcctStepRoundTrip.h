@@ -33,6 +33,9 @@ std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,
 bool VerifyStepBoundaryEdges(STEPControl_Reader& reader, const TopoDS_Shape& imported,
     const StepSourceEdges& original);
 
+// Returns a measured gap at an active internal offset seam, when found.
+std::optional<double> MeasureNativeOffsetSeamGap(const TopoDS_Shape& solid);
+
 // Bounds the continuous 3D separation of two corresponding trimmed curves.
 std::optional<double> StepEdgeDistanceBound(const TopoDS_Edge& original,
     const TopoDS_Edge& imported, double budgetMm);

@@ -873,9 +873,18 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 if (const auto uncertainty = NativeOffsetStepUncertainty(source.solids.front()))
                     content = CheckedStepText(shapes, false, source, reason, StepRealPrecision::Default, uncertainty);
             }
-            if (!content || content->empty()) return Result<std::string>::Failure(base::MakeError(
-            "EXP-P003","STEPを再読込すると立体の形または閉鎖性が変わります。",
-            "このSTEPは保存しません。元のKCDを保ち、形状を整理するかSTLを選んでください。 "+reason));
+            if (!content || content->empty()) {
+                for (std::size_t i=0; i<source.solids.size(); ++i) {
+                    const auto gap = detail::MeasureNativeOffsetSeamGap(source.solids[i]);
+                    if (!gap) continue;
+                    reason += " " + std::to_string(i+1) + "番目の立体の厚み面で、継ぎ目に約"
+                        + std::to_string(*gap) + " mmの隙間を測定しました。";
+                    break;
+                }
+                return Result<std::string>::Failure(base::MakeError(
+                    "EXP-P003","STEPを再読込すると立体の形または閉鎖性が変わります。",
+                    "このSTEPは保存しません。元のKCDを保ち、形状を整理するかSTLを選んでください。 "+reason));
+            }
         }
         CacheStep(key, *content);
         return Result<std::string>::Success(std::move(*content));

@@ -4,14 +4,18 @@
 #include "kachakacha/kernel/OcctSolidTopology.h"
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
+#include <Geom_BSplineSurface.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_Ellipse.hxx>
 #include <Geom_Line.hxx>
+#include <Geom_OffsetSurface.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <GeomConvert.hxx>
 #include <GeomConvert_BSplineCurveToBezierCurve.hxx>
@@ -326,6 +330,69 @@ bool VerifyStepBoundaryEdges(STEPControl_Reader& reader, const TopoDS_Shape& imp
             || !StepEdgeDistanceBound(captured->locatedEdge, edge, budget)) return false;
     }
     return true;
+}
+
+std::optional<double> MeasureNativeOffsetSeamGap(const TopoDS_Shape& solid)
+{
+    double largest = 0.;
+    for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
+        try {
+            const auto face = TopoDS::Face(faces.Current().Oriented(TopAbs_FORWARD));
+            const auto offset = occ::down_cast<Geom_OffsetSurface>(BRep_Tool::Surface(face));
+            if (offset.IsNull()) continue;
+            const auto basis = occ::down_cast<Geom_BSplineSurface>(offset->BasisSurface());
+            if (basis.IsNull() || basis->Continuity() != GeomAbs_C0
+                || basis->IsUPeriodic() || basis->IsVPeriodic()) continue;
+            double u0, u1, v0, v1, tu0, tu1, tv0, tv1;
+            basis->Bounds(u0, u1, v0, v1);
+            BRepTools::UVBounds(face, tu0, tu1, tv0, tv1);
+            for (const bool alongU : {true, false}) {
+                const int first = alongU ? basis->FirstUKnotIndex() : basis->FirstVKnotIndex();
+                const int last = alongU ? basis->LastUKnotIndex() : basis->LastVKnotIndex();
+                const int degree = alongU ? basis->UDegree() : basis->VDegree();
+                const auto knot = [&](int index) { return alongU ? basis->UKnot(index) : basis->VKnot(index); };
+                const auto point = [&](double across, double at) {
+                    return alongU ? gp_Pnt2d(at, across) : gp_Pnt2d(across, at);
+                };
+                const double low = alongU ? std::max(v0, tv0) : std::max(u0, tu0);
+                const double high = alongU ? std::min(v1, tv1) : std::min(u1, tu1);
+                if (!(high > low)) continue;
+                for (int i = first + 1; i < last; ++i) {
+                    const int multiplicity = alongU ? basis->UMultiplicity(i) : basis->VMultiplicity(i);
+                    const double at = knot(i);
+                    if (multiplicity < degree
+                        || !(at > (alongU ? tu0 : tv0) && at < (alongU ? tu1 : tv1))) continue;
+                    const double previous = knot(i - 1), next = knot(i + 1);
+                    const double inset = .001 * std::min(at - previous, next - at);
+                    if (inset <= Precision::PConfusion()) continue;
+                    const auto left = occ::down_cast<Geom_BSplineSurface>(basis->Copy());
+                    const auto right = occ::down_cast<Geom_BSplineSurface>(basis->Copy());
+                    if (alongU) {
+                        left->Segment(previous, at, v0, v1);
+                        right->Segment(at, next, v0, v1);
+                    } else {
+                        left->Segment(u0, u1, previous, at);
+                        right->Segment(u0, u1, at, next);
+                    }
+                    const Geom_OffsetSurface before(left, offset->Offset());
+                    const Geom_OffsetSurface after(right, offset->Offset());
+                    for (const double fraction : {.1, .3, .5, .7, .9}) {
+                        const double across = std::lerp(low, high, fraction);
+                        if (BRepClass_FaceClassifier(face, point(across, at - inset), Precision::PConfusion()).State() != TopAbs_IN
+                            || BRepClass_FaceClassifier(face, point(across, at + inset), Precision::PConfusion()).State() != TopAbs_IN)
+                            continue;
+                        const auto uv = point(across, at);
+                        const double gap = before.Value(uv.X(), uv.Y()).Distance(after.Value(uv.X(), uv.Y()));
+                        if (std::isfinite(gap)) largest = std::max(largest, gap);
+                    }
+                }
+            }
+        } catch (const Standard_Failure&) {
+            // This optional diagnostic cannot replace the primary export error.
+        }
+    }
+    if (largest > kMaxRecoveryToleranceMm) return largest;
+    return std::nullopt;
 }
 
 std::optional<double> MeasureCertifiedStepVolume(STEPControl_Reader& reader,

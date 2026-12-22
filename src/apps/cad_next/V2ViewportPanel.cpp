@@ -77,7 +77,10 @@ kachakacha::v2::view::ViewGadgetLayout V2Viewport::ViewGadgets() const
     const QPointF center = NavigatorCenter();
     auto layout = kachakacha::v2::view::BuildViewGadgets(center.x(), center.y(),
         kachakacha::v2::view::kNavigatorScalePx, orientation_);
-    if(!layout.gadgets.empty())CompactNavigator(layout,center,height()<278 || width()<218);
+    // With both docks open the lower orbit buttons can cover the exact
+    // drawing centre. Use the compact top row in this range as well.
+    const bool narrow = width() < 440 && height() < 560;
+    if (!layout.gadgets.empty()) CompactNavigator(layout,center,narrow || height()<278 || width()<218);
     // はみ出していたら寄せる。入らなければ空にして、出さない判断をここで済ませる。
     if (!kachakacha::v2::view::FitViewGadgetsIntoScreen(layout,
             static_cast<double>(width()), static_cast<double>(height()))) {

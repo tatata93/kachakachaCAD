@@ -498,6 +498,17 @@ bool V2MainWindow::FreezeWithDefinition(
         session_->GetDocument(), "固定(" + stateName + ")");
     // 持ち上げ 0 で取る。画面では帯を離して見せるが、固定するのは本当の位置。
     const auto rails = kachakacha::v2::app::FoldedRailsOf(definition, evaluated, 0.0);
+    // A flat view can hide a fold. Retain stations needed at full assembly
+    // as well as the current pose, including the points around each window.
+    const auto assembledRails = [&] {
+        if (evaluated.materialPanels.empty()) return decltype(rails){};
+        auto target = definition;
+        target.masterPercent = 100;
+        target.creaseProgress.clear();
+        target.bandProgress.clear();
+        return kachakacha::v2::app::FoldedRailsOf(target, evaluated, 0.0);
+    }();
+    const double tolerance = session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm;
     auto sourceShapes = guideShapes_;
     sourceShapes.insert(partShapes_.begin(), partShapes_.end());
     const auto selected=SelectedPartNumbers();
@@ -508,8 +519,31 @@ bool V2MainWindow::FreezeWithDefinition(
             const auto loops=V2MaterialLoops(material,rails);
             const auto label=modelName+" 部材"+std::to_string(material.panelIndex+1)+" ("+stateName+")";
             std::vector<kachakacha::v2::geometry::CurveSegment> edges;
-            for(std::size_t loop=0;loop<loops.size();++loop){const auto curves=V2MaterialCurves(loops[loop],true,session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm);
-                if(curves.empty()||AddPlainWire(curves,(label+(loop?" 窓":" 外周")).c_str()).IsNil())return false;
+            const auto assembled = V2MaterialLoops(material, assembledRails);
+            for (std::size_t loop=0; loop<loops.size(); ++loop) {
+                if (loop>=assembled.size() || loops[loop].size()!=assembled[loop].size()) {
+                    SetStatus(QStringLiteral("組立状態と現在の輪郭の対応点を確認できません。"));
+                    return false;
+                }
+                V2RailPoints current, target;
+                for (std::size_t i=0; i<loops[loop].size(); ++i) {
+                    if (!current.empty() && Distance(current.back(),loops[loop][i])<=tolerance*1.001
+                        && Distance(target.back(),assembled[loop][i])<=tolerance*1.001) continue;
+                    current.push_back(loops[loop][i]);
+                    target.push_back(assembled[loop][i]);
+                }
+                if (current.size()<3) return false;
+                if (Distance(current.front(),current.back())<=tolerance*1.001
+                    && Distance(target.front(),target.back())<=tolerance*1.001) {
+                    current.pop_back();
+                    target.pop_back();
+                }
+                current.push_back(current.front());
+                target.push_back(target.front());
+                const auto points = V2PairedRailPoints(current,target).first;
+                const auto curves = PolylineOf(points);
+                if (curves.size()<3 || curves.size()+1!=points.size()
+                    || AddPlainWire(curves,(label+(loop?" 窓":" 外周")).c_str(),false).IsNil()) return false;
                 edges.insert(edges.end(),curves.begin(),curves.end());++wires;
             }
             if(freezeOutput_==FreezeOutput::WiresOnly)continue;

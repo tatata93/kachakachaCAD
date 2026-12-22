@@ -927,7 +927,11 @@ bool DimensionPausedTree(V2MainWindow& w) {
 bool DimensionRoute(V2MainWindow& w,int mode,bool tree) {
     if(!Fixture(w)||!Ribbon(w,"dimension.open"))return false;
     auto* combo=w.findChild<QComboBox*>("dimensionKind");
-    if(!combo||combo->count()!=9||!Choose(combo,combo->itemText(mode)))return false;
+    if (!combo || combo->count()!=12
+        || combo->itemText(9)!=QStringLiteral("選択間の距離を変更")
+        || combo->itemText(10)!=QStringLiteral("2線分の角度を変更")
+        || combo->itemText(11)!=QStringLiteral("3点の角度を変更")
+        || !Choose(combo,combo->itemText(mode))) return false;
     for(int role=0;role<(mode>=5?2:1);++role) {
         const std::string alias=mode==3||mode==4?"circle":role?"lineB":"lineA";
         if(!Press(w.findChild<QPushButton*>(QStringLiteral("dimensionPickRole%1").arg(role))))return false;

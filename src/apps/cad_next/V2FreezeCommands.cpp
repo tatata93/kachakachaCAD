@@ -59,6 +59,55 @@ BandRailWires AddBandRailWires(V2MainWindow& window,
         window.AddPlainWire(top, (label + " 上").c_str(), compactRails)};
 }
 
+// A flat view can hide a fold. Keep stations that are required at full
+// assembly as well as the current pose, including the edges of windows.
+std::vector<V2RailPoints> AssembledMaterialRails(
+    const kachakacha::v2::domain::CreateFabricationModelDefinition& definition,
+    const kachakacha::v2::app::FabricationEvaluation& evaluated)
+{
+    if (evaluated.materialPanels.empty()) return {};
+    auto target = definition;
+    target.masterPercent = 100;
+    target.creaseProgress.clear();
+    target.bandProgress.clear();
+    return kachakacha::v2::app::FoldedRailsOf(target, evaluated, 0.0);
+}
+
+V2RailPoints CorrespondingBoundary(const V2RailPoints& loop,
+    const std::vector<V2RailPoints>& assembled, std::size_t index, double tolerance)
+{
+    if (index >= assembled.size() || loop.size() != assembled[index].size()) return {};
+    const auto& reference = assembled[index];
+    V2RailPoints current, target;
+    for (std::size_t i=0; i<loop.size(); ++i) {
+        if (!current.empty() && Distance(current.back(),loop[i])<=tolerance*1.001
+            && Distance(target.back(),reference[i])<=tolerance*1.001) continue;
+        current.push_back(loop[i]);
+        target.push_back(reference[i]);
+    }
+    if (current.size()<3) return {};
+    if (Distance(current.front(),current.back())<=tolerance*1.001
+        && Distance(target.front(),target.back())<=tolerance*1.001) {
+        current.pop_back();
+        target.pop_back();
+    }
+    current.push_back(current.front());
+    target.push_back(target.front());
+    return V2PairedRailPoints(current,target).first;
+}
+
+bool AddBandEnds(V2MainWindow& window, const V2RailPoints& lower, const V2RailPoints& upper,
+    const std::string& label, int& wires)
+{
+    for (const auto ends : {std::pair{lower.front(), upper.front()}, std::pair{lower.back(), upper.back()}}) {
+        const auto edge = kachakacha::v2::geometry::CurveSegment::MakeLine(ends.first, ends.second);
+        if (!edge.HasValue()) continue;
+        if (window.AddPlainWire({edge.Value()}, (label+" 短辺").c_str()).IsNil()) return false;
+        ++wires;
+    }
+    return true;
+}
+
 // Carry the source face's oriented side through the rigid folding of each band.
 // The geometric rail normal alone is insufficient: split axes can reverse it.
 kachakacha::v2::geometry::Vector3 FrozenBandNormal(
@@ -491,23 +540,12 @@ bool V2MainWindow::FreezeWithDefinition(
     const std::string& stateName, int& wires, int& surfaces, int& parts)
 {
     using kachakacha::v2::fabrication::FreezeOutput;
-    wires = 0;
-    surfaces = 0;
-    parts = 0;
+    wires = surfaces = parts = 0;
     kachakacha::v2::document::Document::Transaction transaction(
         session_->GetDocument(), "固定(" + stateName + ")");
     // 持ち上げ 0 で取る。画面では帯を離して見せるが、固定するのは本当の位置。
     const auto rails = kachakacha::v2::app::FoldedRailsOf(definition, evaluated, 0.0);
-    // A flat view can hide a fold. Retain stations needed at full assembly
-    // as well as the current pose, including the points around each window.
-    const auto assembledRails = [&] {
-        if (evaluated.materialPanels.empty()) return decltype(rails){};
-        auto target = definition;
-        target.masterPercent = 100;
-        target.creaseProgress.clear();
-        target.bandProgress.clear();
-        return kachakacha::v2::app::FoldedRailsOf(target, evaluated, 0.0);
-    }();
+    const auto assembledRails = AssembledMaterialRails(definition, evaluated);
     const double tolerance = session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm;
     auto sourceShapes = guideShapes_;
     sourceShapes.insert(partShapes_.begin(), partShapes_.end());
@@ -521,26 +559,11 @@ bool V2MainWindow::FreezeWithDefinition(
             std::vector<kachakacha::v2::geometry::CurveSegment> edges;
             const auto assembled = V2MaterialLoops(material, assembledRails);
             for (std::size_t loop=0; loop<loops.size(); ++loop) {
-                if (loop>=assembled.size() || loops[loop].size()!=assembled[loop].size()) {
+                const auto points = CorrespondingBoundary(loops[loop], assembled, loop, tolerance);
+                if (points.empty()) {
                     SetStatus(QStringLiteral("組立状態と現在の輪郭の対応点を確認できません。"));
                     return false;
                 }
-                V2RailPoints current, target;
-                for (std::size_t i=0; i<loops[loop].size(); ++i) {
-                    if (!current.empty() && Distance(current.back(),loops[loop][i])<=tolerance*1.001
-                        && Distance(target.back(),assembled[loop][i])<=tolerance*1.001) continue;
-                    current.push_back(loops[loop][i]);
-                    target.push_back(assembled[loop][i]);
-                }
-                if (current.size()<3) return false;
-                if (Distance(current.front(),current.back())<=tolerance*1.001
-                    && Distance(target.front(),target.back())<=tolerance*1.001) {
-                    current.pop_back();
-                    target.pop_back();
-                }
-                current.push_back(current.front());
-                target.push_back(target.front());
-                const auto points = V2PairedRailPoints(current,target).first;
                 const auto curves = PolylineOf(points);
                 if (curves.size()<3 || curves.size()+1!=points.size()
                     || AddPlainWire(curves,(label+(loop?" 窓":" 外周")).c_str(),false).IsNil()) return false;
@@ -575,18 +598,9 @@ bool V2MainWindow::FreezeWithDefinition(
             return false;
         }
         const auto bottom = paired.bottom, top = paired.top;
-        if (bottom.IsNil() || top.IsNil()) {
-            return false;
-        }
+        if (bottom.IsNil() || top.IsNil()) return false;
         wires += 2;
-        for (const auto ends : {std::pair{rails[band].front(),rails[band+1].front()},
-                                std::pair{rails[band].back(),rails[band+1].back()}}) {
-            const auto edge=PolylineOf({ends.first,ends.second});
-            if (!edge.empty()) {
-                if(AddPlainWire(edge,(label+" 短辺").c_str()).IsNil()) { return false; }
-                ++wires;
-            }
-        }
+        if (!AddBandEnds(*this, rails[band], rails[band+1], label, wires)) return false;
         if (freezeOutput_ == FreezeOutput::WiresOnly) {
             continue;
         }
@@ -601,9 +615,7 @@ bool V2MainWindow::FreezeWithDefinition(
         const auto point = (rails[band][mid] + rails[band+1][mid]
             + rails[band][mid+1] + rails[band+1][mid+1]) * .25;
         const auto surfaceId = CreateGuideSurfaceFromWires({bottom, top}, label + " 近似面", point, normal);
-        if (surfaceId.IsNil()) {
-            return false;
-        }
+        if (surfaceId.IsNil()) return false;
         ++surfaces;
         if (freezeOutput_ == FreezeOutput::PartsOnly || freezeOutput_ == FreezeOutput::Both) {
             // 部品: その面に板厚を付ける。

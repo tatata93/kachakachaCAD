@@ -6,6 +6,7 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctTessellate.h"
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
@@ -221,6 +222,51 @@ auto Limit(double z,double x0=-1,double x1=11)
     return kernel::StoreShape(BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,z),gp_Dir(0,0,1)),x0,x1,-1,9).Shape());
 }
 }
+KACHA_V2_TEST(kernel_plane_closure, CornerFoldKeepsBothSheetsInTheUnion)
+{
+    // x=10u, y=10v, z=10(v²/2 + uv - .2v). Along Y the two
+    // branches overlap only for u<.2 and -5(.2-u)² < z < 0.
+    NCollection_Array2<gp_Pnt> poles(1,3,1,3);
+    for(int i=0;i<3;++i)for(int j=0;j<3;++j) {
+        const double u=i*.5,v=j*.5;
+        poles.SetValue(i+1,j+1,gp_Pnt(10*u,10*v,10*((j==2?.5:0.)+u*v-.2*v)));
+    }
+    const occ::handle<Geom_BezierSurface> patch=new Geom_BezierSurface(poles);
+    const auto original=BRepBuilderAPI_MakeFace(patch,1.e-7).Face();
+    const auto source=kernel::StoreShape(original);
+    const auto before=kernel::CaptureOutputShape(source);
+    // Projected area 80 + 2/15. Separation of the two roots is
+    // 20*sqrt((.2-u)^2+z/5), at most 4. Its integral is 4/15.
+    for(double distance:{5.,-5.}) {
+        const auto made=kernel::BuildSurfaceExtrude(source,{0,1,0},0,distance,{});
+        Require(made.HasValue(),made.FirstSummaryJa()+" "+made.FirstDetailsJa());
+        Require(made.Value().parts.size()==1,"fold produces one solid");
+        RequireNear(made.Value().totalVolumeMm3,5*(80.+2./15)+4./15,1.e-5,"overlap counted once");
+        Require(made.FirstDiagnostic().code=="THK-010" && made.FirstDetailsJa().find("RMS")!=std::string::npos,
+            "measured contour deviation accompanies the fold warning");
+        const auto check=kernel::CheckSolidForExport(made.Value().parts.front().handle,1.e-6);
+        Require(check.HasValue() && check.Value().Ok(),"closed folded material");
+    }
+    Require(kernel::CaptureOutputShape(source).Value()==before.Value(),"source unchanged after fold");
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_plane_closure, SeparatedStopBoundsMeshAndRejectsTangentMotion)
+{
+    const auto source=kernel::StoreShape(ParabolicTop());
+    auto request=ToPlane();
+    request.targetPlane.origin.z=-28.;
+    const auto made=kernel::BuildExtrudeToFace(request,source,{},{});
+    CheckClosed(made,80*(28+8/6.));
+    const auto mesh=kernel::BuildShapeMesh(made.Value().parts.front().handle);
+    Require(mesh.HasValue() && !mesh.Value().triangles.empty(),"display and output mesh exists");
+    for(const auto& triangle:mesh.Value().triangles)for(const auto& p:triangle.points)
+        Require(p.z>=-28.-1.e-6,"no side triangles below the stop plane");
+    const auto tangent=kernel::BuildSurfaceExtrude(Limit(0),{1,1,0},0,.3,{});
+    Require(!tangent.HasValue() && tangent.FirstDiagnostic().code=="EXT-007","tangent motion has no thickness");
+    kernel::ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_plane_closure, DirectionalTrimmedSource)
 {
     const auto source=kernel::StoreShape(ParabolicTop(true));

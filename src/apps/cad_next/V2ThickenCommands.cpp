@@ -90,8 +90,15 @@ ThicknessPlacement EffectivePlacement(ThicknessPlacement placement, bool reverse
     return placement == ThicknessPlacement::Outside ? ThicknessPlacement::Inside : ThicknessPlacement::Outside;
 }
 
-QString ConfirmationText(const char* label,std::size_t count,const kachakacha::v2::app::ThickenPreviewOutcome& outcome)
+QString ConfirmationText(const char* label,std::size_t count,const kachakacha::v2::app::ThickenPreviewOutcome& outcome,
+    bool toPlane,bool directed)
 {
+    if(directed)
+        return QStringLiteral("%1　%2 部品を作りました。体積の合計 %3 mm³。")
+            .arg(QString::fromUtf8(label)).arg(outcome.count).arg(outcome.volumeMm3,0,'g',6);
+    if(toPlane)
+        return QStringLiteral("%1　%2 部品を作りました。軸方向の範囲 %3 mm、体積の合計 %4 mm³。")
+            .arg(QString::fromUtf8(label)).arg(outcome.count).arg(outcome.thicknessMm,0,'f',3).arg(outcome.volumeMm3,0,'g',6);
     if(outcome.corrected)return QStringLiteral("厚み: 反対面を補正しました。法線厚み（対応点・標本）%1〜%2 mm、位置ずれ最大 %3 mm / RMS（最大部材）%4 mm。")
         .arg(outcome.normalThicknessMinMm,0,'f',3).arg(outcome.normalThicknessMaxMm,0,'f',3)
         .arg(outcome.maxOffsetDeviationMm,0,'f',3).arg(outcome.rmsOffsetDeviationMm,0,'f',3);
@@ -604,9 +611,13 @@ void V2MainWindow::RefreshThickenDock()
         ? QStringLiteral("境界ワイヤーを生成します。ソリッドは保存しません。")
         : thickenDock_->OutputMode()==kachakacha::v2::app::SolidOutputMode::Both
         ? QStringLiteral("ソリッドと独立した境界ワイヤーを生成します。") : QStringLiteral("ソリッドのみを生成します。"));
-    if (thicken_->input.direction)
-        lines.push_back(QStringLiteral("指定方向へ平行に伸ばし、形状を独立保存します。曲面の法線厚みは位置により変わります。"));
-    if (!thicken_->input.toPlane) lines.push_back(thicken_->input.placement == ThicknessPlacement::Inside
+    if (thicken_->input.direction) {
+        const bool inside=!thicken_->input.toPlane && thicken_->input.placement==ThicknessPlacement::Inside;
+        const bool both=!thicken_->input.toPlane && thicken_->input.placement==ThicknessPlacement::Centered;
+        const auto axis=*thicken_->input.direction * (inside!=thicken_->reverseNormal ? -1. : 1.);
+        lines.push_back(QStringLiteral("%1 (%2, %3, %4) に平行に伸ばし、独立保存します。曲面の法線厚みは位置により変わります。")
+            .arg(both ? QStringLiteral("両方向 ±") : QStringLiteral("移動方向")).arg(axis.x).arg(axis.y).arg(axis.z));
+    } else if (!thicken_->input.toPlane) lines.push_back(thicken_->input.placement == ThicknessPlacement::Inside
         ? QStringLiteral("元の面を外面に固定します。矢印は材料が増える側を示します。")
         : thicken_->input.placement == ThicknessPlacement::Outside
         ? QStringLiteral("元の面を内面に固定します。矢印は材料が増える側を示します。")
@@ -858,10 +869,7 @@ void V2MainWindow::ConfirmThicken()
     if(outputMode==kachakacha::v2::app::SolidOutputMode::WiresOnly) {
         SetStatus(QStringLiteral("厚み: 出来上がりの境界ワイヤーを生成しました。"));return;
     }
-    if (directed || toPlane)
-        SetStatus(QStringLiteral("%1　%2 部品を作りました。体積の合計 %3 mm³。")
-            .arg(QString::fromUtf8(label)).arg(outcome.count).arg(outcome.volumeMm3,0,'g',6));
-    else SetStatus(ConfirmationText(label,surfaces.size(),outcome));
+    SetStatus(ConfirmationText(label,surfaces.size(),outcome,toPlane,directed));
     for(const auto& [handle,notes]:warnings)if(!notes.empty())ReportDiagnostics(notes);
 }
 

@@ -6,7 +6,34 @@
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
+#include "kachakacha/kernel/OcctExtrudeWires.h"
 #include <BRepTools.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include <BRepClass_FaceClassifier.hxx>
+#include <BRepBuilderAPI_MakeEdge.hxx>
+#include <BRepBuilderAPI_Transform.hxx>
+#include <BRepPrimAPI_MakeHalfSpace.hxx>
+#include <BRepLib.hxx>
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Pln.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Trsf.hxx>
+#include <gp_Pnt2d.hxx>
+#include <gp_Dir2d.hxx>
+#include <gp_Vec2d.hxx>
+#include <TopoDS_Shape.hxx>
+#include <TopoDS_Face.hxx>
+#include <BRepGProp.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
+#include <GProp_GProps.hxx>
+#include <Geom2dAPI_Interpolate.hxx>
+#include <Geom2d_BSplineCurve.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <NCollection_HArray1.hxx>
+#include <TopoDS_Solid.hxx>
+#include <numeric>
 #include <BRep_Tool.hxx>
 #include <BRep_Builder.hxx>
 #include <Geom_BezierCurve.hxx>
@@ -112,6 +139,133 @@ std::optional<std::vector<double>> CriticalParameters(occ::handle<Geom_Curve> cu
     return roots;
 }
 
+// An apparent contour may run between two adjacent edges of a freeform
+// patch. Trace n(u,v).travel = 0 on the original support. This is used only
+// after an ordinary prism failed. Do not infer material from display facets.
+struct CornerContour {
+    occ::handle<Geom_Surface> support;
+    gp_Vec axis;
+    gp_Pnt2d corner;
+    double du, dv;
+
+    double Slope(double u,double v) const
+    {
+        gp_Pnt point;
+        gp_Vec a,b;
+        support->D1(u,v,point,a,b);
+        return a.Crossed(b).Dot(axis);
+    }
+
+    // Find the first sign change measured from the corner. Zero at the
+    // corner alone or a tangent without a change of side is not a fold.
+    std::optional<double> Crossing(double dx,double dy,double last) const
+    {
+        const auto value=[&](double t){return Slope(corner.X()+t*dx,corner.Y()+t*dy);};
+        const double start=value(0);
+        if (!std::isfinite(start) || std::abs(start)<=1.e-12) return {};
+        double low=0;
+        for (int i=1;i<=64;++i) {
+            double high=last*i/64.;
+            if (value(high)*start>=0) {low=high;continue;}
+            for (int j=0;j<54;++j) {
+                const auto mid=std::midpoint(low,high);
+                if (value(mid)*start>0) low=mid;
+                else high=mid;
+            }
+            return std::midpoint(low,high);
+        }
+        return {};
+    }
+
+    std::optional<gp_Pnt2d> Point(double t) const
+    {
+        const double dx=(1.-t)*du, dy=t*dv;
+        const auto h=Crossing(dx,dy,2.);
+        if (!h) return {};
+        return gp_Pnt2d(corner.X()+dx*(*h),corner.Y()+dy*(*h));
+    }
+
+    occ::handle<Geom2d_Curve> Trace(double tolerance,int count,double& maximum,double& rms) const
+    {
+        occ::handle<NCollection_HArray1<gp_Pnt2d>> points=new NCollection_HArray1<gp_Pnt2d>(1,count);
+        occ::handle<NCollection_HArray1<double>> parameters=new NCollection_HArray1<double>(1,count);
+        for(int i=1;i<=count;++i) {
+            const double t=(i-1.)/(count-1);
+            const auto p=Point(t);
+            if (!p) return {};
+            points->SetValue(i,*p);
+            parameters->SetValue(i,t);
+        }
+        const auto a=points->Value(1),b=points->Value(count);
+        const double length=a.Distance(b);
+        if(length<=1.e-12)return {};
+        occ::handle<Geom2d_Curve> curve;
+        if(std::all_of(points->begin(),points->end(),[&](const gp_Pnt2d& p){
+            return std::abs(gp_Vec2d(a,p).Crossed(gp_Vec2d(a,b)))<1.e-13*length*length;
+        })) {
+            const occ::handle<Geom2d_Line> line=new Geom2d_Line(a,gp_Dir2d(b.X()-a.X(),b.Y()-a.Y()));
+            curve=new Geom2d_TrimmedCurve(line,0,length);
+        } else {
+            Geom2dAPI_Interpolate fit(points,parameters,false,1.e-12);
+            fit.Perform();
+            if (!fit.IsDone()) return {};
+            curve=fit.Curve();
+        }
+        maximum=0;
+        rms=0;
+        for(int i=1;i<count;++i) {
+            const double t=(i-.5)/(count-1);
+            const auto root=Point(t);
+            if (!root) return {};
+            const auto p=curve->Value(t*curve->LastParameter());
+            const auto gap=support->Value(p.X(),p.Y()).Distance(support->Value(root->X(),root->Y()));
+            if (!std::isfinite(gap) || gap>tolerance*.25) return {};
+            maximum=std::max(maximum,gap);
+            rms+=gap*gap;
+        }
+        rms=std::sqrt(rms/(count-1));
+        return curve;
+    }
+};
+
+std::optional<TopoDS_Shape> SplitCorner(const TopoDS_Face& face,const gp_Vec& travel,
+    double tolerance,double& maximum,double& rms)
+{
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    if (!std::isfinite(u0+u1+v0+v1) || u1<=u0 || v1<=v0) return {};
+    const auto surface=BRep_Tool::Surface(face);
+    for(double u:{u0,u1}) for(double v:{v0,v1}) {
+        CornerContour contour{surface,travel.Normalized(),{u,v},u==u0?u1-u0:u0-u1,v==v0?v1-v0:v0-v1};
+        if (BRepClass_FaceClassifier(face,contour.corner,1.e-9).State()==TopAbs_OUT) continue;
+        const auto a=contour.Crossing(contour.du,0,1.);
+        if(!a || *a>.5) continue;
+        const auto b=contour.Crossing(0,contour.dv,1.);
+        if(!b || *b>.5) continue;
+        contour.du*=*a;
+        contour.dv*=*b;
+        for(int n:{65,129,257}) {
+            const auto divider=contour.Trace(tolerance,n,maximum,rms);
+            if (divider.IsNull()) continue;
+            BRepBuilderAPI_MakeEdge edge(divider,surface);
+            if (!edge.IsDone() || !BRepLib::BuildCurve3d(edge.Edge(),1.e-9)) continue;
+            BRepAlgoAPI_Splitter split;
+            NCollection_List<TopoDS_Shape> stock,tools;
+            stock.Append(face);
+            tools.Append(edge.Edge());
+            split.SetArguments(stock);
+            split.SetTools(tools);
+            split.SetNonDestructive(true);
+            split.Build();
+            if(!split.IsDone() || split.HasErrors() || !BRepCheck_Analyzer(split.Shape()).IsValid()) continue;
+            int faces=0;
+            for (TopExp_Explorer f(split.Shape(),TopAbs_FACE);f.More();f.Next()) ++faces;
+            if(faces==2) return split.Shape();
+        }
+    }
+    return {};
+}
+
 std::optional<TopoDS_Shape> Split(const TopoDS_Face& face,const gp_Vec& travel,double tolerance)
 {
     auto support=BRep_Tool::Surface(face);
@@ -151,6 +305,95 @@ std::optional<TopoDS_Shape> Split(const TopoDS_Face& face,const gp_Vec& travel,d
         return pieces;
     }
 }
+}
+
+// A long, narrow secondary sweep may lose its entire starting cap in a
+// Boolean against its neighbour. Introduce a transverse seam beyond the
+// depth of the fold. Both intervals are kept, including the far end.
+std::optional<SurfaceSweepMaterial> RecoverCornerSweep(const TopoDS_Shape& source,
+    const gp_Vec& travel,double tolerance,double& maximum,double& rms,const TopoDS_Face* plane)
+{
+    try {
+        TopExp_Explorer f(source,TopAbs_FACE);
+        if(!f.More())return {};
+        auto face=TopoDS::Face(f.Current());f.Next();
+        if(f.More())return {};
+        const auto owned=BRepBuilderAPI_Copy(face,true,false).Shape();
+        const auto split=SplitCorner(TopoDS::Face(owned),travel,tolerance,maximum,rms);
+        if(!split)return {};
+        std::vector<TopoDS_Shape> patches;
+        for(TopExp_Explorer p(*split,TopAbs_FACE);p.More();p.Next())patches.push_back(p.Current());
+        GProp_GProps a,b;
+        BRepGProp::SurfaceProperties(patches[0],a);
+        BRepGProp::SurfaceProperties(patches[1],b);
+        if(a.Mass()<b.Mass())std::swap(patches[0],patches[1]);
+        TopoDS_Shape half;
+        if(plane) {
+            BRepPrimAPI_MakeHalfSpace limit(*plane,a.CentreOfMass());
+            if(!limit.IsDone())return {};
+            half=limit.Solid();
+        }
+        SurfaceSweepMaterial result;
+        TopoDS_Compound boundary;BRep_Builder builder;builder.MakeCompound(boundary);
+        const auto append=[&](const TopoDS_Shape& fragment,const gp_Vec& delta,bool first,bool last){
+            BRepPrimAPI_MakePrism prism(fragment,delta,true,true);
+            if(!prism.IsDone() || prism.Shape().ShapeType()!=TopAbs_SOLID)return false;
+            auto solid=TopoDS::Solid(prism.Shape());
+            if(!BRepLib::OrientClosedSolid(solid))return false;
+            if(first)result.starts.Add(prism.FirstShape());
+            if(plane && last) {
+                BRepAlgoAPI_Common cut(solid,half);
+                if(!cut.IsDone() || cut.HasErrors() || !BRepCheck_Analyzer(cut.Shape()).IsValid())return false;
+                SweepFaceSet cap;
+                for(TopExp_Explorer e(half,TopAbs_FACE);e.More();e.Next())cap.Add(e.Current());
+                result.ends.Unite(FollowFaces(cut,cap));
+                if(first)result.starts.Unite(FollowFaces(cut,result.starts));
+                builder.Add(boundary,cut.Shape());
+            } else {
+                if(last)result.ends.Add(prism.LastShape());
+                builder.Add(boundary,solid);
+            }
+            return true;
+        };
+        if(!append(patches.front(),travel,true,true))return {};
+        if(plane) {
+            gp_Trsf local; local.SetTransformation(gp_Ax3(gp_Pnt(),gp_Dir(travel)));
+            Bnd_Box bounds;
+            BRepBndLib::AddOptimal(BRepBuilderAPI_Transform(patches.back(),local,true).Shape(),bounds,false,false);
+            if(bounds.IsVoid() || bounds.IsOpen())return {};
+            const double depth=bounds.CornerMax().Z()-bounds.CornerMin().Z();
+            if(depth<=tolerance || depth*2>=travel.Magnitude())return {};
+            const auto shift=travel.Normalized()*(depth*2);
+            gp_Trsf move;move.SetTranslation(shift);
+            // The near interval must stay entirely on the source side.
+            const auto stop=BRepAdaptor_Surface(*plane).Plane();
+            gp_Trsf frame;frame.SetTransformation(stop.Position());
+            Bnd_Box nearBounds;
+            const auto moved=BRepBuilderAPI_Transform(patches.back(),move,true).Shape();
+            BRepBndLib::AddOptimal(BRepBuilderAPI_Transform(moved,frame,true).Shape(),nearBounds,false,false);
+            if(nearBounds.IsVoid() || nearBounds.IsOpen())return {};
+            const double sign=travel.Dot(gp_Vec(stop.Axis().Direction()));
+            if(sign>0 ? nearBounds.CornerMax().Z()>=-tolerance : nearBounds.CornerMin().Z()<=tolerance)return {};
+            if(!append(patches.back(),shift,true,false) ||
+               !append(moved,travel-shift,false,true))return {};
+        } else if(!append(patches.back(),travel,true,true))return {};
+        const auto occupied=[&](const gp_Pnt& p){
+            IntCurvesFace_ShapeIntersector hits; hits.Load(source,tolerance);
+            hits.Perform(gp_Lin(p.Translated(-travel),gp_Dir(travel)),0,travel.Magnitude());
+            return hits.IsDone() && hits.NbPnt()>0;
+        };
+        auto starts=result.starts, ends=result.ends;
+        auto made=SweptMaterialCells(boundary,occupied,tolerance,&result.starts,&result.ends);
+        if(!made && !plane) {
+            const auto fixed=CanonicalSweepPlanes(boundary,tolerance,&starts,&ends);
+            if(fixed.IsNull())return {};
+            made=SweptMaterialCells(fixed,occupied,tolerance,&starts,&ends);
+            result.starts=std::move(starts);result.ends=std::move(ends);
+        }
+        if(!made)return {};
+        result.shape=*made;
+        return result;
+    }catch(const Standard_Failure&){return {};}
 }
 
 bool SurfaceSweepNeedsPartition(const TopoDS_Shape& source,const gp_Vec& travel)

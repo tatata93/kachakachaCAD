@@ -10,6 +10,7 @@
 #include "kachakacha/kernel/OcctExtrudeWires.h"
 #include "kachakacha/kernel/OcctPlanarExtrudeClosure.h"
 #include <BRepAlgoAPI_Common.hxx>
+#include "kachakacha/kernel/OcctSweptMaterial.h"
 #include <BRepAlgoAPI_Splitter.hxx>
 #include "kachakacha/kernel/OcctSolidExport.h"
 #include <BRepAlgoAPI_Cut.hxx>
@@ -328,11 +329,22 @@ Out BuildExtrudeToFace(const ExtrudeRequest& request, KernelShapeHandle source,
             if(closed)return *closed;
         }
         const double length=ConservativeReach(source,targetFace.Value(),direction,reach.Value());
-        const auto extended = BuildSurfaceExtrude(source, direction, 0.0,
-            length + std::max(1.0, length * 0.1), tolerance);
-        if (!extended.HasValue()) return extended;
+        const double extent=length+std::max(1.0,length*.1);
+        const auto extended=BuildSurfaceExtrude(source,direction,0.,extent,tolerance);
+        if (!extended.HasValue()) {
+            if(BRepAdaptor_Surface(targetFace.Value()).GetType()!=GeomAbs_Plane)return extended;
+            const auto travel=ToVector(direction*extent);
+            double maximum=-1,rms=0;
+            auto corner=detail::RecoverCornerSweep(shape,travel,tolerance.modelLinearMm,maximum,rms,&targetFace.Value());
+            if(!corner)return extended;
+            if(!CapCovered(corner->shape,targetFace.Value(),tolerance.modelLinearMm))
+                return Out::Failure(MakeError("EXT-003","終端面が押し出しの全域を覆っていません。",{}));
+            return detail::CheckCornerMaterial(*corner,tolerance,maximum,rms);
+        }
         for (const auto& part : extended.Value().parts) temporary.handles.push_back(part.handle);
-        return Trim(extended.Value(), targetFace.Value(), mesh.Value().triangles.front().Center(), tolerance.modelLinearMm);
+        auto trimmed=Trim(extended.Value(), targetFace.Value(), mesh.Value().triangles.front().Center(), tolerance.modelLinearMm);
+        if(!trimmed.HasValue() || extended.Diagnostics().empty())return trimmed;
+        return Out::Success(std::move(trimmed.Value()),extended.Diagnostics());
     } catch (const Standard_Failure& error) {
         return Out::Failure(MakeError("EXT-008", "終端面まで押し出せませんでした。", error.GetMessageString()));
     } catch (...) {

@@ -206,7 +206,16 @@ std::optional<base::Result<ExtrudeBuildResult>> TryPlanarExtrudeClosure(
         return Out::Failure(base::MakeError("EXT-003","元の面の一部が終端を越えています。","押し出す向きか終端面を変更してください。"));
     if(std::max(first,last)<=tolerance.modelLinearMm)
         return Out::Failure(base::MakeError("EXT-003","押し出し範囲がありません。",{}));
-    if(std::min(first,last)>tolerance.modelLinearMm)return std::nullopt;
+    if(std::min(first,last)>tolerance.modelLinearMm) {
+        // A Boolean can leave long side faces whose UV triangulation
+        // crosses the stop plane. Prefer bounded sides for separated caps.
+        try {
+            auto caps=ProjectCaps(TopoDS::Face(copied),plane,axis,tolerance.modelLinearMm);
+            auto closed=Close(caps,target,tolerance);
+            if(closed.HasValue())return closed;
+        } catch(const Standard_Failure&) {} catch(const std::runtime_error&) {}
+        return std::nullopt;
+    }
     auto caps=ProjectCaps(TopoDS::Face(copied),plane,axis,tolerance.modelLinearMm);
     return Close(caps,target,tolerance);
 }

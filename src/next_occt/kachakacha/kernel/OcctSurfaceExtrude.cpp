@@ -9,6 +9,9 @@
 #include "kachakacha/kernel/OcctExtrudeWires.h"
 #include "kachakacha/kernel/OcctThickenSource.h"
 #include "kachakacha/kernel/OcctSweptMaterial.h"
+#include <BRepAdaptor_Surface.hxx>
+#include <gp_Pln.hxx>
+#include <sstream>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <BRepCheck_Analyzer.hxx>
@@ -34,7 +37,7 @@ using geometry::GeometryTolerance;
 namespace {
 Result<ExtrudeBuildResult> CheckedParts(const TopoDS_Shape& combined,
     const TopTools_MapOfShape& starts,const TopTools_MapOfShape& ends,
-    const GeometryTolerance& tolerance,bool regularized)
+    const GeometryTolerance& tolerance,bool regularized,double maximum=-1,double rms=0)
 {
     using Out=Result<ExtrudeBuildResult>;
     struct PendingParts {
@@ -75,8 +78,18 @@ Result<ExtrudeBuildResult> CheckedParts(const TopoDS_Shape& combined,
     if (result.parts.empty()) return Out::Failure(MakeError("EXT-008", "立体を作れませんでした。", {}));
     std::vector<base::Diagnostic> notes;
     if(regularized)notes.push_back(detail::SweptMaterialWarning());
+    if(regularized && maximum>=0) {
+        std::ostringstream text;
+        text<<" 折返し線の区間中点での誤差は最大 "<<maximum<<" mm、RMS "<<rms<<" mmです。";
+        notes.front().detailsJa+=text.str();
+    }
     return Out::Success(std::exchange(result, ExtrudeBuildResult{}),std::move(notes));
 }
+}
+Result<ExtrudeBuildResult> detail::CheckCornerMaterial(const SurfaceSweepMaterial& material,
+    const GeometryTolerance& tolerance,double maximum,double rms)
+{
+    return CheckedParts(material.shape,material.starts,material.ends,tolerance,true,maximum,rms);
 }
 #endif
 
@@ -99,6 +112,14 @@ Result<ExtrudeBuildResult> BuildSurfaceExtrude(KernelShapeHandle source,
         // distinct faces of the resulting solid.
         const Vector3 unit = geometry::Normalized(direction, 1.0e-12);
         const auto travel=ToVector(unit*(endMm-startMm));
+        TopExp_Explorer only(shape,TopAbs_FACE);
+        if(only.More()) {
+            const BRepAdaptor_Surface surface(TopoDS::Face(only.Current()));only.Next();
+            if(!only.More() && surface.GetType()==GeomAbs_Plane &&
+               std::abs(travel.Dot(gp_Vec(surface.Plane().Axis().Direction())))<=tolerance.modelLinearMm)
+                return Out::Failure(MakeError("EXT-007","面に沿う向きのため厚みがありません。",
+                    "面に垂直な成分を含む方向または距離を指定してください。"));
+        }
         const bool fold=detail::FindSourceSurfaceFold(shape).has_value()
             ||detail::SurfaceSweepNeedsPartition(shape,travel);
         gp_Trsf shift;
@@ -127,11 +148,18 @@ Result<ExtrudeBuildResult> BuildSurfaceExtrude(KernelShapeHandle source,
                 combined = fuse.Shape();
             }
         }
-        if (combined.IsNull() || !BRepCheck_Analyzer(combined).IsValid()) {
-            return Out::Failure(MakeError("EXT-008", "この方向では閉じた立体を作れません。",
-                "面と押し出した面が交差する場合は、向きまたは距離を変更してください。"));
-        }
-        return CheckedParts(combined,starts,ends,tolerance,material.has_value());
+        auto nominal = combined.IsNull() || !BRepCheck_Analyzer(combined).IsValid()
+            ? Out::Failure(MakeError("EXT-008", "この方向では閉じた立体を作れません。",
+                "面と押し出した面が交差する場合は、向きまたは距離を変更してください。"))
+            : CheckedParts(combined,starts,ends,tolerance,material.has_value());
+        if(nominal.HasValue() || material)return nominal;
+        double maximum=-1,rms=0;
+        const auto corner=detail::RecoverCornerSweep(BRepBuilderAPI_Transform(shape,shift,true).Shape(),
+            travel,tolerance.modelLinearMm,maximum,rms);
+        if(corner)return detail::CheckCornerMaterial(*corner,tolerance,maximum,rms);
+        if(maximum>=0)return Out::Failure(MakeError("EXT-008","折返し部の材料を一体化できませんでした。",
+            "この向きでは面の一部が重なります。向きや距離を変えるか、面を分けてください。"));
+        return nominal;
     } catch (const Standard_Failure& error) {
         return Out::Failure(MakeError("EXT-008", "面の押し出しに失敗しました。", error.GetMessageString()));
     } catch (...) {

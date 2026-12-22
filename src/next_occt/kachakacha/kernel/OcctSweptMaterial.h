@@ -1,6 +1,7 @@
 #pragma once
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <TopoDS_Shape.hxx>
+#include <TopoDS_Face.hxx>
 #include <gp_Vec.hxx>
 #include <gp_Pnt.hxx>
 #include <NCollection_Map.hxx>
@@ -8,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include "kachakacha/base/Diagnostic.h"
+#include "kachakacha/kernel/OcctExtrude.h"
 
 namespace kachakacha::v2::kernel::detail {
 // Private native construction, not a permission to store an invalid shell.
@@ -22,6 +24,11 @@ struct SurfaceSweepMaterial {
     TopoDS_Shape shape;
     SweepFaceSet starts, ends;
 };
+[[nodiscard]] std::optional<SurfaceSweepMaterial> RecoverCornerSweep(
+    const TopoDS_Shape& source, const gp_Vec& travel, double tolerance,
+    double& maximum, double& rms, const TopoDS_Face* plane = nullptr);
+[[nodiscard]] base::Result<ExtrudeBuildResult> CheckCornerMaterial(
+    const SurfaceSweepMaterial& material,const geometry::GeometryTolerance& tolerance,double maximum,double rms);
 [[nodiscard]] bool SurfaceSweepNeedsPartition(const TopoDS_Shape& source, const gp_Vec& travel);
 [[nodiscard]] std::optional<SurfaceSweepMaterial> PartitionSurfaceSweep(
     const TopoDS_Shape& source, const gp_Vec& travel, double tolerance);

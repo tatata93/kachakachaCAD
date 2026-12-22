@@ -1,3 +1,4 @@
+#include <QVariant>
 //! 視点の操作板(V1同等)。V2Viewport の一部だが、ファイルを分ける。
 //!
 //! 1ファイル1500行の決まりがあり、Viewport 本体はもう一杯である。
@@ -27,22 +28,13 @@ namespace {
 //! 別の値にすると、キューブと操作板で押した感じが変わってしまう。
 constexpr double kGadgetDragThresholdPx = 3.0;
 
-void CompactNavigator(kachakacha::v2::view::ViewGadgetLayout& layout,QPointF center)
+void CompactNavigator(kachakacha::v2::view::ViewGadgetLayout& layout,QPointF center,bool compact)
 {
     using namespace kachakacha::v2::view;
     const double x=center.x(),y=center.y();
     layout.cubeXPx=x-44;layout.cubeYPx=y-44;layout.cubeSizePx=88;
-    const auto expand=[&](auto& point){point.x=x+(point.x-x)*37/33;point.y=y+(point.y-y)*37/33;};
-    for(auto& ring:layout.rings) {
-        for(auto& point:ring.points)expand(point);
-        expand(ring.positiveHead);expand(ring.negativeHead);
-    }
-    for(auto& button:layout.gadgets) {
-        if(button.kind==ViewGadgetKind::AxisRing) {
-            button.xPx=x+(button.CenterXPx()-x)*37/33-button.widthPx/2;
-            button.yPx=y+(button.CenterYPx()-y)*37/33-button.heightPx/2;
-            continue;
-        }
+    for (auto& button : layout.gadgets) {
+        if (button.kind == ViewGadgetKind::AxisRing) continue;
         double dx=0,dy=0,w=30,h=28;
         if(button.kind==ViewGadgetKind::Home){dx=-78;dy=-110;w=32;}
         if(button.kind==ViewGadgetKind::Roll){dx=button.direction==ViewGadgetDirection::Positive?-38:8;dy=-110;}
@@ -57,9 +49,18 @@ void CompactNavigator(kachakacha::v2::view::ViewGadgetLayout& layout,QPointF cen
             dy=vertical?(button.direction==ViewGadgetDirection::Up?-58:8):74;
             w=vertical?28:50;h=vertical?50:28;
         }
+        if (dy == -110) { dy = compact ? -120 : -125; h = compact ? 24 : 28; }
+        if (dy == 102) { dy = compact ? 95 : 125; h = compact ? 25 : 28; }
+        if (dx == 90) { dx = 95; w = compact ? 20 : 28; }
+        if (dy == 74) {
+            if (compact) {
+                dy = -120; h = 24; w = 32;
+                dx = button.direction == ViewGadgetDirection::Left ? 45 : 81;
+            } else dy = 95;
+        }
         button.xPx=x+dx;button.yPx=y+dy;button.widthPx=w;button.heightPx=h;
     }
-    layout.xPx=x-90;layout.yPx=y-110;layout.widthPx=208;layout.heightPx=240;
+    layout.xPx=x-95;layout.yPx=y-(compact?120:125);layout.widthPx=compact?210:218;layout.heightPx=compact?240:278;
 }
 
 } // namespace
@@ -76,7 +77,7 @@ kachakacha::v2::view::ViewGadgetLayout V2Viewport::ViewGadgets() const
     const QPointF center = NavigatorCenter();
     auto layout = kachakacha::v2::view::BuildViewGadgets(center.x(), center.y(),
         kachakacha::v2::view::kNavigatorScalePx, orientation_);
-    if(!layout.gadgets.empty())CompactNavigator(layout,center);
+    if(!layout.gadgets.empty())CompactNavigator(layout,center,height()<278 || width()<218);
     // はみ出していたら寄せる。入らなければ空にして、出さない判断をここで済ませる。
     if (!kachakacha::v2::view::FitViewGadgetsIntoScreen(layout,
             static_cast<double>(width()), static_cast<double>(height()))) {
@@ -179,15 +180,17 @@ void V2Viewport::DragViewGadget(const QPointF& position)
         const auto from = gadgetDrag_->pressPosition;
         if (std::hypot(position.x()-from.x(), position.y()-from.y()) <= kGadgetDragThresholdPx
             && !gadgetDrag_->moved) return;
-        const double cx = layout.cubeXPx + layout.cubeSizePx * .5;
-        const double cy = layout.cubeYPx + layout.cubeSizePx * .5;
-        double angle = std::atan2(position.y()-cy, position.x()-cx)
-            - std::atan2(from.y()-cy, from.x()-cx);
-        angle = std::atan2(std::sin(angle), std::cos(angle)) * 57.29577951308232;
-        const double sign = gadget.direction == kachakacha::v2::view::ViewGadgetDirection::Positive ? 1.0 : -1.0;
-        const double speed = kachakacha::v2::view::AxisArrowDegreesPerPixel(gadgetDrag_->modifier)
-            / kachakacha::v2::view::AxisArrowDegreesPerPixel(kachakacha::v2::view::AxisArrowModifier::None);
-        ApplyGadgetRotation(gadget, angle * sign * speed, orientation_);
+        // Project the pointer motion onto the directed diameter. This
+        // remains usable when the circle projects to a straight line.
+        const auto ring = std::find_if(layout.rings.begin(), layout.rings.end(),
+            [&](const auto& candidate) { return candidate.axis == gadget.axis; });
+        if (ring == layout.rings.end()) return;
+        const double tx = ring->positiveHead.x - ring->negativeHead.x;
+        const double ty = ring->positiveHead.y - ring->negativeHead.y;
+        const double travel = ((position.x()-from.x()) * tx + (position.y()-from.y()) * ty) / std::hypot(tx,ty);
+        const double sign = gadget.direction == kachakacha::v2::view::ViewGadgetDirection::Positive ? 1. : -1.;
+        ApplyGadgetRotation(gadget, travel * sign *
+            kachakacha::v2::view::AxisArrowDegreesPerPixel(gadgetDrag_->modifier), orientation_);
         gadgetDrag_->pressPosition = position;
         gadgetDrag_->moved = true;
         return;
@@ -219,6 +222,7 @@ void V2Viewport::ReleaseViewGadget(const QPointF& position)
     const auto layout = ViewGadgets();
     const bool moved = gadgetDrag_->moved;
     const std::size_t index = gadgetDrag_->index;
+    const auto press = gadgetDrag_->pressPosition;
     const auto orientationAtPress = gadgetDrag_->orientationAtPress;
     const auto modifier = gadgetDrag_->modifier;
     gadgetDrag_.reset();
@@ -226,7 +230,11 @@ void V2Viewport::ReleaseViewGadget(const QPointF& position)
         return; // 引きずったぶんはもう回してある。離した所では何も足さない。
     }
     const kachakacha::v2::view::ViewGadget& gadget = layout.gadgets[index];
-    if(gadget.kind!=kachakacha::v2::view::ViewGadgetKind::AxisRing&&ViewButtonAt(position)!=index)return;
+    if (gadget.kind == kachakacha::v2::view::ViewGadgetKind::AxisRing) {
+        const QPointF center(gadget.CenterXPx(), gadget.CenterYPx());
+        if (QLineF(press, center).length() > gadget.widthPx * .5 ||
+            QLineF(position, center).length() > gadget.widthPx * .5) return;
+    } else if (ViewButtonAt(position) != index) return;
     switch (gadget.kind) {
     case kachakacha::v2::view::ViewGadgetKind::Home:
         SetViewDirection(ViewDirection::Isometric);
@@ -306,13 +314,12 @@ void V2Viewport::DrawArrowHead(QPainter& painter, const QPointF& head,
 bool V2Viewport::IsRingHeadHot(kachakacha::v2::view::RotationAxis axis,
     bool positive) const
 {
-    const auto layout = ViewGadgets();
     const auto index = gadgetDrag_.has_value()
         ? std::optional<std::size_t>(gadgetDrag_->index)
         : gadgetHoverIndex_;
-    if (!index.has_value() || *index >= layout.gadgets.size()) {
-        return false;
-    }
+    if (!index) return false;
+    const auto layout = ViewGadgets();
+    if (*index >= layout.gadgets.size()) return false;
     const auto& gadget = layout.gadgets[*index];
     return gadget.kind == kachakacha::v2::view::ViewGadgetKind::AxisRing
         && gadget.axis == axis
@@ -339,17 +346,21 @@ void V2Viewport::DrawViewRings(QPainter& painter,
         for (const auto& point : ring.points) {
             path << QPointF(point.x, point.y);
         }
-        QColor line = ink;
-        line.setAlpha(usable ? 170 : 90);
-        painter.setPen(QPen(line, 1.6));
+        const QPointF center(layout.cubeXPx + layout.cubeSizePx / 2, layout.cubeYPx + layout.cubeSizePx / 2);
+        const QPointF axisEnd((ring.positiveHead.x + ring.negativeHead.x) / 2,
+            (ring.positiveHead.y + ring.negativeHead.y) / 2);
+        painter.setPen(QPen(ink, 1.3));
+        painter.drawLine(center, axisEnd);
         painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(palette_.background, 4.));
         painter.drawPolyline(path);
-        if (!ring.points.empty()) {
-            const auto& middle = ring.points[ring.points.size() / 2];
-            const char* axis = ring.axis == kachakacha::v2::view::RotationAxis::X ? "X"
-                : ring.axis == kachakacha::v2::view::RotationAxis::Y ? "Y" : "Z";
-            painter.drawText(QPointF(middle.x - 4.0, middle.y + 4.0), QString::fromUtf8(axis));
-        }
+        painter.setPen(QPen(ink, 2.));
+        painter.drawPolyline(path);
+        const auto& middle = ring.points[ring.points.size()/2];
+        const char* axis = ring.axis == kachakacha::v2::view::RotationAxis::X ? "X"
+            : ring.axis == kachakacha::v2::view::RotationAxis::Y ? "Y" : "Z";
+        const QPointF label = QPointF(middle.x, middle.y) + (axisEnd - center) * .12;
+        painter.drawText(QRectF(label.x()-6, label.y()-7, 12, 14), Qt::AlignCenter, QString::fromUtf8(axis));
         // 矢じりの下に丸い座を敷く。掴めるところがどこか、目で分かるようにする。
         // **座の大きさは当たり判定と同じにする。**
         // 見えている丸より当たり判定が小さいと、押したのに反応しない。
@@ -390,6 +401,8 @@ void V2Viewport::DrawViewButtons(QPainter& painter,
             continue; // 輪の矢じりは DrawViewRings が描いている。
         }
         const QRectF cell(gadget.xPx, gadget.yPx, gadget.widthPx, gadget.heightPx);
+        if (property("instructionNavigator").toBool() &&
+            (gadget.kind == ViewGadgetKind::AlignSelection || gadget.kind == ViewGadgetKind::AlignHorizontal)) continue;
         const bool usable = gadget.kind != ViewGadgetKind::AlignSelection
             || !selection_.entityIds.empty() || property("drawingFaceActive").toBool();
         const bool hot = (gadgetDrag_.has_value() && gadgetDrag_->index == index)
@@ -470,3 +483,10 @@ void V2Viewport::DrawViewButtonsOnTop(QPainter& painter) const
     painter.restore();
 }
 
+
+void V2Viewport::PaintNavigation(QPainter& painter) const
+{
+    DrawViewGadgets(painter);
+    DrawViewCube(painter);
+    DrawViewButtonsOnTop(painter);
+}

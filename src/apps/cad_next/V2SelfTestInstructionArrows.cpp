@@ -1,3 +1,4 @@
+#include "V2InstructionNavigator.h"
 #include "V2SelfTest.h"
 #include "V2InstructionScene.h"
 #include <QString>
@@ -140,6 +141,33 @@ bool TextFormatting(V2MainWindow&){
     return Explain("last line of multiline annotation is pickable",found&&view.SelectedMark()==0);
 
 }
+bool SceneNavigator(V2MainWindow&)
+{
+    InstructionPage page;
+    V2InstructionScene scene(nullptr);
+    scene.resize(640,480); scene.SetPage(&page); scene.show();
+    QApplication::processEvents();
+    const auto clean = scene.Render(scene.size(),false);
+    for (int i=0;i<24;++i) {
+        page.pitch=(i%5-2)*.42;
+        page.yaw=(i-12)*.27;
+        page.roll=(i%4)*.12;
+        scene.Refresh();
+        QApplication::processEvents();
+        const auto initial=InstructionOrientation(page);
+        const auto layout=view::BuildViewGadgets(640-123,125,view::kNavigatorScalePx,initial);
+        const auto& ring=layout.rings[i%3];
+        const auto& head=i%2?ring.positiveHead:ring.negativeHead;
+        SceneClick(scene,{head.x,head.y});
+        view::AxisArrowRequest request;
+        request.orientation=initial; request.mode=view::RotationAxisMode::World; request.axis=ring.axis;
+        const auto expected=view::RotateByAxisAngle(request,i%2?15.:-15.);
+        if (!Explain("scene camera rotates without editing page objects",
+            view::AngleBetween(InstructionOrientation(page),expected.Value())<1.e-6 &&
+            page.parts.empty() && page.marks.empty() && page.span==100))return false;
+    }
+    return Explain("navigator is excluded from printed page",scene.Render(scene.size(),false)==clean);
+}
 bool CancelPartDrag(V2MainWindow&){
     auto asset=std::make_shared<InstructionAsset>();modeling::MeshTriangle a,b;
     a.points={geometry::Vector3{-1,-1,0},geometry::Vector3{1,-1,0},geometry::Vector3{1,1,0}};
@@ -157,7 +185,8 @@ bool CancelPartDrag(V2MainWindow&){
 
 }
 std::vector<SelfTestCase> InstructionArrowCases(){
-    return {{"HP-IN-ARROW drag placement endpoint handles and cancel",ArrowInteractions},
+    return {{"HP-IN-NAV orientation and print isolation",SceneNavigator},
+            {"HP-IN-ARROW drag placement endpoint handles and cancel",ArrowInteractions},
             {"HP-IN-TEXT font family size weight and rendering",TextFormatting},
             {"HP-IN-CANCEL part drag is restored by Escape",CancelPartDrag}};
 }

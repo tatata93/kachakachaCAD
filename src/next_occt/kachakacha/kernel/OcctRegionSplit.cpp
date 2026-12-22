@@ -24,6 +24,7 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Compound.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -99,7 +100,13 @@ base::Result<ContactResult> SplitNativeRegions(modeling::KernelShapeHandle targe
         const int dim=Dimension(a);
         if(dim==0)return Out::Failure(Problem("点を削る区画はありません。点はワイヤーの切断位置として選んでください。"));
         BOPAlgo_Splitter split;split.SetNonDestructive(true);split.SetFuzzyValue(toleranceMm);
-        split.AddArgument(a);split.AddTool(b);split.Perform();
+        split.AddArgument(a);
+        // Independent tools may meet along an edge. Let the splitter compute
+        // their mutual intersections as well as those with the stock.
+        if (b.ShapeType() == TopAbs_COMPOUND && dim == 3) {
+            for (TopoDS_Iterator it(b); it.More(); it.Next()) split.AddTool(it.Value());
+        } else split.AddTool(b);
+        split.Perform();
         if(split.HasErrors()||!BRepCheck_Analyzer(split.Shape()).IsValid())return Out::Failure(Problem("切断要素が対象を分割できる形か確認してください。"));
         const auto type=dim==3?TopAbs_SOLID:dim==2?TopAbs_FACE:TopAbs_EDGE;
         TopTools_IndexedMapOfShape before,after;TopExp::MapShapes(a,type,before);TopExp::MapShapes(split.Shape(),type,after);
@@ -110,8 +117,8 @@ base::Result<ContactResult> SplitNativeRegions(modeling::KernelShapeHandle targe
         const auto regions=ConnectedRegions(after,b,dim,toleranceMm);
         for(std::size_t i=0;i<regions.size();++i) {
             GProp_GProps props;
-            if(dim==3)BRepGProp::VolumeProperties(regions[i],props);
-            else if(dim==2)BRepGProp::SurfaceProperties(regions[i],props);
+            if(dim==3)BRepGProp::VolumeProperties(regions[i],props,1.e-9);
+            else if(dim==2)BRepGProp::SurfaceProperties(regions[i],props,1.e-9);
             else BRepGProp::LinearProperties(regions[i],props);
             if(std::abs(props.Mass())<=std::pow(toleranceMm,dim))return Out::Failure(Problem("許容差以下の区画があります。"));
             const auto handle=StoreShape(regions[i]);result.ownedShapes->push_back(handle);
@@ -133,6 +140,31 @@ base::Result<ContactResult> SplitNativeRegions(modeling::KernelShapeHandle targe
     (void)target;(void)tool;(void)boundaryWires;(void)toleranceMm;return Out::Failure(Problem("幾何カーネルが必要です。"));
 #endif
 }
+base::Result<ContactResult> SplitByBoundaries(modeling::KernelShapeHandle target,
+    const std::vector<modeling::KernelShapeHandle>& tools,bool boundaryWires,double toleranceMm)
+{
+    if(tools.size()==1)return SplitNativeRegions(target,tools.front(),boundaryWires,toleranceMm);
+#ifdef KACHACAD_V2_WITH_OCCT
+    try {
+        BRep_Builder builder;
+        TopoDS_Compound composite;
+        builder.MakeCompound(composite);
+        for(auto h:tools) {
+            TopoDS_Shape shape;
+            if(!LookupShape(h,shape))return base::Result<ContactResult>::Failure(Problem("切断要素がありません。"));
+            builder.Add(composite,shape);
+        }
+        const auto handle=StoreShape(composite);
+        const auto result=SplitNativeRegions(target,handle,boundaryWires,toleranceMm);
+        ReleaseShape(handle);
+        return result;
+    } catch(const Standard_Failure& failure) {
+        return base::Result<ContactResult>::Failure(Problem(failure.GetMessageString()));
+    }
+#else
+    return SplitNativeRegions(target,{},boundaryWires,toleranceMm);
+#endif
+}
 base::Result<modeling::KernelShapeHandle> RegionSplitWire(const std::vector<geometry::CurveSegment>& curves,
     modeling::KernelShapeHandle target,geometry::Vector3 direction,bool curtain,double toleranceMm) {
     using Out=base::Result<modeling::KernelShapeHandle>;
@@ -143,6 +175,10 @@ base::Result<modeling::KernelShapeHandle> RegionSplitWire(const std::vector<geom
         if(curves.empty())return Out::Failure(Problem("ワイヤーに線がありません。"));
         if(!curtain)return Out::Success(StoreShape(edges));
         TopoDS_Shape source;if(!LookupShape(target,source))return Out::Failure(Problem("対象形状がありません。"));
+        // A boundary already on the face is the cut itself. Sweeping along
+        // its own tangent would create a degenerate sheet and lose the cut.
+        if (Dimension(source)==2 && IsCutBoundary(edges,source,2,toleranceMm))
+            return Out::Success(StoreShape(edges));
         if(direction.Length()<=toleranceMm)return Out::Failure(Problem("切断方向を指定してください。"));
         Bnd_Box box;BRepBndLib::Add(source,box);BRepBndLib::Add(edges,box);
         double x0,y0,z0,x1,y1,z1;box.Get(x0,y0,z0,x1,y1,z1);

@@ -15,7 +15,7 @@ void V2MainWindow::ShowThickenDirectionLabels()
 {
     using namespace kachakacha::v2;
     const auto& input=thicken_->input;
-    if (input.toPlane ? !input.direction : input.placement==fabrication::ThicknessPlacement::Centered) return;
+    const bool both=!input.toPlane && input.placement==fabrication::ThicknessPlacement::Centered;
     if (input.direction && (!input.direction->IsFinite() || input.direction->Length()<1.e-9)) return;
     const double sign=(!input.toPlane && input.placement==fabrication::ThicknessPlacement::Inside ? -1.0 : 1.0)
         *(thicken_->reverseNormal ? -1.0 : 1.0);
@@ -36,9 +36,23 @@ void V2MainWindow::ShowThickenDirectionLabels()
         if (!pose.HasValue()) continue;
         const auto label=input.surfaces.size()==1?QStringLiteral("SURFACE")
             :QStringLiteral("SURFACE %1").arg(i+1);
-        const auto axis=input.direction ? geometry::Normalized(*input.direction,1.e-12) : pose.Value().normal;
+        auto axis=input.direction ? geometry::Normalized(*input.direction,1.e-12) : pose.Value().normal;
+        if(input.toPlane && !input.direction) {
+            if (const auto target=WorkPlaneFrameOf(input.targetPlane)) {
+                axis=target->normal;
+                if(geometry::Dot(target->origin-pose.Value().point,axis)<0)axis=axis*-1.;
+            } else {
+                const auto targetShape=std::find_if(scene.begin(),scene.end(),[&](const auto& view){
+                    return view.entityId==input.targetPlane;
+                });
+                if(targetShape==scene.end() || !input.targetFaceBrep.empty())continue;
+                const auto delta=(targetShape->mesh.minimum+targetShape->mesh.maximum)*.5-samplePoint;
+                if(delta.Length()<1.e-9)continue;
+                axis=geometry::Normalized(delta,1.e-12);
+            }
+        }
         arrows.push_back({pose.Value().point,label,
-            QColor(25,103,173),pose.Value().point+axis*sign,true});
+            QColor(25,103,173),pose.Value().point+axis*(input.toPlane && !input.direction ? 1. : sign),true,both});
     }
     if (!arrows.empty()) viewport_->ShowToolRoleLabels(std::move(arrows));
 }

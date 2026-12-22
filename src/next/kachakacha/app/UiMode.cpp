@@ -66,7 +66,7 @@ const std::vector<std::string_view>& CommandIdsForMode(UiMode mode)
     if(mode==UiMode::Instructions)return instructions;
     static const std::vector<std::string_view> drawing{
         "draw.point", "draw.line", "draw.polyline", "draw.rectangle", "draw.circle",
-        "draw.arc", "draw.bezier", "draw.spline", "wire.trim", "wire.extend",
+        "draw.arc", "draw.bezier", "draw.spline", "sketch.text", "sketch.gear", "wire.trim", "wire.extend",
         "wire.split", "wire.join", "wire.coincident", "wire.tangent", "wire.curvature",
         "wire.chamfer", "wire.fillet", "wire.offset", "wire.meet_lines",
         "help.copy_diagnostics",

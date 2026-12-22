@@ -616,7 +616,7 @@ KACHA_V2_TEST(view_orientation, 操作板にV1と同じ部品がそろってい�
     RequireEqual(std::to_string(layout.rings.size()), std::string("3"), "輪は3本");
 }
 
-KACHA_V2_TEST(view_orientation, 回転円弧は視点が変わっても掴む位置を保つ)
+KACHA_V2_TEST(view_orientation, 回転円弧はキューブの姿勢に追従する)
 {
     // どの軸で回るかが見た目で分かるように、キューブと同じ投影で描く(ADR 0023)。
     const auto top = kachakacha::v2::view::OrientationForZone(
@@ -634,7 +634,7 @@ KACHA_V2_TEST(view_orientation, 回転円弧は視点が変わっても掴む位
             }
         }
     }
-    Require(!moved, "視点が変わっても操作位置は変わらない");
+    Require(moved, "姿勢が変わると投影が変わる");
 }
 
 KACHA_V2_TEST(view_orientation, 画面基準の矢印は視点が変わっても動かない)
@@ -956,6 +956,31 @@ KACHA_V2_TEST(view_orientation, 矢じりはキューブの外にある)
             for (const auto& head : {ring.positiveHead, ring.negativeHead}) {
                 Require(!ViewCubeAtScreen(layout, head.x, head.y),
                     "矢じりがキューブの中に入っていない");
+            }
+        }
+    }
+}
+
+KACHA_V2_TEST(view_orientation, projected_axis_arcs_for_all_cube_zones)
+{
+    using namespace kachakacha::v2::view;
+    for (const auto& zone : AllViewCubeZones()) {
+        const auto orientation = OrientationForZone(zone).Value();
+        const auto right = RightOf(orientation), up = UpOf(orientation);
+        const auto panel = BuildViewGadgets(kCenterX, kCenterY, kNavigatorScalePx, orientation);
+        for (const auto& ring : panel.rings) {
+            const double x = (ring.positiveHead.x + ring.negativeHead.x) * .5 - kCenterX;
+            const double y = (ring.positiveHead.y + ring.negativeHead.y) * .5 - kCenterY;
+            auto coord = [&](Vector3 v) {
+                return ring.axis == RotationAxis::X ? v.x : ring.axis == RotationAxis::Y ? v.y : v.z;
+            };
+            RequireNear(x * coord(up) + y * coord(right), 0., 1.e-6, "axis passes through center");
+            RequireNear(std::hypot(ring.positiveHead.x - ring.negativeHead.x,
+                ring.positiveHead.y - ring.negativeHead.y), 38., 1.e-6, "distinct heads");
+            for (const auto& point : ring.points) {
+                const auto hit = ViewGadgetAtScreen(panel, point.x, point.y);
+                Require(hit && panel.gadgets[*hit].kind == ViewGadgetKind::AxisRing &&
+                    panel.gadgets[*hit].axis == ring.axis, "hit follows projected arc");
             }
         }
     }

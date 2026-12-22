@@ -26,6 +26,7 @@ bool PersistentGridControls(V2MainWindow&);
 bool GridSettingsByDocument(V2MainWindow&);
 bool FlexibleNumericInput(V2MainWindow&);
 bool GridProjectionReuse(V2MainWindow&);
+bool GridContrastTable(V2MainWindow&);
 bool GpuImageDepthAndReuse(V2MainWindow&);
 namespace {
 
@@ -94,6 +95,7 @@ std::vector<SelfTestCase> ResponsiveCases()
         {"HP-GRID-04 optional settings preserve tools and numeric input",PersistentGridControls},
         {"HP-GRID-06 grid follows the saved document",GridSettingsByDocument},
         {"HP-GRID-07 numeric fields accept practical input formats",FlexibleNumericInput},
+        {"HP-GRID-07 projected overlay theme and zoom table",GridContrastTable},
         {"HP-GRID-05 projected grid reuse and invalidation",GridProjectionReuse},
         {"HP-IMAGE-GPU image depth transparency texture reuse and resize",GpuImageDepthAndReuse},
         {"HP-RS-01 5 つの撮影の場面が作れる", CaseAllResponsiveShotsCanBeBuilt},

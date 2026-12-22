@@ -8,6 +8,12 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 #include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepPrimAPI_MakePrism.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <gp_Ax3.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Vec.hxx>
+#include <gp_Dir.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
@@ -317,6 +323,66 @@ KACHA_V2_TEST(kernel_plane_closure, FiniteEndAndFirstContactAreDifferent)
     Require(!kernel::ThickenAlongDirection(source,req,{},{}).HasValue(),"partial terminal face rejected");
     req.target=far;req.offsetMm=-.25;
     RequireNear(DirectedVolume(source,req),275.,1.e-5,"finite terminal offset along unit axis");
+    kernel::ClearShapeCache();
+}
+
+namespace {
+struct WaveSheet {
+ gp_Ax3 basis;
+ double z,w,xc;
+ int kind;
+ double height(double x,double y,bool pole=false,int i=0,int j=0) const {
+   if(!kind) return z;
+   auto cubic=[](double v){return v*(1-v)*(2*v-1);};
+   double controls[]={0,-1./3,1./3,0};
+   const double a=pole?controls[i]:cubic(.5+(x-xc)/(2*w)), b=pole?controls[j]:cubic(.5+y/(kind==1?4.5:6.));
+   return z+(kind==1?.06*x-.05*y+3*a-2.5*b+5*a*b:-.08*x+.04*y-3.4*a+2*b-3*a*b);
+ }
+ gp_Pnt point(double x,double y,double v)const{
+  return basis.Location().Translated(gp_Vec(basis.XDirection())*x+gp_Vec(basis.YDirection())*y+gp_Vec(basis.Direction())*v);
+ }
+ TopoDS_Face face() const {
+   if(!kind)return BRepBuilderAPI_MakeFace(gp_Pln(basis.Ax2().Translated(gp_Vec(basis.Direction())*z)),xc-w,xc+w,z==0?-2.:-3.,z==0?2.:3.).Face();
+   NCollection_Array2<gp_Pnt> poles(1,4,1,4);
+   for(int i=0;i<4;i++)for(int j=0;j<4;j++){
+    double x=xc-w+2*w*i/3,y=(kind==1?1.5:2.)*j-(kind==1?2.25:3.);
+    poles.SetValue(i+1,j+1,point(x,y,height(x,y,true,i,j)));
+   }
+   const occ::handle<Geom_Surface> surface=new Geom_BezierSurface(poles);
+   return BRepBuilderAPI_MakeFace(surface,0,1,0,1,1e-7).Face();
+ }
+};
+
+}
+KACHA_V2_TEST(kernel_plane_closure, independent_uv_waves_stop_at_first_positive_finite_patch)
+{
+    gp_Ax3 frame(gp_Pnt(0,0,0),gp_Dir(0,0,1));
+    frame.Rotate(frame.Axis(),.17);
+    const WaveSheet source{frame,0,2,0,1}, closer{frame,2,1.5,-1.5,2};
+    const auto plane=WaveSheet{frame,4,3,0,0}.face();
+    const auto slab=BRepPrimAPI_MakePrism(plane,gp_Vec(0,0,.5),true).Shape();
+    kernel::DirectedThickness request;
+    request.direction={0,0,1};
+    request.distanceMm=6;
+    const auto built=kernel::ThickenAlongDirection(kernel::StoreShape(source.face()),request,
+        {{kernel::StoreShape(slab)},{kernel::StoreShape(closer.face())}},{});
+    Require(built.HasValue(),built.FirstSummaryJa());
+    Require(built.Value().parts.size()==1,"one solid");
+    const auto handle=built.Value().parts.front().handle;
+    TopoDS_Shape shape;
+    Require(kernel::LookupShape(handle,shape),"live handle");
+    IntCurvesFace_ShapeIntersector ray;
+    ray.Load(shape,1.e-7);
+    for (double x : {-1.6,-.5,.3,1.3}) for (double y : {-1.6,-.3,1.2}) {
+        ray.Perform(gp_Lin(source.point(x,y,0),frame.Direction()),-2,8);
+        Require(ray.IsDone() && ray.NbPnt()==2,"closed cross-section");
+        RequireNear(ray.WParameter(1),source.height(x,y),1.e-5,"start at wave");
+        RequireNear(ray.WParameter(2),x>0?4.:closer.height(x,y),1.e-5,"stop at nearest finite face");
+    }
+    const auto solid=kernel::CheckSolidForExport(handle,1.e-6);
+    Require(solid.HasValue() && solid.Value().Ok(),"closed BRep");
+    Require(kernel::OutputStl({handle},.02).HasValue(),"closed STL");
+    Require(kernel::OutputStep({handle}).HasValue(),"STEP");
     kernel::ClearShapeCache();
 }
 #endif

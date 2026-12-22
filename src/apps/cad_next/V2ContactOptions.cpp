@@ -42,7 +42,7 @@ void V2BooleanDock::BuildContactRows(QVBoxLayout* layout)
     auto* direction=new QComboBox(widget());cutDirection_=direction;direction->setObjectName("trimCutDirection");
     direction->addItems({QStringLiteral("切断方向: 作業平面の法線"),QStringLiteral("切断方向: X"),
         QStringLiteral("切断方向: Y"),QStringLiteral("切断方向: Z")});
-    direction->setToolTip(QStringLiteral("ソリッドをワイヤーで切る場合はこの方向へ両側に貫通する切断面を作ります。点の場合は、この法線の平面で切ります。"));
+    direction->setToolTip(QStringLiteral("面上のワイヤーは既定でそのまま使います。X・Y・Zを指定すると面も両側に貫通して切ります。立体は常に貫通、点はこの法線の平面で切ります。"));
     layout->addWidget(direction);
     QObject::connect(direction,&QComboBox::currentIndexChanged,this,[this]{if(!loading_&&contactUpdate_)contactUpdate_();});
     QObject::connect(swap_, &QPushButton::clicked, this, [this] { if (contactSwap_) contactSwap_(); });

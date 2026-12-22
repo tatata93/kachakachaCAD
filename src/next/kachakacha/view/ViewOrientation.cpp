@@ -3,6 +3,7 @@
 #include "kachakacha/geometry/Units.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace kachakacha::v2::view {
@@ -529,25 +530,45 @@ std::optional<std::size_t> AxisArrowAtScreen(const std::vector<AxisArrowButton>&
 // ---- 視点の操作板(V1 の cbc8fbe / ADR 0023 と同じ作り)----
 namespace {
 
-//! その軸に垂直な平面を張る2本。輪はこの平面の上に描く。
-void RingBasis(RotationAxis axis, Vector3& first, Vector3& second) noexcept
-{
-    const Vector3 units[3] = {Vector3{1.0, 0.0, 0.0}, Vector3{0.0, 1.0, 0.0},
-        Vector3{0.0, 0.0, 1.0}};
-    const int index = axis == RotationAxis::X ? 0 : (axis == RotationAxis::Y ? 1 : 2);
-    first = units[(index + 1) % 3];
-    second = units[(index + 2) % 3];
-}
+// The projected positive half-axes may coincide. In that case extend the
+// same line through the cube to its opposite side. Only a face-on axis has
+// no projected line. Place its circular control opposite the other two.
+struct ProjectedAxis {
+    RotationAxis axis;
+    double x, y, depth;
+};
 
-//! 世界の点を、キューブと同じ写し方で画面へ落とす。
-[[nodiscard]] geometry::ScreenPoint ProjectOntoNavigator(const Vector3& world,
-    const Vector3& right, const Vector3& up, double centerXPx, double centerYPx,
-    double scalePx) noexcept
+std::array<ProjectedAxis, 3> NavigatorAxes(const Quaternion& orientation)
 {
-    const double sx = world.x * right.x + world.y * right.y + world.z * right.z;
-    const double sy = world.x * up.x + world.y * up.y + world.z * up.z;
-    // 画面のyは下向きなので、上向き成分は引く。
-    return geometry::ScreenPoint{centerXPx + sx * scalePx, centerYPx - sy * scalePx};
+    const auto right = RightOf(orientation), up = UpOf(orientation), forward = ForwardOf(orientation);
+    std::array<ProjectedAxis, 3> axes{{
+        {RotationAxis::X, -right.x, up.x, -forward.x},
+        {RotationAxis::Y, right.y, -up.y, -forward.y},
+        {RotationAxis::Z, right.z, -up.z, -forward.z}}};
+    for (auto& a : axes) {
+        const double radius = std::hypot(a.x, a.y);
+        if (radius > 1.e-7) { a.x /= radius; a.y /= radius; }
+        else a.x = a.y = 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        auto& a = axes[i];
+        if (a.x || a.y) continue;
+        const auto& b = axes[(i + 1) % 3];
+        const auto& c = axes[(i + 2) % 3];
+        const double length = std::hypot(b.x + c.x, b.y + c.y);
+        a.x = -(b.x + c.x) / length;
+        a.y = -(b.y + c.y) / length;
+    }
+    for (int i = 0; i < 3; ++i) {
+        auto& a = axes[i];
+        auto& b = axes[(i + 1) % 3];
+        if (a.x*b.x + a.y*b.y < .57) continue;
+        const auto& c = axes[(i + 2) % 3];
+        auto& flip = (a.x-b.x)*c.x + (a.y-b.y)*c.y > 0 ? a : b;
+        flip.x = -flip.x;
+        flip.y = -flip.y;
+    }
+    return axes;
 }
 
 //! その点での進む向き。となりの点との差から取る。長さは1に均す。
@@ -557,8 +578,8 @@ void RingBasis(RotationAxis axis, Vector3& first, Vector3& second) noexcept
     if (points.size() < 2) {
         return geometry::ScreenPoint{1.0, 0.0};
     }
-    const std::size_t next = (index + 1) % points.size();
-    const std::size_t previous = (index + points.size() - 1) % points.size();
+    const std::size_t next = std::min(index + 1, points.size() - 1);
+    const std::size_t previous = index > 0 ? index - 1 : 0;
     const double dx = points[next].x - points[previous].x;
     const double dy = points[next].y - points[previous].y;
     const double length = std::sqrt(dx * dx + dy * dy);
@@ -650,19 +671,33 @@ ViewGadgetLayout BuildViewGadgets(double centerXPx, double centerYPx, double sca
     if (!(scalePx > 0.0) || !orientation.IsFinite() || orientation.Norm() <= 0.0) {
         return layout;
     }
-    // 固定した円弧なので、視点によって潰れたりキューブに隠れたりしない。
-    int axisIndex = 0;
-    for (const RotationAxis axis : {RotationAxis::X, RotationAxis::Y, RotationAxis::Z}) {
-        ViewAxisRing ring;
-        ring.axis = axis;
-        const double start = (-126.0 + axisIndex++ * 120.0) * 0.017453292519943295;
-        for (int sample = 0; sample < kViewRingSampleCount; ++sample) {
-            const double angle = start + 1.2566370614359172 * sample / (kViewRingSampleCount - 1);
-            ring.points.push_back({centerXPx + scalePx * 2.2 * std::cos(angle),
-                centerYPx + scalePx * 2.2 * std::sin(angle)});
+    // Project a semicircle perpendicular to the axis. Its transverse
+    // radius is unchanged, its radial radius is scaled by the view cosine.
+    // Its heads stay one full diameter apart even for an edge-on view.
+    // Keep the innermost point outside the 88 px cube even at 45 degrees.
+    const double reach = scalePx + 52.;
+    static const auto samples = [] {
+        std::array<geometry::ScreenPoint, kViewRingSampleCount> arc{};
+        for (int index = 0; index < kViewRingSampleCount; ++index) {
+            const double angle = kPi * (double(index) / (kViewRingSampleCount - 1) - .5);
+            arc[index] = {std::cos(angle), std::sin(angle)};
         }
-        const std::size_t first = ring.points.size() / 5;
-        const std::size_t last = ring.points.size() - first - 1;
+        return arc;
+    }();
+    constexpr double radius = 19.;
+    for (const auto& a : NavigatorAxes(Normalized(orientation))) {
+        ViewAxisRing ring;
+        ring.axis = a.axis;
+        ring.points.reserve(kViewRingSampleCount);
+        const double sign = a.depth < -1.e-8 ? -1. : 1.;
+        for (const auto& sample : samples) {
+            const double radial = reach - radius * std::abs(a.depth) * sample.x;
+            const double tangent = radius * sign * sample.y;
+            ring.points.push_back({centerXPx + radial * a.x + tangent * a.y,
+                centerYPx + radial * a.y - tangent * a.x});
+        }
+        const std::size_t first = 0;
+        const std::size_t last = ring.points.size() - 1;
         ring.negativeHead = ring.points[first];
         ring.negativeTangent = TangentAt(ring.points, first);
         ring.negativeTangent.x *= -1.0;

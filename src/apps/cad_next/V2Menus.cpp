@@ -75,7 +75,7 @@ void V2MainWindow::BuildMenus()
 
     QMenu* drawing = menuBar()->addMenu(QStringLiteral("作図(&D)"));
     addCommands(drawing, {"image.place", "draw.point", "draw.line", "draw.polyline", "draw.rectangle",
-        "draw.circle", "draw.arc", "draw.bezier", "draw.spline"});
+        "draw.circle", "draw.arc", "draw.bezier", "draw.spline", "sketch.text", "sketch.gear"});
     QMenu* datum = drawing->addMenu(QStringLiteral("作図面とグリッド(&P)"));
     addCommands(datum, {"workplane.from_face", "workplane.create", "workplane.set_active", "grid.edit",
         "grid.move_origin"});

@@ -357,7 +357,36 @@ bool SmoothMixedWire(V2MainWindow& w) {
         &&copied.size()==2&&std::all_of(copied.begin(),copied.end(),[](const auto& c){return c.Kind()!=CurveKind::Line;})))return false;
     return w.SaveAndReopen("mixed-curve-copy.kcd2");
 }
+bool RailChecks()
+{
+    using namespace geometry;
+    for (int n=3;n<27;++n) {
+        V2RailPoints a,b;
+        for (int i=0;i<=n;++i) {
+            a.push_back({double(i),i*.5,i*.125});
+            b.push_back({double(i),i*.5+2,i*.125+1});
+        }
+        a.push_back({double(n),-2.,5.}); b.push_back({double(n),0.,6.});
+        const auto pair=V2PairedRailPoints(a,b);
+        if (pair.first.size()!=3 || pair.second.size()!=3 || Distance(a[n],pair.first[1])>1.e-10) return false;
+        b[n/2].x+=.001;
+        if (V2PairedRailPoints(a,b).first.size()<=3) return false;
+        a[1].z+=1.e-7; a.push_back(a.front());
+        auto reduced=V2MaterialStations(a,1.e-6);
+        if (reduced.size()!=4 || Distance(reduced.front(),reduced.back())>1.e-12) return false;
+        const double t=n/30.;
+        const Vector3 p{}, q{1,2,0}, r{2,1,1}, end{3,0,1};
+        auto mix=[&](Vector3 x,Vector3 y){return x*(1-t)+y*t;};
+        const auto left=mix(p,q),middle=mix(q,r),right=mix(r,end);
+        const auto x=mix(left,middle),y=mix(middle,right),junction=mix(x,y);
+        const auto joined=V2CompactGeneratedCurves({CurveSegment::MakeCubicBezier({p,left,x,junction}).Value(),
+            CurveSegment::MakeCubicBezier({junction,y,right,end}).Value()});
+        if (joined.size()!=1 || Distance(joined[0].Evaluate(t),junction)>1.e-9) return false;
+    }
+    return true;
+}
 bool Compact(V2MainWindow&) {
+    if (!Explain("paired station and split Bezier table",RailChecks())) return false;
     using namespace geometry;
     std::vector<CurveSegment> lines;
     for(int i=0;i<40;++i)lines.push_back(CurveSegment::MakeLine({double(i),0,0},{double(i+1),0,0}).Value());

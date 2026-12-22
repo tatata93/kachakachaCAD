@@ -17,6 +17,7 @@
 #include "V2ExtrudeDialog.h"
 #include "V2ExtrudeDock.h"
 #include "V2ContactStopInput.h"
+#include "V2StockPanel.h"
 #include "V2ExtrudeInputDistance.h"
 #include "V2ExtrudeGapFeedback.h"
 #include "V2ParameterDock.h"
@@ -153,7 +154,10 @@ void V2MainWindow::BeginExtrudePreview()
     // Keep the requested distance, including thin parts, when a source is selected.
     handle.distanceMm = v2ui::ExtrudeInputDistance(*parameterDock_, *extrudeDock_, extrudeShelfShown_);
     viewport_->ShowExtrudeHandle(handle, ExtrudePreviewLoops(handle.distanceMm));
-    viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(handle.distanceMm));
+    viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(handle.distanceMm),
+        extrudeChoice_.extent==kachakacha::v2::modeling::ExtrudeExtentMode::SymmetricDistance ||
+        extrudeChoice_.extent==kachakacha::v2::modeling::ExtrudeExtentMode::TwoDistances ?
+        V2Viewport::ExtentHint::Both : V2Viewport::ExtentHint::Distance);
     // 右の棚に、CADが何をどう読んだかと、いま変えられるものを出す。
     ShowExtrudeShelf(plan);
     if (HandleContactStopExtrude(false)) return;
@@ -384,12 +388,16 @@ void V2MainWindow::UpdateExtrudePreview(double distanceMm)
     handle.direction = viewport_->ExtrudeHandleDirection();
     handle.distanceMm = distanceMm;
     viewport_->ShowExtrudeHandle(handle, ExtrudePreviewLoops(distanceMm));
-    viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(distanceMm));
+    viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(distanceMm),
+        extrudeChoice_.extent==kachakacha::v2::modeling::ExtrudeExtentMode::SymmetricDistance ||
+        extrudeChoice_.extent==kachakacha::v2::modeling::ExtrudeExtentMode::TwoDistances ?
+        V2Viewport::ExtentHint::Both : V2Viewport::ExtentHint::Distance);
     if (!HandleSurfaceExtrude(false)) (void)HandleTargetExtrude(false);
 }
 
 void V2MainWindow::EndExtrudePreview(bool keepTool)
 {
+    if(extrudeDock_) V2StockPanel::Of(*extrudeDock_).Reset();
     V2ClearExtrudeGaps(*viewport_);
     viewport_->setProperty("explicitProfilePicking",false);
     viewport_->CancelBoxSelect();
@@ -747,7 +755,10 @@ void V2MainWindow::RefreshExtrudeFromDock()
     handle.direction = ExtrudeDirectionNow();
     handle.distanceMm = extrudeDock_->DistanceMm();
     viewport_->ShowExtrudeHandle(handle, ExtrudePreviewLoops(handle.distanceMm));
-    viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(handle.distanceMm));
+    viewport_->SetExtrudePreviewFaces(ExtrudePreviewFaces(handle.distanceMm),
+        extrudeChoice_.extent==kachakacha::v2::modeling::ExtrudeExtentMode::SymmetricDistance ||
+        extrudeChoice_.extent==kachakacha::v2::modeling::ExtrudeExtentMode::TwoDistances ?
+        V2Viewport::ExtentHint::Both : V2Viewport::ExtentHint::Distance);
 }
 
 //! 「詳細...」。細かい設定は今までの窓で決める。

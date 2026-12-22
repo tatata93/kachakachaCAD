@@ -87,6 +87,44 @@ bool CompactTargets(V2MainWindow& window) {
     }
     Capture(window,"compact-navigator");return true;
 }
+bool ProjectedRings(V2MainWindow& window)
+{
+    auto& v = window.Viewport();
+    const auto revision = window.Session().GetDocument().Revision();
+    int cases = 0;
+    for (const auto& zone : view::AllViewCubeZones()) {
+        const auto start = view::OrientationForZone(zone).Value();
+        v.SetOrientation(start);
+        const auto panel = v.ViewGadgets();
+        if (panel.rings.size()!=3) return false;
+        for (const auto& r : panel.rings) {
+            v.SetOrientation(start);
+            const auto& mid = r.points[r.points.size()/2];
+            const QPointF at(mid.x,mid.y);
+            const QPointF end = at + QPointF(r.positiveHead.x-r.negativeHead.x,r.positiveHead.y-r.negativeHead.y)*.47;
+            if (v.PressViewNavigator(at,view::AxisArrowModifier::None)!=V2Viewport::ViewPress::Ring) return false;
+            v.DragViewGadget(end);
+            const auto before = v.Orientation();
+            v.ReleaseViewGadget(end);
+            view::AxisArrowRequest request;
+            request.axis=r.axis; request.mode=view::RotationAxisMode::World; request.orientation=start;
+            const auto expected = view::RotateByAxisAngle(request,38.*.47*view::AxisArrowDegreesPerPixel(view::AxisArrowModifier::None));
+            if (!Explain("drag follows model axis and remains at release",expected.HasValue() &&
+                view::AngleBetween(expected.Value(),before)<1.e-6 && view::AngleBetween(before,v.Orientation())<1.e-6)) return false;
+            for (const auto& head : {r.negativeHead,r.positiveHead}) {
+                v.SetOrientation(start);
+                const QPointF click(head.x,head.y);
+                if (v.PressViewNavigator(click,view::AxisArrowModifier::Fine)!=V2Viewport::ViewPress::Ring) return false;
+                v.ReleaseViewGadget(click);
+                const auto fine = view::RotateByAxisAngle(request,
+                    head.x==r.negativeHead.x && head.y==r.negativeHead.y ? -5. : 5.);
+                if (!Explain("head click direction",view::AngleBetween(fine.Value(),v.Orientation())<1.e-6)) return false;
+            }
+            ++cases;
+        }
+    }
+    return cases==78 && window.Session().GetDocument().Revision()==revision;
+}
 bool SafeNavigatorButtons(V2MainWindow& window) {
     auto& viewport=window.Viewport();int aligned=0;viewport.SetViewAlignmentCallback([&](std::string_view){++aligned;});
     for(const auto kind:{view::ViewGadgetKind::Home,view::ViewGadgetKind::AlignSelection,view::ViewGadgetKind::AlignHorizontal}) {
@@ -144,7 +182,8 @@ bool CubeZonesAndExtrudeOverlap(V2MainWindow& window) {
 }
 }
 std::vector<SelfTestCase> NavigationCases() {
-    return {{"HP-NAV-01 indexed selection matches core semantics",IndexedSelection},
+    return {{"HP-NAV-08 26 poses 3 projected axes and signed steps",ProjectedRings},
+        {"HP-NAV-01 indexed selection matches core semantics",IndexedSelection},
         {"HP-NAV-02 camera and reentrant selection index",CameraKeepsSelectionIndex},
         {"HP-NAV-03 compact navigator exact targets",CompactTargets},
         {"HP-NAV-04 outside release cancels buttons",SafeNavigatorButtons},

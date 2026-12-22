@@ -23,18 +23,25 @@ bool V2MainWindow::RefreshMixedTrimPreview() {
     auto& document=session_->GetDocument();const auto& input=booleanInput_;
     const double tolerance=document.Snapshot().settings.tolerance.modelLinearMm;
     const auto* target=document.FindEntity(input.target);const auto* tool=document.FindEntity(input.tools.front());
+    if(!target || !tool)return true;
     TemporaryShapes temporary;
+    bool project=false;
     auto direction=viewport_->WorkPlane().normal;
     if(const auto* combo=findChild<QComboBox*>("trimCutDirection")) {
+        project=combo->currentIndex()>0;
         if(combo->currentIndex()==1)direction={1,0,0};
         if(combo->currentIndex()==2)direction={0,1,0};
         if(combo->currentIndex()==3)direction={0,0,1};
     }
     const auto finish=[&](const QString& text,bool ready){
-        booleanDock_->ShowInput(input,QString::fromStdString(target->displayName),QString::fromStdString(tool->displayName),{text},ready);
+        booleanDock_->ShowInput(input,QString::fromStdString(target->displayName),input.tools.size()>1 ? QStringLiteral("切断要素 %1 件").arg(input.tools.size()) :
+            QString::fromStdString(tool->displayName),{text},ready);
         if (auto* keep = findChild<QCheckBox*>(QStringLiteral("trimKeepOriginalMixed")))
             keep->setVisible(target->kind == domain::EntityKind::Wire);
-        ShowRoleLabels({{input.target,"対象"},{input.tools.front(),"切断要素"}});ShowToolFooter(text);
+        std::vector<app::ToolRoleLabel> roles{{input.target,"対象"}};
+        for(std::size_t i=0;i<input.tools.size();++i)
+            roles.push_back({input.tools[i],"切断要素 "+std::to_string(i+1)});
+        ShowRoleLabels(roles);ShowToolFooter(text);
     };
     const auto curves=[&](base::EntityId id){std::vector<geometry::CurveSegment> values;
         for(const auto& c:session_->Scene().curves)if(c.entityId==id)values.push_back(c.segment);return values;};
@@ -54,8 +61,8 @@ bool V2MainWindow::RefreshMixedTrimPreview() {
         const auto* entity=document.FindEntity(id);
         const auto* targetScope=findChild<QComboBox*>("trimTargetScope");
         if(entity->kind==domain::EntityKind::Wire)
-            made=kernel::RegionSplitWire(curves(id),baseShape,direction,isTool&&target->kind==domain::EntityKind::Part
-                &&(!targetScope||targetScope->currentIndex()==0),tolerance);
+            made=kernel::RegionSplitWire(curves(id),baseShape,direction,isTool && (project || (target->kind==domain::EntityKind::Part
+                &&(!targetScope||targetScope->currentIndex()==0))),tolerance);
         else if(isTool) {
             if(const auto plane=WorkPlaneFrameOf(id))made=kernel::RegionSplitPoint(plane->origin,plane->normal,true);
             else for(const auto& point:session_->Scene().points)if(point.entityId==id)
@@ -66,16 +73,25 @@ bool V2MainWindow::RefreshMixedTrimPreview() {
     const auto revision=document.Revision();
     const auto scopeKey=[&](const char* name,base::EntityId id){const auto* scope=findChild<QComboBox*>(name);
         return QString::number(scope?scope->currentIndex():0)+":"+booleanDock_->property(("trimFace_"+id.ToString()).c_str()).toString();};
-    const auto key=QString::fromStdString(input.target.ToString()+input.tools.front().ToString())
+    auto key=QString::fromStdString(input.target.ToString()+input.tools.front().ToString())
         +QStringLiteral("/%1/%2/%3/%4/%5/%6/%7").arg(revision).arg(direction.x).arg(direction.y).arg(direction.z)
             .arg(booleanDock_->WantsContactWire()).arg(scopeKey("trimTargetScope",input.target)).arg(scopeKey("trimToolScope",input.tools.front()));
+    key+=project ? "/sweep" : "/on";
+    for(const auto& id:input.tools) {
+        if(!document.FindEntity(id))return true;
+        key+="/"+QString::fromStdString(id.ToString())+"/"+scopeKey("trimToolScope",id);
+    }
     if(!contactBase_||!contactBase_->frozen||contactPreviewKey_!=key) {
         const auto a=resolve(input.target,{},false);
         if(!a.HasValue()){finish(QString::fromStdString(a.FirstMessageJa()),false);return true;}
-        const auto b=resolve(input.tools.front(),a.Value(),true);
-        if(!b.HasValue()){finish(QString::fromStdString(b.FirstMessageJa()),false);return true;}
+        std::vector<modeling::KernelShapeHandle> cutters;
+        for(const auto& id:input.tools) {
+            const auto b=resolve(id,a.Value(),true);
+            if(!b.HasValue()){finish(QString::fromStdString(b.FirstMessageJa()),false);return true;}
+            cutters.push_back(b.Value());
+        }
         const auto made=V2Calculation::Call(this,"交点で区画を分割しています…",
-            [](const auto&... args){return kernel::SplitNativeRegions(args...);},a.Value(),b.Value(),booleanDock_->WantsContactWire(),tolerance);
+            [](const auto&... args){return kernel::SplitByBoundaries(args...);},a.Value(),cutters,booleanDock_->WantsContactWire(),tolerance);
         if(document.Revision()!=revision){finish(QStringLiteral("文書が変更されました。選び直してください。"),false);return true;}
         if(!made.HasValue()){contactBase_.reset();finish(QString::fromStdString(made.FirstMessageJa()),false);return true;}
         contactBase_=made.Value();contactPreviewKey_=key;

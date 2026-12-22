@@ -93,6 +93,8 @@ bool ReadPage(const QJsonObject& node,const QHash<QUuid,std::shared_ptr<Instruct
         if(size.width()<1||size.height()<1||qint64(size.width())*size.height()>16000000)return false;
         page.legacyImage=reader.read();if(page.legacyImage.isNull())return false;}
     if(!node["yaw"].isDouble()||!node["pitch"].isDouble()||!node["span"].isDouble())return false;
+    page.roll=node["roll"].toDouble(0.);
+    if (!std::isfinite(page.roll) || (node.contains("roll") && !node["roll"].isDouble())) return false;
     page.yaw=node["yaw"].toDouble();page.pitch=node["pitch"].toDouble();page.span=node["span"].toDouble();
     if(!std::isfinite(page.yaw)||!std::isfinite(page.pitch)||!std::isfinite(page.span)||page.span<.001||page.span>1e9||
         !ReadVec(node["center"],page.center)||!node["parts"].isArray()||!node["marks"].isArray())return false;
@@ -115,7 +117,7 @@ QJsonObject Page(const InstructionPage& scene,QJsonArray& assets,QHash<QUuid,boo
     for(const auto& mark:scene.marks)marks.push_back(QJsonObject{{"text",mark.text},{"arrow",mark.arrow},
         {"start",Vec(mark.start)},{"end",Vec(mark.end)},{"font",Font(mark.font)}});
     return {{"id",scene.id.toString()},{"title",scene.title},{"legacy",scene.legacyPng},{"parts",parts},{"marks",marks},
-        {"yaw",scene.yaw},{"pitch",scene.pitch},{"span",scene.span},{"center",Vec(scene.center)}};
+        {"yaw",scene.yaw},{"pitch",scene.pitch},{"roll",scene.roll},{"span",scene.span},{"center",Vec(scene.center)}};
 }
 }
 QJsonObject V2InstructionMode::Snapshot() const {

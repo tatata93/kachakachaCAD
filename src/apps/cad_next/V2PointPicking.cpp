@@ -9,6 +9,7 @@
 #include <QString>
 #include <QPointF>
 #include <utility>
+#include <optional>
 
 namespace v2ui {
 kachakacha::v2::app::HoverResult ReferencePointAt(const V2Viewport& view,
@@ -18,10 +19,17 @@ kachakacha::v2::app::HoverResult ReferencePointAt(const V2Viewport& view,
     std::optional<kachakacha::v2::app::PickCandidate>* curve, bool useGrid)
 {
     using namespace kachakacha::v2;
-    modeling::SnapScene visible=scene;
-    if (!useGrid) visible.grid.visible = false;
-    std::erase_if(visible.curves,[&](const auto& item){return !view.EntityShown(item.entityId);});
-    std::erase_if(visible.points,[&](const auto& item){return !view.EntityShown(item.entityId);});
+    const auto hidden = [&](const auto& item){ return !view.EntityShown(item.entityId); };
+    std::optional<modeling::SnapScene> filtered;
+    if ((!suppressed || curve) && ((!useGrid && scene.grid.visible)
+        || std::any_of(scene.curves.begin(),scene.curves.end(),hidden)
+        || std::any_of(scene.points.begin(),scene.points.end(),hidden))) {
+        filtered.emplace(scene);
+        if (!useGrid) filtered->grid.visible = false;
+        std::erase_if(filtered->curves,hidden);
+        std::erase_if(filtered->points,hidden);
+    }
+    const auto& visible = filtered ? *filtered : scene;
     modeling::SnapSettings settings;settings.suppressed=suppressed;
     settings.includeScreenIntersections=false;
     const geometry::ScreenPoint pointer{position.x(),position.y()};
@@ -107,13 +115,15 @@ void V2Viewport::UpdateDirectionPrompt()
 
 kachakacha::v2::app::HoverResult V2Viewport::DirectionPointAt(const QPointF& position) const
 {
-    if (directionPick_->plane == DirectionPickPlane::WorkPlane) {
-        return v2ui::ReferencePointAt(*this, session_->Scene(),
-            session_->GetDocument().Snapshot().settings.tolerance, position,
-            snapSuppressedByKey_ || snapSuppressedBySetting_, nullptr, false);
-    }
-    kachakacha::v2::app::HoverResult hit;
-    hit.position = mapping_.UnprojectOntoPlane({position.x(), position.y()}, center_,
+    const bool screen = directionPick_->plane == DirectionPickPlane::Screen;
+    auto hit = v2ui::ReferencePointAt(*this, session_->Scene(),
+        session_->GetDocument().Snapshot().settings.tolerance, position,
+        snapSuppressedByKey_ || snapSuppressedBySetting_, nullptr, screen && display_.gridVisible && !gridSuppressedByMode_);
+    if (!screen) return hit;
+    // Compare both projected snap locations, even at different depths.
+    if (!hit.snap && ExplicitPointTarget()) { hit.position.reset(); return hit; }
+    const auto pixel = hit.snap ? ToScreen(hit.snap->position).value_or(position) : position;
+    hit.position = mapping_.UnprojectOntoPlane({pixel.x(), pixel.y()}, center_,
         kachakacha::v2::view::ForwardOf(orientation_));
     return hit;
 }
@@ -135,7 +145,8 @@ void V2Viewport::AcceptListedDirectionPoint(const std::optional<kachakacha::v2::
     // For screen alignment, use the same view plane as a click at this pixel.
     // For grid alignment, the shared acceptance code projects the exact delta.
     AcceptDirectionPoint(directionPick_->plane == DirectionPickPlane::Screen
-        ? DirectionPointAt(*screen).position : point, *screen);
+        ? mapping_.UnprojectOntoPlane({screen->x(), screen->y()}, center_, kachakacha::v2::view::ForwardOf(orientation_))
+        : point, *screen);
 }
 
 void V2Viewport::AcceptDirectionPoint(const std::optional<kachakacha::v2::geometry::Vector3>& point,

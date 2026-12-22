@@ -1068,7 +1068,10 @@ namespace {
         if (!turns) {
             continue;
         }
-        const double degrees = ClickGadgetAndMeasure(viewport, gadget);
+        const auto current = viewport.ViewGadgets();
+        const auto index = static_cast<std::size_t>(&gadget - layout.gadgets.data());
+        if (current.gadgets.size() <= index) return false;
+        const double degrees = ClickGadgetAndMeasure(viewport, current.gadgets[index]);
         if (!Explain((std::string("15度回った(実際は ") + std::to_string(degrees)
                          + "度)").c_str(),
                 std::abs(degrees - kachakacha::v2::view::kAxisArrowClickDegrees) < 0.5)) {
@@ -1394,6 +1397,7 @@ namespace {
     const QRectF cube = viewport.ViewCubeRect();
     int tried = 0;
     for (const auto& ring : layout.rings) {
+        viewport.SetViewDirection(ViewDirection::Isometric);
         for (std::size_t index = 0; index < ring.points.size(); ++index) {
             const QPointF on(ring.points[index].x, ring.points[index].y);
             // キューブの上はキューブが勝つ。そこは輪の出番ではない。

@@ -633,6 +633,8 @@ add_library(kachakacha_v2_core STATIC
     src/next/kachakacha/document/Commands.cpp
     src/next/kachakacha/document/Dimension.cpp
     src/next/kachakacha/document/DimensionSolver.cpp
+    src/next/kachakacha/app/SelectionEdit.cpp
+    src/next/kachakacha/modeling/SpurGear.cpp
     src/next/kachakacha/document/Document.cpp
     src/next/kachakacha/document/FeatureReevaluation.cpp
     src/next/kachakacha/modeling/GridModel.cpp
@@ -939,6 +941,7 @@ if(KACHACAD_BUILD_TESTS)
     kachakacha_add_v2_test(extrude_tests tests_v2/extrude_tests.cpp)
     kachakacha_add_v2_test(wire_cage_tests tests_v2/wire_cage_tests.cpp)
     kachakacha_add_v2_test(snap_tests tests_v2/snap_tests.cpp)
+    target_sources(kachakacha_v2_snap_tests PRIVATE tests_v2/snap_extension_tests.cpp)
     kachakacha_add_v2_test(snap_hysteresis_tests tests_v2/snap_hysteresis_tests.cpp)
     kachakacha_add_v2_test(grid_tests tests_v2/grid_tests.cpp)
     kachakacha_add_v2_test(loft_input_tests tests_v2/loft_input_tests.cpp)
@@ -1044,6 +1047,7 @@ kachakacha_add_v2_test(sub_document_tests tests_v2/sub_document_tests.cpp)
     kachakacha_add_v2_test(display_settings_tests tests_v2/display_settings_tests.cpp)
     kachakacha_add_v2_test(curve_projection_tests tests_v2/curve_projection_tests.cpp)
     kachakacha_add_v2_test(dimension_tests tests_v2/dimension_tests.cpp)
+    kachakacha_add_v2_test(spur_gear_tests tests_v2/spur_gear_tests.cpp)
     kachakacha_add_v2_test(measure_panel_tests tests_v2/measure_panel_tests.cpp)
     kachakacha_add_v2_test(manual_tests tests_v2/manual_tests.cpp)
     kachakacha_add_v2_test(sample_document_tests tests_v2/sample_document_tests.cpp)
@@ -1471,6 +1475,11 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2ParameterDock.cpp
         src/apps/cad_next/V2ParameterDock.h
         src/apps/cad_next/V2DimensionTool.cpp
+        src/apps/cad_next/V2SelectionEditUi.cpp
+        src/apps/cad_next/V2SketchText.cpp
+        src/apps/cad_next/V2SpurGear.cpp
+        src/apps/cad_next/V2InstructionNavigator.cpp
+        src/apps/cad_next/V2StockPanel.cpp
         src/apps/cad_next/V2DimensionUi.cpp
         src/apps/cad_next/V2DimensionDraw.cpp
         src/apps/cad_next/V2MeasureOverlay.cpp

@@ -800,11 +800,29 @@ struct Replay {
             return tabs&&wanted>=0&&wanted<tabs->count()&&tabs->isVisible()
                 &&Mouse(*tabs->tabBar(),tabs->tabBar()->tabRect(wanted).center())&&tabs->currentIndex()==wanted;
         }
+        if(op=="check_row"){
+            auto* list=dynamic_cast<QListWidget*>(Field(step));
+            if(!list || !list->isVisible())return false;
+            const int row=step["row"].toInt(-1);
+            for(int i=0;i<list->count();++i)
+                std::cout<<"UI option "<<i<<" "<<list->item(i)->text().toStdString()<<std::endl;
+            if(row<0)return !list->count() ? !step["required"].toBool() : true;
+            auto* item=list->item(row);
+            if(!item || !(item->flags()&Qt::ItemIsUserCheckable))return false;
+            const bool wanted=step["value"].toBool();
+            if((item->checkState()==Qt::Checked)==wanted)return true;
+            list->scrollToItem(item);QApplication::processEvents();
+            const auto pos=list->visualItemRect(item);
+            if(!Mouse(*list->viewport(),QPoint(pos.left()+7,pos.center().y())))return false;
+            return list->item(row) && (list->item(row)->checkState()==Qt::Checked)==wanted;
+        }
         if(op=="check"){
             auto* button=dynamic_cast<QAbstractButton*>(Field(step));
             if(!button||!button->isCheckable()||!button->isVisible())return false;
             const bool wanted=step["value"].toBool();
-            if(button->isChecked()!=wanted&&!Mouse(*button,button->rect().center()))return false;
+            const auto center = button->rect().center();
+            const auto hit = dynamic_cast<QCheckBox*>(button) ? QPoint(7,center.y()) : center;
+            if(button->isChecked()!=wanted&&!Mouse(*button,hit))return false;
             return button->isChecked()==wanted;
         }
         if(op=="key"){

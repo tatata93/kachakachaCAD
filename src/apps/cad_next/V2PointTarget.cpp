@@ -65,7 +65,7 @@ bool V2Viewport::PointInputActive() const
 {
     using kachakacha::v2::modeling::DrawingTool;
     if (ReferencePickPending() || V2ToolSelection::Active(*this)) return false;
-    if (directionPick_) return directionPick_->plane==DirectionPickPlane::WorkPlane;
+    if (directionPick_) return true;
     if (pickHandler_) return true;
     if (toolPickActive_ || boxSelect_.active) return false;
     const auto tool=session_->CurrentTool();

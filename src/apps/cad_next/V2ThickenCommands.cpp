@@ -21,6 +21,7 @@
 #include "V2SweptMaterialNote.h"
 
 #include "V2ThickenDock.h"
+#include "V2StockPanel.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/CommandParameters.h"
@@ -134,6 +135,37 @@ void AppendThickenPreviewMesh(V2ThickenPreviewState& state, KernelShapeHandle ha
     preview.triangles.insert(preview.triangles.end(), mesh.Value().triangles.begin(), mesh.Value().triangles.end());
     state.builtMeshes.emplace(handle.value, std::move(mesh.Value()));
 }
+template<class Lookup>
+bool ApplyStockToThickness(V2ThickenPreviewState& preview, V2ThickenDock& dock,
+    double thickness, double tolerance, Lookup lookup)
+{
+    auto& stock = V2StockPanel::Of(dock);
+    if (!stock.Enabled()) return true;
+    if (!kachakacha::v2::app::IncludesSolid(dock.OutputMode())) {
+        ReleaseThickenPreview(preview);
+        preview.outcome.refusalJa = "加工する場合は生成対象にソリッドを含めてください。";
+        return false;
+    }
+    const auto cut = stock.Apply(preview.built, lookup, tolerance);
+    ReleaseThickenPreview(preview);
+    if (!cut.HasValue()) {
+        preview.outcome.refusalJa = cut.FirstSummaryJa();
+        return false;
+    }
+    preview.outcome.volumeMm3 = cut.Value().totalVolumeMm3;
+    for (const auto& part : cut.Value().parts) {
+        preview.built.push_back(part.handle);
+        preview.builtSourceIndices.push_back(0);
+        preview.builtThickness.push_back(thickness);
+        preview.builtEdges.emplace_back();
+        AppendThickenPreviewMesh(preview, part.handle, {});
+    }
+    if (preview.builtMeshes.size() == preview.built.size()) return true;
+    preview.outcome.refusalJa = "加工結果を表示できません。";
+    ReleaseThickenPreview(preview);
+    return false;
+}
+
 auto BoundaryWiresFor(const V2ThickenPreviewState& state,
     kachakacha::v2::modeling::KernelShapeHandle handle,double tolerance)
 {
@@ -189,7 +221,8 @@ void AppendThicknessParts(V2ThickenPreviewState& state, std::size_t sourceIndex,
     }
 }
 
-V2ContactStopInput::Sources ThicknessContactSources(const std::vector<EntityId>& ids, const V2ThickenSourceFaces& faces)
+V2ContactStopInput::Sources ThicknessContactSources(const std::vector<EntityId>& ids, const V2ThickenSourceFaces& faces,
+    const V2StockPanel& stock)
 {
     V2ContactStopInput::Sources sources;
     sources.reserve(ids.size());
@@ -198,6 +231,7 @@ V2ContactStopInput::Sources ThicknessContactSources(const std::vector<EntityId>&
         sources.push_back({ids[i], picked ? picked->ref.pickedFaceIndex : std::nullopt,
             picked ? picked->parentAtPick : KernelShapeHandle{}});
     }
+    if (stock.Enabled()) for (const auto id : stock.stocks) sources.push_back({id, {}, {}});
     return sources;
 }
 
@@ -409,7 +443,7 @@ void V2MainWindow::RefreshThickenPreview()
     viewport_->HideToolPreview();
     auto* contact = thickenDock_->ContactStop();
     const bool stopped = !input.toPlane && contact && contact->Active();
-    const auto sources = stopped ? ThicknessContactSources(input.surfaces, faces) : V2ContactStopInput::Sources{};
+    const auto sources = stopped ? ThicknessContactSources(input.surfaces, faces, V2StockPanel::Of(*thickenDock_)) : V2ContactStopInput::Sources{};
     if (contact) contact->SetDisplaySources(sources);
     if (!kachakacha::v2::app::ThickenReadyToBuild(thicken_->input)) return;
     thicken_->outcome.evaluated = true;
@@ -485,6 +519,11 @@ void V2MainWindow::RefreshThickenPreview()
         AppendThicknessParts(*thicken_, index, built, std::move(preparedMesh),
             !input.direction && !input.toPlane && !stopped ? std::optional{std::move(preparedWires)} : std::nullopt);
     }
+    if (!ApplyStockToThickness(*thicken_, *thickenDock_, input.thicknessMm, tolerance.modelLinearMm,
+            [this](auto id) {
+                const auto found = partShapes_.find(id.ToString());
+                return found == partShapes_.end() ? KernelShapeHandle{} : found->second;
+            })) return;
     thicken_->outcome.available = true;
     thicken_->outcome.count = thicken_->built.size();
     thicken_->previewRevision = revision;
@@ -721,6 +760,7 @@ void V2MainWindow::EndThicken(bool keepTool)
     V2GeometryJob::CancelPreview(this);
     thicken_->contactThicknessCache.Clear();
     thicken_->shelfShown = keepTool;
+    if(thickenDock_) V2StockPanel::Of(*thickenDock_).Reset();
     viewport_->CancelReferencePick();
     if (thickenDock_ && thickenDock_->ContactStop()) {
         if (keepTool) thickenDock_->ContactStop()->SetDisplaySources({});
@@ -786,12 +826,14 @@ void V2MainWindow::ConfirmThicken()
     auto* contact = thickenDock_->ContactStop();
     const bool stopped = !toPlane && contact && contact->Active();
     if (stopped && (thicken_->previewRevision != session_->GetDocument().Revision()
-                   || !contact->PreviewTargetsMatch(ThicknessContactSources(thicken_->input.surfaces, thicken_->faces)))) {
+                   || !contact->PreviewTargetsMatch(ThicknessContactSources(thicken_->input.surfaces, thicken_->faces, V2StockPanel::Of(*thickenDock_))))) {
         RefreshThickenAll();
         return;
     }
     const bool directed = thicken_->input.direction.has_value();
-    const char* label = directed ? (toPlane ? "指定方向で面まで" : stopped ? "指定方向の厚み（接触停止）" : "指定方向の厚み")
+    auto& stock=V2StockPanel::Of(*thickenDock_);
+    if(stock.Enabled() && thicken_->previewRevision!=session_->GetDocument().Revision()){RefreshThickenAll();return;}
+    const char* label = stock.Enabled() ? (stock.Subtract()?"厚みで引く":"厚みで足す") : directed ? (toPlane ? "指定方向で面まで" : stopped ? "指定方向の厚み（接触停止）" : "指定方向の厚み")
         : stopped ? "厚み（接触停止）" : (toPlane ? "面を終端まで" : "面に厚み");
     const auto outcome = thicken_->outcome;
     const auto surfaces = thicken_->input.surfaces;
@@ -802,7 +844,7 @@ void V2MainWindow::ConfirmThicken()
     const auto warnings=thicken_->materialWarnings;
     const auto outputMode = thickenDock_->OutputMode();
     const auto* choice=findChild<QCheckBox*>(QStringLiteral("thickenIndependent"));
-    const bool independent=directed || stopped || (choice&&choice->isChecked());
+    const bool independent=stock.Enabled() || directed || stopped || (choice&&choice->isChecked());
     const bool makeSolid=kachakacha::v2::app::IncludesSolid(outputMode);
     std::vector<std::string> stagedParts;
     auto cleanup=qScopeGuard([&]{
@@ -851,6 +893,7 @@ void V2MainWindow::ConfirmThicken()
         }
         if(!boundaries.Attach(session_->GetDocument(),part))return;
     }
+    if(makeSolid && !stock.HideInputs(session_->GetDocument()))return;
     if (!transaction.Commit()) {
         SetStatus(QStringLiteral("厚み: 途中で失敗したので、何も作っていません。"));
         return;

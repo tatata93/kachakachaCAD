@@ -1,5 +1,6 @@
 #include "V2NumericSpinBox.h"
 #include "V2ThickenDock.h"
+#include "V2StockPanel.h"
 #include "V2ContactStopInput.h"
 #include "V2MainWindow.h"
 #include "V2PanelFrame.h"
@@ -119,6 +120,8 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
         targetHandler_(targets_[static_cast<std::size_t>(index)].entityId);
     });
 
+    layout->addWidget(MakePanelSectionTitle(body, QStringLiteral("操作")));
+    layout->addWidget(new V2StockPanel(body,nullptr));
     layout->addWidget(MakePanelSectionTitle(body, QStringLiteral("生成対象")));
     output_ = new V2SolidOutputSelector(body, "thickenOutput");
     layout->addWidget(output_);

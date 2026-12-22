@@ -43,7 +43,7 @@ InstructionPage* SceneFor(std::vector<InstructionPage>* scenes,const QUuid& id) 
 }
 QString SceneImageKey(const InstructionPage& scene,QSize size) {
     QByteArray data;QDataStream stream(&data,QIODevice::WriteOnly);
-    stream<<scene.id<<size<<scene.yaw<<scene.pitch<<scene.span<<scene.center.x<<scene.center.y<<scene.center.z;
+    stream<<scene.id<<size<<scene.yaw<<scene.pitch<<scene.roll<<scene.span<<scene.center.x<<scene.center.y<<scene.center.z;
     stream<<scene.legacyPng<<scene.legacyImage.size()<<quint64(scene.parts.size())<<quint64(scene.marks.size());
     for(const auto& part:scene.parts) {
         stream<<part.id<<part.visible<<part.offset.x<<part.offset.y<<part.offset.z<<part.rotation;

@@ -9,6 +9,9 @@
 #include "V2SelectionMeasurement.h"
 #include "V2ToolSelection.h"
 #include "V2DimensionTool.h"
+#include "V2SketchText.h"
+#include "V2SpurGear.h"
+#include "V2ExtrudeDock.h"
 #include "V2HistoryShapePlan.h"
 #include "V2ShellSplitTool.h"
 #include "V2ExtrudeBuildJobs.h"
@@ -36,11 +39,23 @@
 
 bool V2MainWindow::IsShelfCommand(std::string_view id)
 {
-    return id == "measure.open" || id == "dimension.open" || id == "edit.numeric";
+    return id == "sketch.gear" || id == "sketch.text" || id == "measure.open" || id == "dimension.open" || id == "edit.numeric";
 }
 
 void V2MainWindow::RunShelfCommand(std::string_view id)
 {
+    if (id == "sketch.gear") {
+        OpenSpurGear(*this, [this](double width) {
+            if (width == 0.) { AdoptCurrentDocument(); return; }
+            RunCommand("part.extrude");
+            if (extrudeDock_ && extrudeSnapshot_) extrudeDock_->TypeDistanceMm(width);
+        });
+        return;
+    }
+    if(id=="sketch.text"){
+        OpenSketchText(*this,[this]{ AdoptCurrentDocument(); });
+        return;
+    }
     if(id=="dimension.open"){V2DimensionTool::Open(*this);return;}
     if (id == "measure.open") {
         // 選んでいるものを測って出す。何も選んでいなければ、何を選ぶかを言う。

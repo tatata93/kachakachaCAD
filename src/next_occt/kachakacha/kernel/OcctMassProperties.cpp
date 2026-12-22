@@ -42,6 +42,7 @@
 #include <numeric>
 #include "kachakacha/kernel/OcctSolidTopology.h"
 #include <gp_Vec.hxx>
+#include <gp_Pln.hxx>
 #include <gp_Vec2d.hxx>
 #include <NCollection_Array1.hxx>
 #include <array>
@@ -352,7 +353,17 @@ OffsetEstimate MeasureOffsetVolume(const TopoDS_Shape& shape,const gp_Pnt& origi
         if(s.GetType()==GeomAbs_Plane) {
             GProp_GProps area;
             const double relative=BRepGProp::SurfaceProperties(face,area,1e-10);
-            if(!Accurate(relative,area))throw Standard_Failure("Planar trim area integration failed");
+            if (!Accurate(relative,area)) {
+                // A thin planar cap can have an unstable area estimate. Use
+                // its oriented trim curves with the same global error gate.
+                measured.hasCurvedTrim = true;
+                const auto trimmed = TrimmedFlux(face, s, origin, centroid, trimDepthLimit);
+                for (int k=0; k<(centroid?4:1); ++k) {
+                    sum[k] += sign*trimmed.value[k];
+                    error[k] += trimmed.error[k];
+                }
+                continue;
+            }
             const gp_Vec r(origin,area.CentreOfMass());
             const double flux=sign*area.Mass()*r.Dot(gp_Vec(s.Plane().Axis().Direction()));
             sum[0]+=flux/3;
@@ -798,6 +809,27 @@ void VolumeProperties(const TopoDS_Shape& shape,GProp_GProps& properties,bool ce
         if(dividedMeasurement&&Accurate(dividedMeasurement->error,dividedMeasurement->properties)) {
             acceptFallback(dividedMeasurement->properties);
             return;
+        }
+    }
+    // Trimmed freeform caps and their step walls can have vanishing flux
+    // in the default integration frame. In particular, STEP re-import can
+    // make adaptive refinement spend minutes on a nearly zero component.
+    // An oblique reference plane gives the same closed volume by the
+    // divergence theorem. Keep the same integrator and error limits.
+    if(!composite && !centroid && shape.ShapeType()==TopAbs_SOLID) {
+        bool freeform=false;
+        for(TopExp_Explorer e(shape,TopAbs_FACE);e.More()&&!freeform;e.Next()) {
+            const BRepAdaptor_Surface s(TopoDS::Face(e.Current()));
+            freeform=(s.GetType()==GeomAbs_BSplineSurface || s.GetType()==GeomAbs_BezierSurface)
+                && s.UDegree()>1 && s.VDegree()>1;
+        }
+        TopExp_Explorer vertex(shape,TopAbs_VERTEX);
+        if(freeform && vertex.More()) {
+            const auto originPoint=BRep_Tool::Pnt(TopoDS::Vertex(vertex.Current()));
+            const gp_Pln frame(originPoint,gp_Dir(.374,.231,1.));
+            GProp_GProps oblique;
+            const double relative=BRepGProp::VolumePropertiesGK(shape,oblique,frame,1e-10,false,true,false,false);
+            if(Accurate(relative,oblique)) { acceptFallback(oblique);return; }
         }
     }
     double error=BRepGProp::VolumePropertiesGK(shape,measured,1e-10,false,true,centroid,false);

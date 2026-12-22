@@ -1,4 +1,5 @@
 #include "kachakacha/base/TestHarness.h"
+#include "kachakacha/app/SelectionEdit.h"
 #include "kachakacha/document/Dimension.h"
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/io/DocumentFile.h"
@@ -100,4 +101,113 @@ KACHA_V2_TEST(dimension, independent_edit_cannot_break_constraint)
     Require(f.doc.Run(document::UpdateFeatureDefinitionCommand(feature.id,wire,{},"edit")).committed,"reference releases constraint");
     RequireNear(f.Value(reference),20,1e-5,"reference follows geometry");
 }
+namespace {
+app::SelectionRef Edge(domain::SegmentRef edge,int end=-1)
+{
+    app::SelectionRef r;r.entityId=edge.entityId;r.segmentId=edge.segmentId;
+    r.kind=end<0?app::SelectionElementKind::Edge:app::SelectionElementKind::Vertex;
+    if(end>=0)r.curveParameter=end;
+    return r;
+}
+app::SelectionRef Point(Fixture& f,geometry::Vector3 p)
+{
+    domain::Feature feature;feature.id=f.ids.NextTyped<base::IdKind::Feature>();feature.type=domain::FeatureType::CreatePoint;
+    domain::Entity entity;entity.id=f.ids.NextTyped<base::IdKind::Entity>();entity.createdBy=feature.id;entity.kind=domain::EntityKind::Point;
+    domain::CreatePointDefinition point;point.positionMm=p;
+    point.xExpression={"",p.x,geometry::QuantityKind::Length};
+    point.yExpression={"",p.y,geometry::QuantityKind::Length};
+    point.zExpression={"",p.z,geometry::QuantityKind::Length};
+    feature.definition=point;feature.outputs.push_back({"point",entity.id,entity.kind});
+    Require(f.doc.Run(document::AddFeatureCommand(feature,{entity},"point")).committed,"add point");
+    app::SelectionRef ref;ref.entityId=entity.id;return ref;
+}
+void Change(Fixture& f,const app::SelectionEdit& edit,double value)
+{
+    const auto current=app::PlanSelectionEdit(f.doc.Snapshot(),edit);
+    Require(current.HasValue(),current.FirstSummaryJa());
+    const auto result=f.doc.Run(app::SetSelectionValue(edit,value));
+    Require(result.committed,result.diagnostics.empty()?"edit committed":result.diagnostics.front().summaryJa);
+    Require(f.doc.Undo(),"undo");
+    RequireNear(app::PlanSelectionEdit(f.doc.Snapshot(),edit).Value().current,current.Value().current,1.e-7,"undo value");
+    Require(f.doc.Redo(),"redo");
+    io::DocumentFile file;file.snapshot=f.doc.Snapshot();
+    const auto saved=io::SaveDocument(file);Require(saved.HasValue(),"save");
+    const auto loaded=io::LoadDocument(saved.Value());Require(loaded.HasValue(),loaded.FirstSummaryJa());
+    RequireNear(app::PlanSelectionEdit(loaded.Value().snapshot,edit).Value().current,value,1.e-6,"measured after reopen");
+}
+}
+KACHA_V2_TEST(dimension, ordered_distance_translates_segment_and_keeps_join)
+{
+    Fixture f;auto a=f.Line({0,0,1},{10,0,1}),b=f.Line({2,3,5},{8,3,5});
+    auto join=f.Line({8,3,5},{12,7,7}),unrelated=f.Line({45,6,7},{46,7,8});
+    app::SelectionEdit edit;edit.refs={Edge(a),Edge(b)};
+    RequireNear(app::PlanSelectionEdit(f.doc.Snapshot(),edit).Value().current,5,1.e-8,"spatial distance");
+    Change(f,edit,10);
+    auto ends=[&](domain::SegmentRef s){return document::EvaluateDimension(f.doc.Snapshot(),f.Dim("dim_length",{s},0,false)).Value().anchors;};
+    RequireNear(geometry::Distance(ends(b)[0],{2,6,9}),0,1.e-8,"rigid shift");
+    RequireNear(geometry::Distance(ends(b)[1],ends(join)[0]),0,1.e-8,"join preserved");
+    RequireNear(geometry::Distance(ends(join)[1],{12,7,7}),0,1.e-8,"distant end fixed");
+    RequireNear(geometry::Distance(ends(unrelated)[0],{45,6,7}),0,1.e-8,"unrelated stable");
+    edit.refs={Edge(b,0),Edge(b,1)};Change(f,edit,4);
+    RequireNear(geometry::Distance(ends(b)[0],{2,6,9}),0,1.e-8,"endpoint not whole");
+    Require(!f.doc.Run(app::SetSelectionValue(edit,0)).committed,"zero length refused");
+    f.Set(f.Dim("dim_length",{b},4));
+    Require(!f.doc.Run(app::SetSelectionValue(edit,3)).committed,"existing driving dimension protected");
+}
+KACHA_V2_TEST(dimension, direct_point_segment_crossing_and_three_points)
+{
+    Fixture f;const auto a=Point(f,{1,0,1}),pivot=Point(f,{0,0,1}),b=Point(f,{0,1,1});
+    app::SelectionEdit edit;edit.refs={a,b};
+    Change(f,edit,3);
+    edit.kind=app::SelectionEditKind::ThreePointAngle;edit.refs={a,pivot,b};Change(f,edit,45);
+    auto edge=Edge(f.Line({-5,0,1},{5,0,1}));
+    edit.kind=app::SelectionEditKind::Distance;edit.refs={edge,b};Change(f,edit,2.5);
+    edit.refs={pivot,edge};edit.opposite=true;Change(f,edit,2);
+    auto crossing=Edge(f.Line({0,-4,1},{0,4,1}));edit.refs={edge,crossing};
+    Change(f,edit,1.25);
+    edit.refs={a,Point(f,{1,0,1})};edit.direction={0,0,1};Change(f,edit,.01);
+}
+KACHA_V2_TEST(dimension, direct_rotation_keeps_shared_pivot_length_and_reference)
+{
+    Fixture f;const auto a=f.Line({0,0,0},{4,0,0}),b=f.Line({0,0,0},{0,3,4});
+    app::SelectionEdit edit;edit.kind=app::SelectionEditKind::LineAngle;edit.refs={Edge(a),Edge(b)};
+    Change(f,edit,30);
+    const auto dim=f.Dim("dim_length",{b},0,false);
+    RequireNear(f.Value(dim),5,1.e-8,"rotation preserves length");
+    const auto endpoints=document::EvaluateDimension(f.doc.Snapshot(),dim).Value().anchors;
+    RequireNear(geometry::Distance(endpoints[0],{}),0,1.e-9,"shared pivot");
+    RequireNear(endpoints[1].z,2,1.e-8,"3D rotation in original plane");
+    Change(f,edit,180);edit.direction={0,0,1};edit.opposite=true;Change(f,edit,60);
+    Require(document::EvaluateDimension(f.doc.Snapshot(),dim).Value().anchors[1].z<0,"opposite turn");
+    Change(f,edit,0);
+    auto parallel=f.Line({4,2,3},{10,2,3});
+    edit.refs={Edge(a),Edge(parallel)};edit.pivotEnd=true;Change(f,edit,90);
+    auto p=document::EvaluateDimension(f.doc.Snapshot(),f.Dim("dim_length",{parallel},0,false)).Value().anchors;
+    RequireNear(geometry::Distance(p[1],{10,2,3}),0,1.e-8,"chosen pivot");
+}
 KACHA_V2_TEST_MAIN("dimension_tests")
+
+KACHA_V2_TEST(dimension, spatial_distance_and_angle_value_table)
+{
+    for (int i = 0; i < 24; ++i) {
+        Fixture f;
+        const double h = (i%3 == 0) ? 0. : (i - 8)*.13;
+        auto line = f.Line({0,0,1}, {10,0,1});
+        auto moved = f.Line({2,3,1+h}, {7,3,1+h});
+        app::SelectionEdit edit;
+        if (i%4 == 0) edit.refs = {Edge(line), Edge(moved)};
+        if (i%4 == 1) edit.refs = {Edge(line,1), Edge(moved,0)};
+        if (i%4 == 2) edit.refs = {Edge(line), Point(f,{5,3,1+h})};
+        if (i%4 == 3) edit.refs = {Point(f,{5,1,1}), Edge(moved)};
+        Change(f, edit, 1.25 + .23*i);
+        edit.kind = app::SelectionEditKind::LineAngle;
+        if (i%2 == 0) {
+            auto pivot = f.Line({0,0,1}, {2,6,1+h});
+            edit.refs = {Edge(line), Edge(pivot)};
+        } else {
+            edit.kind = app::SelectionEditKind::ThreePointAngle;
+            edit.refs = {Point(f,{30,20,1}), Point(f,{22,20,1}), Point(f,{25,23,1+h})};
+        }
+        Change(f, edit, 7. + i*7.);
+    }
+}

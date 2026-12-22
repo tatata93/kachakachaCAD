@@ -37,39 +37,10 @@ namespace {
 
 using kachakacha::v2::base::EntityId;
 
-bool StraightBandRails(const std::vector<kachakacha::v2::geometry::Vector3>& a,
-    const std::vector<kachakacha::v2::geometry::Vector3>& b)
-{
-    using namespace kachakacha::v2::geometry;
-    if (a.size()<3 || a.size()!=b.size()) return false;
-    const auto da=a.back()-a.front(),db=b.back()-b.front();
-    if (da.LengthSquared()<1e-18 || db.LengthSquared()<1e-18) return false;
-    for (std::size_t i=1;i+1<a.size();++i) {
-        const double ta=Dot(a[i]-a.front(),da)/da.LengthSquared();
-        const double tb=Dot(b[i]-b.front(),db)/db.LengthSquared();
-        if (ta<0 || ta>1 || tb<0 || tb>1 || std::abs(ta-tb)>1e-10
-            || Distance(a[i],a.front()+da*ta)>1e-9
-            || Distance(b[i],b.front()+db*tb)>1e-9) return false;
-    }
-    return true;
-}
-
 struct BandRailWires {
     EntityId bottom, top;
     bool missingIntervals = false;
 };
-
-auto BandRailPoints(const std::vector<kachakacha::v2::geometry::Vector3>& bottom,
-    const std::vector<kachakacha::v2::geometry::Vector3>& top)
-{
-    // Remove redundant stations only when both rails are exactly straight
-    // and the retained endpoints preserve their original correspondence.
-    if (StraightBandRails(bottom, top)) {
-        return std::pair{std::vector{bottom.front(), bottom.back()},
-            std::vector{top.front(), top.back()}};
-    }
-    return std::pair{bottom, top};
-}
 
 BandRailWires AddBandRailWires(V2MainWindow& window,
     const std::vector<kachakacha::v2::geometry::CurveSegment>& bottom,
@@ -562,7 +533,7 @@ bool V2MainWindow::FreezeWithDefinition(
         if (!selected.empty() && std::find(selected.begin(),selected.end(),panelIndex)==selected.end()) { continue; }
         const std::string label = modelName + " 部材"
             + std::to_string(panelIndex + 1) + " (" + stateName + ")";
-        const auto [bottomPoints, topPoints] = BandRailPoints(rails[band], rails[band+1]);
+        const auto [bottomPoints, topPoints] = V2PairedRailPoints(rails[band], rails[band+1]);
         const auto paired = AddBandRailWires(*this, PolylineOf(bottomPoints), PolylineOf(topPoints),
             bottomPoints.size(), topPoints.size(), label, freezeOutput_ == FreezeOutput::WiresOnly);
         if (paired.missingIntervals) {

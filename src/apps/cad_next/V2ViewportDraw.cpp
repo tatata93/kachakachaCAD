@@ -67,6 +67,27 @@ public:
     bool valid=false;
     std::array<std::vector<QLineF>,2> lines;
 };
+
+void DrawProjectedGrid(QPainter& painter, const std::array<std::vector<QLineF>, 2>& linesByLevel,
+    bool overlay, QColor major, QColor minor)
+{
+    painter.save();
+    painter.setBrush(Qt::NoBrush);
+    for (int i = 0; i < 2; ++i) {
+        const auto& lines = linesByLevel[i];
+        if (lines.empty()) continue;
+        const auto draw = [&](QColor color, double width) {
+            painter.setPen(QPen(color, width));
+            painter.drawLines(lines.data(), int(lines.size()));
+        };
+        // The overlay crosses dark faces and the light background in the same stroke.
+        // Give major lines a light edge and a dark core. Wires are drawn last.
+        if (overlay && i == 1) draw(QColor(255, 255, 255, 155), 2.5);
+        if (overlay) draw(i ? QColor(20, 73, 123, 190) : QColor(38, 99, 145, 112), 1.);
+        else draw(i ? major : minor, 1.);
+    }
+    painter.restore();
+}
 }
 
 void V2Viewport::DrawGrid(QPainter& painter) const
@@ -80,12 +101,10 @@ void V2Viewport::DrawGrid(QPainter& painter) const
     if(!cache)cache=new GridProjectionCache(owner);
     const GridProjectionKey key{mapping_.matrix,mapping_.widthPx,mapping_.heightPx,grid.majorSpacingMm,
         grid.subdivision,grid.origin,grid.uDirection,grid.vDirection,workPlane_.origin,workPlane_.normal};
-    if(cache->valid&&cache->key==key) {
-        painter.save();painter.setBrush(Qt::NoBrush);
-        for(int i=0;i<2;++i){painter.setPen(QPen(i==0?palette_.gridMinor:palette_.gridMajor,1.0));
-            if(!cache->lines[i].empty())painter.drawLines(cache->lines[i].data(),int(cache->lines[i].size()));}
-        painter.restore();return;
-    }
+    const auto drawProjected = [&] {
+        DrawProjectedGrid(painter, cache->lines, gridOnTop_, palette_.gridMajor, palette_.gridMinor);
+    };
+    if (cache->valid && cache->key == key) { drawProjected(); return; }
     cache->valid=false;for(auto& lines:cache->lines)lines.clear();
     const double pixelsPerMm = mapping_.PixelsPerMillimeterAt(workPlane_.origin);
     if (!(pixelsPerMm > 0.0)) {
@@ -104,10 +123,7 @@ void V2Viewport::DrawGrid(QPainter& painter) const
         return;
     }
 
-    // Grid paths contain independent open lines; never inherit a surface fill brush.
-    painter.save();
-    painter.setBrush(Qt::NoBrush);
-    const auto drawSet = [&](double spacingMm, const QColor& color, int slot) {
+    const auto drawSet = [&](double spacingMm, int slot) {
         if (spacingMm * pixelsPerMm < 6.0) {
             return;
         }
@@ -116,7 +132,6 @@ void V2Viewport::DrawGrid(QPainter& painter) const
         if (!range.any) {
             return;
         }
-        painter.setPen(QPen(color, 1.0));
         auto& lines=cache->lines[slot];
         // Independent grid strokes do not need QPainterPath's path stroker/tessellator.
         // Clip before submitting: almost edge-on planes can project endpoints far outside the widget.
@@ -154,16 +169,15 @@ void V2Viewport::DrawGrid(QPainter& painter) const
                 append(*sc,*sd);
             }
         }
-        if(!lines.empty())painter.drawLines(lines.data(),int(lines.size()));
     };
     if (majorPx >= 6.0) {
         // 副点: 0 = 主点のみ、2 = 1/2、3 = 1/3、4 = 1/4(V1 と同じ)。
         if (grid.subdivision >= 2) {
-            drawSet(majorMm / grid.subdivision, palette_.gridMinor, 0);
+            drawSet(majorMm / grid.subdivision, 0);
         }
-        drawSet(majorMm, palette_.gridMajor, 1);
+        drawSet(majorMm, 1);
     }
-    painter.restore();
+    drawProjected();
     cache->key=key;cache->valid=true;
     owner->setProperty("gridProjectionBuilds",owner->property("gridProjectionBuilds").toULongLong()+1);
 }

@@ -1,3 +1,4 @@
+#include "V2InstructionNavigator.h"
 #include <QRectF>
 #include <QPointF>
 #include <QString>
@@ -50,6 +51,7 @@ int ArrowHandleAt(const InstructionPage& page, int index, QPointF point,
 V2InstructionScene::V2InstructionScene(QWidget* parent):QWidget(parent){setObjectName("instructionCanvas3d");setMinimumSize(300,260);setMouseTracking(true);setFocusPolicy(Qt::StrongFocus);}
 void V2InstructionScene::SetPage(InstructionPage* page){
     // Callers may have reallocated scenes; never dereference the previous page here.
+    navigator_.reset();
     editDragPending_=false;page_=page;selected_=selectedMark_=-1;CancelInput();
 }
 void V2InstructionScene::BeginEditDrag(){
@@ -95,10 +97,19 @@ geometry::Vector3 V2InstructionScene::WorldAt(QPointF p) const{
     }
     return mapping_.UnprojectOntoPlane({p.x(),p.y()},page_->center,forward_).value_or(page_->center);
 }
-void V2InstructionScene::paintEvent(QPaintEvent*){if(cache_.size()!=size())cache_=Render(size(),true);QPainter painter(this);painter.fillRect(rect(),Qt::white);painter.drawImage(0,0,cache_);}
+void V2InstructionScene::paintEvent(QPaintEvent*){if(cache_.size()!=size())cache_=Render(size(),true);QPainter painter(this);painter.fillRect(rect(),Qt::white);painter.drawImage(0,0,cache_);
+    if (page_ && page_->legacyImage.isNull()) {
+        if (!navigator_) navigator_=std::make_shared<V2InstructionNavigator>();
+        navigator_->Paint(*page_,size(),painter);
+    }
+}
 void V2InstructionScene::mousePressEvent(QMouseEvent* event){
     if(!page_)return;
     setFocus(Qt::MouseFocusReason);
+    if (event->button() == Qt::LeftButton && navigator_ && navigator_->Press(*page_, *event)) {
+        if (beginChange) beginChange();
+        return;
+    }
     if(editDragPending_)CancelInput();
     if(cache_.size()!=size())cache_=Render(size(),true);
     last_=event->position();
@@ -144,6 +155,7 @@ void V2InstructionScene::mousePressEvent(QMouseEvent* event){
     dragging_=tool_=="move"&&(selected_>=0||selectedMark_>=0);BeginEditDrag();Refresh();
 }
 void V2InstructionScene::mouseMoveEvent(QMouseEvent* event){
+    if (page_ && navigator_ && navigator_->Move(*page_, *event, false)) { Refresh(); return; }
     if(!page_)return;const auto at=event->position(),delta=at-last_;last_=at;
     if(event->buttons()&Qt::RightButton){page_->yaw-=delta.x()*.01;page_->pitch=std::clamp(page_->pitch+delta.y()*.01,-1.55,1.55);}
     else if(event->buttons()&Qt::MiddleButton){const auto a=mapping_.UnprojectOntoPlane({at.x(),at.y()},page_->center,forward_);
@@ -161,6 +173,11 @@ void V2InstructionScene::mouseMoveEvent(QMouseEvent* event){
     }else if(arrowPending_)preview_=WorldAt(at);else return;Refresh();
 }
 void V2InstructionScene::mouseReleaseEvent(QMouseEvent* event){
+    if (page_ && navigator_ && event->button()==Qt::LeftButton && navigator_->Move(*page_, *event, true)) {
+        Refresh();
+        if (endChange) endChange();
+        return;
+    }
     if(page_&&event->button()==Qt::LeftButton&&arrowPending_&&arrowDrag_){
         preview_=WorldAt(event->position());
         if(QLineF(arrowPress_,event->position()).length()>=4&&(preview_-start_).Length()>1e-6&&CanAddMark()){

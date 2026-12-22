@@ -26,17 +26,21 @@ V2DimensionTool* V2DimensionTool::Open(V2MainWindow& window)
     window.operationHost_->SetShelves({});window.viewport_->SetSelection(selection);
     auto* tool=new V2DimensionTool(window);
     window.operationHost_->ShowTemporaryPage(tool,QStringLiteral("寸法"));
-    tool->TakeSelection();return tool;
+    if(selection.ordered.size()==2 || (selection.ordered.empty() && selection.entityIds.size()==2))
+        tool->kind_->setCurrentIndex(9);
+    else tool->TakeSelection();
+    return tool;
 }
 V2DimensionTool::V2DimensionTool(V2MainWindow& window):QWidget(&window),window_(window),
     documentId_(window.Session().GetDocument().Snapshot().id)
 {
     setObjectName(QStringLiteral("dimensionTool"));BuildUi();Reset();RefreshList();qApp->installEventFilter(this);
     connect(window_.EntityTree(),&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem* item,int){
-        if(!isVisible()||activeInput_<0||!item||V2ToolSelection::Active(*window_.viewport_))return;
+        if(!isVisible()||(!Direct() && activeInput_<0)||!item||V2ToolSelection::Active(*window_.viewport_))return;
         const auto key=V2EntityTree::KeyOf(item);
         if(!key.startsWith("entity:"))return;
         const auto id=base::EntityId::Parse(key.mid(7).toStdString());if(!id)return;
+        if(Direct()){app::SelectionRef ref;ref.entityId=*id;PickEdit(ref);return;}
         if(kind_->currentIndex()>=6) {
             status_->setText(QStringLiteral("端点は3Dビューで指定してください。一覧の線全体から端点を推測しません。"));return;
         }
@@ -53,6 +57,8 @@ void V2DimensionTool::Reset()
     dimension_.dimensionU=window_.viewport_->WorkPlane().uAxis;
     dimension_.dimensionV=window_.viewport_->WorkPlane().vAxis;
     window_.viewport_->SetDimensionPreview({});
+    SwitchPage();
+    if(Direct()){ClearEdit();return;}
     UpdateKind();status_->setText(QStringLiteral("作図線を選んでください。角度・2点間は2本選びます。"));
 }
 void V2DimensionTool::UpdateKind()
@@ -66,6 +72,7 @@ void V2DimensionTool::UpdateKind()
 }
 bool V2DimensionTool::AddTarget(const app::SelectionRef& ref)
 {
+    if(Direct())return PickEdit(ref);
     if(!ref.segmentId){status_->setText(QStringLiteral("寸法を付ける作図線を選んでください。"));return false;}
     if(placing_ && activeInput_<0){dimension_.segments.clear();dimension_.targets.clear();placing_=false;}
     auto& refs=dimension_.segments;
@@ -106,6 +113,7 @@ void V2DimensionTool::TakeSelection()
 
 void V2DimensionTool::RefreshPreview()
 {
+    if(Direct()){ShowEdit(false);return;}
     if(loading_ || !status_)return;
     RefreshInputRoles();
     const auto current=document::EvaluateDimension(window_.session_->GetDocument().Snapshot(),dimension_);
@@ -124,6 +132,7 @@ void V2DimensionTool::RefreshPreview()
 bool V2DimensionTool::Commit()
 {
     if(window_.session_->GetDocument().Snapshot().id!=documentId_){status_->setText(QStringLiteral("文書が変わりました。寸法ツールを開き直してください。"));return false;}
+    if(Direct())return CommitEdit();
     dimension_.driving=driving_->isChecked();dimension_.label=name_->text().toStdString();
     dimension_.recordedValue=value_->value()*(dimension_.unit=="rad" ? 3.141592653589793/180 : 1);
     if(!dimension_.labelPosition && dimension_.anchors.size()>=2) {
@@ -159,6 +168,6 @@ void V2DimensionTool::Load(base::DimensionId id)
         kind_->setCurrentIndex(kind);driving_->setChecked(dim.driving);name_->setText(QString::fromStdString(dim.label));
         const auto evaluated=document::EvaluateDimension(window_.session_->GetDocument().Snapshot(),dim);
         value_->setValue((evaluated.HasValue() ? evaluated.Value().value : dim.recordedValue)*(dim.unit=="rad" ? 180/3.141592653589793 : 1));
-        loading_=false;placing_=true;UpdateKind();return;
+        loading_=false;placing_=true;SwitchPage();UpdateKind();return;
     }
 }

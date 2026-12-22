@@ -24,6 +24,42 @@ bool IsGridSnap(SnapKind kind) {
     return kind==SnapKind::GridMajor || kind==SnapKind::GridMinor || kind==SnapKind::GridOnCurve;
 }
 
+// A 3D extension belongs to the source curve. A point on the current work
+// plane may be far away in depth even when it projects to the cursor.
+std::optional<Vector3> ExtensionAtPointer(const geometry::CurveSegment& segment,
+    const std::optional<ScreenMapping::Ray>& ray,const SnapSettings& settings,double eps)
+{
+    if(!ray || !(settings.maximumExtensionMm>0))return {};
+    if(segment.Kind()==CurveKind::CircularArc) {
+        const auto n=segment.Normal();
+        const double den=Dot(ray->direction,n);
+        if(std::abs(den)<1.e-12)return {};
+        return geometry::ExtensionPoint(segment,ray->origin+ray->direction*
+            (Dot(segment.Center()-ray->origin,n)/den),settings.maximumExtensionMm);
+    }
+    if(segment.Kind()!=CurveKind::Line)return {};
+    const auto start=segment.StartPoint(),span=segment.EndPoint()-start;
+    const auto length=span.Length();
+    if(length<=eps)return {};
+    const auto axis=span*(1./length);
+    if(settings.limitPlane) {
+        const auto& plane=*settings.limitPlane;
+        const auto cosine=Dot(axis,plane.normal);
+        if(std::abs(cosine)>1.e-12 && std::abs(cosine)*length>eps) {
+            const auto t=Dot(plane.origin-start,plane.normal)/cosine;
+            return geometry::ExtensionPoint(segment,start+axis*t,settings.maximumExtensionMm);
+        }
+    }
+    const auto v=ray->direction;
+    const auto across=axis-v*(Dot(axis,v)/Dot(v,v));
+    const auto scale=Dot(across,across);
+    if(scale<=1.e-16)return {};
+    const double t=Dot(ray->origin-start,across)/scale;
+    if(!std::isfinite(t) || (t>=0 && t<=length) || t < -settings.maximumExtensionMm
+        || t>length+settings.maximumExtensionMm)return {};
+    return start+axis*t;
+}
+
 //! 吸着先の出どころだけを入れた候補。種類・位置・距離は Collector::Add が入れる。
 [[nodiscard]] SnapCandidate From(const EntityId& entityId = {}, const SegmentId& segmentId = {},
     std::int64_t featureIndex = 0)
@@ -333,6 +369,7 @@ std::vector<SnapCandidate> CollectSnapCandidates(const SnapScene& scene,
         collector.Add(SnapKind::DrawingPoint, point.position, From(point.entityId));
     }
 
+    const auto pointerRay=mapping.RayThrough(pointer);
     const auto pointerOnPlane = scene.workPlane.active
         ? mapping.UnprojectOntoPlane(pointer,scene.workPlane.origin,scene.workPlane.normal)
         : std::optional<Vector3>{};
@@ -391,13 +428,8 @@ std::vector<SnapCandidate> CollectSnapCandidates(const SnapScene& scene,
         }
         }
         // 延長線上(V1の Extension)。基準点ではなく、画面の位置から決める。
-        if (const auto onPlane = pointerOnPlane) {
-            if (const auto extension = geometry::ExtensionPoint(curve.segment, *onPlane,
-                    settings.maximumExtensionMm)) {
-                collector.Add(SnapKind::Extension, *extension,
-                    From(curve.entityId, curve.segmentId));
-            }
-        }
+        if (const auto extension=ExtensionAtPointer(curve.segment,pointerRay,settings,tolerance.modelLinearMm))
+            collector.Add(SnapKind::Extension,*extension,From(curve.entityId,curve.segmentId));
         // 接点と垂足。直前に置いた点があるときだけ意味がある。
         if (closeToPointer && settings.referencePoint.has_value()) {
             const auto feet = geometry::PerpendicularFeet(curve.segment,
@@ -581,6 +613,17 @@ std::optional<SnapCandidate> ChooseSnap(const std::vector<SnapCandidate>& candid
     if (directIntersection && SnapPriorityRank(best->kind) == SnapPriorityRank(SnapKind::Endpoint)
         && best->screenDistancePx > directIntersection->screenDistancePx + std::max(1.0, settings.holdMarginPx))
         return *directIntersection;
+    // Preserve a deliberate grid hit. When the pointer lies on the extended
+    // line and a different grid point is several pixels away, use the line.
+    if((best->kind==SnapKind::GridMajor || best->kind==SnapKind::GridMinor)
+        && best->screenDistancePx>2.) {
+        for(const auto& c:candidates)if(c.kind==SnapKind::Extension &&
+            c.screenDistancePx<=1.5 && c.screenDistancePx+2.<best->screenDistancePx) {
+            if(held && held->kind==SnapKind::Extension && held->screenDistancePx<=1.5 &&
+               held->screenDistancePx<=c.screenDistancePx+settings.holdMarginPx)return *held;
+            return c;
+        }
+    }
     if (held == nullptr || held == best) {
         return *best;
     }

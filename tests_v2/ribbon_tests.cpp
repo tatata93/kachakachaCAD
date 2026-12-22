@@ -99,10 +99,10 @@ KACHA_V2_TEST(ribbon, 正本にあって核に無いものは理由つきで押�
             }
         }
     }
-    for (const char* label : {"楕円", "テキスト", "面オフセット", "面削除", "面置換", "表裏反転"}) {
+    for (const char* label : {"楕円", "面オフセット", "面削除", "面置換", "表裏反転"}) {
         Require(blocked.count(label) == 1, std::string("まだ作れないので押せない形: ") + label);
     }
-    Require(blocked.size() == 6, "押せない道具は 6 個(作れるようになったものは本物の道具へ)");
+    Require(blocked.size() == 5, "押せない道具は 5 個(作れるようになったものは本物の道具へ)");
     // 面積は測定の棚を「面積」で開く(C-15)。
     bool areaFound = false;
     for (const auto& category : RibbonCategoriesFor(UiMode::Drawing)) {

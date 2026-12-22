@@ -1,7 +1,7 @@
 #pragma once
 #include <QWidget>
 #include "kachakacha/document/Dimension.h"
-#include "kachakacha/app/Selection.h"
+#include "kachakacha/app/SelectionEdit.h"
 class V2MainWindow;
 class V2RoleInput;
 class QComboBox;
@@ -10,6 +10,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QCheckBox;
+class QPushButton;
 class V2DimensionTool final : public QWidget {
 public:
     static V2DimensionTool* Open(V2MainWindow&);
@@ -24,6 +25,24 @@ protected:
     void closeEvent(QCloseEvent*) override;
 private:
     void BuildUi();
+    void BuildEditPanel(QVBoxLayout*);
+    bool Direct() const;
+    void SwitchPage();
+    void ClearEdit();
+    bool PickEdit(kachakacha::v2::app::SelectionRef);
+    void ImportEdit();
+    kachakacha::v2::app::SelectionEdit CurrentEdit() const;
+    void ShowEdit(bool initialize);
+    bool CommitEdit();
+    QWidget *normalPanel_=nullptr, *editPanel_=nullptr;
+    QComboBox *element_[3]{}, *basis_=nullptr, *pivot_=nullptr;
+    QPushButton* pick_[3]{};
+    QLabel *measured_=nullptr,*motion_=nullptr;
+    QDoubleSpinBox* requested_=nullptr;
+    QCheckBox* opposite_=nullptr;
+    kachakacha::v2::app::SelectionRef refs_[3]{};
+    int next_=0;
+    bool editReady_=false;
     void BuildInputRoles(QVBoxLayout* layout);
     void RefreshInputRoles();
     V2RoleInput* inputRoles_[2]{};

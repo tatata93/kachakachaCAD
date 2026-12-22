@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <vector>
+class V2InstructionNavigator;
 struct InstructionAsset {
     QUuid id=QUuid::createUuid();
     QString name;
@@ -38,7 +39,7 @@ struct InstructionPage {
     QImage legacyImage;
     std::vector<InstructionPart> parts;
     std::vector<InstructionMark> marks;
-    double yaw=-0.785398,pitch=0.61548,span=100;
+    double yaw=-0.785398,pitch=0.61548,span=100,roll=0;
     kachakacha::v2::geometry::Vector3 center{};
 };
 class V2InstructionScene final:public QWidget {
@@ -67,6 +68,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void wheelEvent(QWheelEvent*) override;
 private:
+    std::shared_ptr<V2InstructionNavigator> navigator_;
     void BeginEditDrag();
     bool CanAddMark();
     bool editDragPending_=false;

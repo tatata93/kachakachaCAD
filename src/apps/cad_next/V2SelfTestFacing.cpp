@@ -349,6 +349,45 @@ bool ObliqueFaceButtons(V2MainWindow& window)
         && selectedFace() && window.ActiveWorkPlaneId() == planeId && window.Session().GetDocument().Revision() == revision);
 }
 
+bool ScreenHorizontalSnaps(V2MainWindow& w)
+{
+    w.resize(1440,840);
+    QApplication::processEvents();
+    w.RunCommand("file.new");
+    auto& v=w.Viewport();
+    auto& session=w.Session();
+    auto grid=w.CurrentGridChoice();
+    grid.grid.visible=true; grid.grid.majorSpacingMm=5; grid.grid.subdivision=0; grid.showInAllModes=true;
+    w.ApplyGridChoice(grid);
+    v.SetViewCenter({});
+    w.SelectTool(modeling::DrawingTool::Line);
+    if(!session.PlacePoint({-14,7,0}).placedPoint || !session.PlacePoint({14,7,0}).committed)return false;
+    w.SelectTool(modeling::DrawingTool::Point);
+    if(!session.PlacePoint({8,-12,0}).committed)return false;
+    w.RunCommand("selection.activate");
+    const auto revision=session.GetDocument().Revision();
+    for (int i=0;i<24;++i) {
+        v.SetViewDirection(i%2?ViewDirection::Top:ViewDirection::Isometric);
+        v.SetVisibleWidthMm(65+i);
+        const geometry::Vector3 a{-15,-10,0};
+        const auto b = i%4==0 ? geometry::Vector3{10.,15.,0} : i%4==1 ? geometry::Vector3{-14.,7.,0} :
+            i%4==2 ? geometry::Vector3{8.,-12.,0} : geometry::Vector3{4.3,7.,0};
+        w.RunCommand("view.align_horizontal");
+        auto position=[&](auto p) {
+            const auto pixel=v.Mapping().Project(p).value();
+            return QPointF(pixel.x,pixel.y+1.25);
+        };
+        for (auto p : {a,b}) {
+            const auto at=position(p);
+            v.HoverAt(at);
+            if (!Explain("screen alignment uses snap preview",v.Hover().snap.has_value()))return false;
+            v.ClickAt(at);
+        }
+        if(!Explain("aligned snap endpoints lie on one screen row",!v.DirectionPickPending() &&
+            std::abs(position(a).y()-position(b).y())<.01 && revision==session.GetDocument().Revision()))return false;
+    }
+    return true;
+}
 bool ScreenHorizontal(V2MainWindow& window)
 {
     window.resize(1440, 840);
@@ -486,6 +525,7 @@ std::vector<SelfTestCase> FacingCases()
 {
     return {
         {"VIEW-ALIGN oblique face front and reverse buttons", &ObliqueFaceButtons},
+        {"VIEW-ALIGN screen snap table grid endpoints points curves", &ScreenHorizontalSnaps},
         {"VIEW-ALIGN two-point screen horizontal with cursor guide and cancel", &ScreenHorizontal},
         {"VIEW-ALIGN grid angle typing and two-point fit with rotated snap", &GridAngle},
         {"作業平面へ続けて正対しても前の相手を引きずらない", &CaseFacingWorkPlanesInSequence},

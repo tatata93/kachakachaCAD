@@ -104,7 +104,7 @@ const std::vector<RibbonCategory>& DrawingCategories()
                 MenuTool("面の解析", "view.surface_analysis"), MenuTool("ゼブラ", "view.analysis_zebra")}},
         {"note", "注記",
             {Tool("寸法", "dimension.open"),
-                Blocked("テキスト", "テキストの注記はまだありません(文書に文字の要素がありません)")}},
+                Tool("文字をワイヤーに", "sketch.text"), Tool("平歯車", "sketch.gear")}},
         {"measure", "測定",
             {Measure("距離", kMeasureTwoPoints), Measure("角度", kMeasureAngle),
                 Measure("半径/直径", kMeasureElement), Measure("座標", kMeasureSelection),

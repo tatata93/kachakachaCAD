@@ -319,6 +319,38 @@ bool FlexibleNumericInput(V2MainWindow& window) {
     return Explain("integer fields never reinterpret a fraction", count.value() == 12);
 }
 
+bool GridContrastTable(V2MainWindow& window)
+{
+    window.resize(1440,850);
+    window.RunCommand("file.new");
+    auto& v=window.Viewport();
+    auto choice=window.CurrentGridChoice();
+    choice.grid.visible=true;choice.showInAllModes=true;choice.grid.majorSpacingMm=5;choice.grid.subdivision=2;
+    window.ApplyGridChoice(choice);
+    base::DeterministicIdGenerator ids(981555);
+    const auto shapeId=ids.NextTyped<base::IdKind::Entity>();
+    modeling::ShapeMesh mesh;
+    modeling::MeshTriangle t;
+    t.points={geometry::Vector3{-33,-25,0},{33,-25,0},{0,38,0}};
+    t.normal={0,0,1};mesh.triangles={t};modeling::RefreshBounds(mesh);
+    auto* wire=window.findChild<QToolButton*>("quickWireThrough");
+    if (!wire) return false;
+    for (int i=0;i<24;++i) {
+        if (i%12==0) window.ApplyTheme(i?UiTheme::Normal:UiTheme::Windows95);
+        v.SetViewDirection(i%3==0?ViewDirection::Top:ViewDirection::Isometric);
+        v.SetVisibleWidthMm(52.+i);
+        v.SetShapeViews({{shapeId,mesh,bool(i%2)}});
+        wire->setChecked((i/2)%2==0);
+        v.SetGridOnTop(false);
+        const auto behind=Frame(v);
+        v.SetGridOnTop(true);
+        const auto over=Frame(v);
+        const auto pixel=v.Mapping().Project({5,5,0});
+        if (!pixel || !Explain("overlay changes covered surface, cached draw remains identical",
+            behind!=over && Frame(v)==over && window.Session().PeekHover(*pixel).snap.has_value())) return false;
+    }
+    return true;
+}
 bool GridProjectionReuse(V2MainWindow& window) {
     window.RunCommand("file.new");auto& view=window.Viewport();
     auto choice=window.CurrentGridChoice();choice.grid.visible=true;choice.showInAllModes=true;

@@ -88,7 +88,11 @@ bool ShowBuilt(V2Viewport& viewport, V2ExtrudeDock& dock, const kachakacha::v2::
     }
     if (!showBody) edges = ExtrudeWirePreview(built, start, end, sides);
     viewport.ShowExtrudeHandle(handle, std::move(edges));
-    viewport.SetExtrudePreviewFaces(std::move(faces));
+    const auto mode=dock.ExtentMode();
+    viewport.SetExtrudePreviewFaces(std::move(faces),
+        mode==ExtrudeExtentMode::ToTarget ? V2Viewport::ExtentHint::Target :
+        mode==ExtrudeExtentMode::SymmetricDistance || mode==ExtrudeExtentMode::TwoDistances ?
+        V2Viewport::ExtentHint::Both : V2Viewport::ExtentHint::Distance);
     return true;
 }
 } // namespace
@@ -112,7 +116,7 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
         snapshot.plan = plan;
         extrudeSnapshot_ = snapshot;
         kachakacha::v2::app::ExtrudeHandle initial;
-        initial.origin = center;
+        initial.origin = pose.Value().point;
         initial.direction = ExtrudeDirectionNow();
         initial.distanceMm = v2ui::ExtrudeInputDistance(*parameterDock_, *extrudeDock_, extrudeShelfShown_);
         viewport_->ShowExtrudeHandle(initial, {});

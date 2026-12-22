@@ -1,3 +1,4 @@
+#include <QRectF>
 //! 押し出しの矢印ハンドル(オーナー指示 2026-09-14 §6)。
 //!
 //! 押し出しを始めると、輪郭の重心から押し出しの向きへ矢印が出る。
@@ -21,6 +22,7 @@
 #include <QPolygonF>
 #include <QString>
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -48,6 +50,63 @@ constexpr double kGrabPx = 12.0;
     return std::hypot(point.x() - (from.x() + dx * t), point.y() - (from.y() + dy * t));
 }
 
+
+// Screen decoration only. Drag hit testing continues to use the actual dimensional segment.
+void DirectionGlyph(QPainter& p, QPointF start, QPointF delta, double depth, QString title,
+    bool both, double travel = 0.)
+{
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing);
+    const double projected = std::hypot(delta.x(),delta.y());
+    const bool axial = projected < 1.e-8 || std::abs(depth) > .9999;
+    const QPointF unit = axial ? QPointF(0.,-1.) : delta/projected;
+    const auto ink = QColor(14,47,114);
+    const double length = std::clamp(travel,58.,126.);
+    auto arrow = [&](double sign) {
+        const QPointF dir = sign*unit;
+        const QPointF tip = start + length*dir;
+        const QPointF base = tip - kHeadPx*dir, wing(-6.*dir.y(),6.*dir.x());
+        const QPointF head[]{tip,base+wing,base-wing};
+        for (int pass=0;pass<2;++pass) {
+            QColor color = pass ? ink : QColor(255,255,255,240);
+            p.setBrush(color);
+            p.setPen(QPen(color,pass ? 3.5 : 7.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            p.drawLine(start,base);
+            p.setPen(QPen(color,pass ? 1. : 5.,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
+            p.drawPolygon(head,3);
+        }
+    };
+    if (!axial) {
+        if (travel>length) {
+            p.setPen(QPen(ink,1.8,Qt::DashLine));
+            p.drawLine(start+unit*length,start+unit*travel);
+        }
+        arrow(1.);
+        if (both) arrow(-1.);
+    } else {
+        title.prepend(both ? QStringLiteral("手前・奥  ") :
+            depth>0 ? QStringLiteral("奥へ  ") : QStringLiteral("手前へ  "));
+    }
+    const double r=axial ? 9. : 5.;
+    p.setBrush(Qt::white);p.setPen(QPen(Qt::white,6.));p.drawEllipse(start,r,r);
+    p.setPen(QPen(ink,2.6));p.drawEllipse(start,r,r);
+    if (axial && depth>0 && !both) {
+        p.drawLine(start-QPointF(4,4),start+QPointF(4,4));
+        p.drawLine(start-QPointF(4,-4),start+QPointF(4,-4));
+    } else {
+        p.setBrush(ink);p.drawEllipse(start,1.5,1.5);
+    }
+    const double w=p.fontMetrics().horizontalAdvance(title)+16,h=p.fontMetrics().height()+6;
+    auto mid=axial ? start+QPointF(0.,-19.-h/2)
+        : start+unit*(length*.58) + (std::abs(unit.x())>.65 ?
+              QPointF(0.,-16.-h/2) : QPointF(17.+w/2,0.));
+    QRectF box(std::clamp(mid.x()-w/2,3.,std::max(3.,p.viewport().width()-w-3.)),
+        std::clamp(mid.y()-h/2,3.,std::max(3.,p.viewport().height()-h-3.)),w,h);
+    p.setPen(QPen(Qt::white,1.5));p.setBrush(ink);p.drawRoundedRect(box,4.,4.);
+    p.drawText(box,Qt::AlignCenter,title);
+    p.restore();
+}
+
 } // namespace
 
 void V2Viewport::ShowExtrudeHandle(const kachakacha::v2::app::ExtrudeHandle& handle,
@@ -55,14 +114,17 @@ void V2Viewport::ShowExtrudeHandle(const kachakacha::v2::app::ExtrudeHandle& han
 {
     extrudeHandle_.shown = true;
     extrudeHandle_.handle = handle;
+    extrudeHandle_.hint=ExtentHint::Distance;
+    extrudeHandle_.faces.clear();
     extrudeHandle_.preview = std::move(preview);
     extrudeHandle_.dragging = false;
     update();
 }
 
 void V2Viewport::SetExtrudePreviewFaces(
-    std::vector<std::vector<kachakacha::v2::geometry::Vector3>> faces)
+    std::vector<std::vector<kachakacha::v2::geometry::Vector3>> faces, ExtentHint hint)
 {
+    extrudeHandle_.hint=hint;
     extrudeHandle_.faces = std::move(faces);
     update();
 }
@@ -109,7 +171,10 @@ void V2Viewport::DrawToolPreview(QPainter& painter) const
         return;
     }
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(palette_.preview, 1.0, Qt::DashLine));
+    const bool thick=std::any_of(toolRoleLabels_.begin(),toolRoleLabels_.end(),[](const auto& label){
+        return label.text.startsWith(QStringLiteral("SURFACE")) && label.arrowToward;
+    });
+    painter.setPen(thick ? QPen(QColor(137,12,147),2.) : QPen(palette_.preview, 1.0, Qt::DashLine));
     for (const auto& line : toolPreview_) {
         QPolygonF path;
         bool complete = true;
@@ -213,6 +278,16 @@ void V2Viewport::DrawToolRoleLabels(QPainter& painter) const
         }
         // 線の真上に置くと線に重なって読めない。少し上へ逃がす。
         const QPointF at(screen->x() + 6.0, screen->y() - 6.0);
+        if (label.arrowToward && label.text.startsWith(QStringLiteral("SURFACE"))) {
+            const auto toward=ToScreen(*label.arrowToward);
+            if (!toward) continue;
+            const auto axis=*label.arrowToward-label.at;
+            const auto depth=kachakacha::v2::geometry::Dot(axis,kachakacha::v2::view::ForwardOf(orientation_));
+            const auto text=label.text.mid(7)+(label.bidirectional ? QStringLiteral(" 両側") : QStringLiteral(" 厚み"));
+            DirectionGlyph(painter,*screen,*toward-*screen,depth,
+                text.trimmed()+(toolPreview_.empty()?QStringLiteral("・下見なし"):QString()),label.bidirectional);
+            continue;
+        }
         if (label.arrowToward.has_value()) {
             const auto toward = ToScreen(*label.arrowToward);
             if (toward.has_value()) {
@@ -341,8 +416,7 @@ void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
     // うすい面を一番下に敷く(§8)。線だけだと厚みがついたのか読めない。
     // 濃く塗ると元の図が沈むので、透かして塗る。縁は描かない(線が別に出る)。
     if (!extrudeHandle_.faces.empty()) {
-        QColor fill = palette_.preview;
-        fill.setAlpha(46);
+        QColor fill(15,182,200,74);
         painter.setPen(Qt::NoPen);
         painter.setBrush(fill);
         for (const auto& face : extrudeHandle_.faces) {
@@ -364,7 +438,7 @@ void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
 
     // 出来上がる形を先に、細い破線で出す。矢印はその上に描く。
     painter.setBrush(Qt::NoBrush);
-    painter.setPen(QPen(palette_.preview, 1.0, Qt::DashLine));
+    painter.setPen(QPen(QColor(137,12,147), 2.0));
     for (const auto& loop : extrudeHandle_.preview) {
         QPolygonF path;
         bool complete = true;
@@ -381,34 +455,18 @@ void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
         }
     }
 
-    // 矢印。白フチを下に敷いてから色を重ねる(V1 と同じ)。どんな背景でも見える。
-    const double dx = tip->x() - base->x();
-    const double dy = tip->y() - base->y();
-    const double length = std::hypot(dx, dy);
-    for (int pass = 0; pass < 2; ++pass) {
-        const QColor color = pass == 0 ? QColor(255, 255, 255, 220) : palette_.selected;
-        painter.setPen(QPen(color, pass == 0 ? 5.0 : 2.5));
-        painter.setBrush(Qt::NoBrush);
-        painter.drawLine(*base, *tip);
-        if (length < 1.0e-6) {
-            continue;   // まだ距離が 0。頭は描けない。
-        }
-        const double ux = dx / length;
-        const double uy = dy / length;
-        const double head = std::min(kHeadPx, length);
-        const QPointF wing(-uy * head * 0.4, ux * head * 0.4);
-        const QPointF back(tip->x() - ux * head, tip->y() - uy * head);
-        painter.setBrush(color);
-        const QPointF arrow[3] = {*tip, back + wing, back - wing};
-        painter.drawPolygon(arrow, 3);
-    }
-
-    // 距離。矢印の先の少し外へ出す。矢印に重ねると読めない。
-    const QString label =
-        QString::fromStdString(ExtrudeDistanceLabel(extrudeHandle_.handle.distanceMm));
-    const QPointF at(tip->x() + 12.0, tip->y() - 8.0);
-    painter.setPen(QPen(QColor(255, 255, 255, 235), 3.0));
-    painter.drawText(at, label);
-    painter.setPen(QPen(palette_.selected, 1.0));
-    painter.drawText(at, label);
+    const auto& h=extrudeHandle_.handle;
+    if (h.direction.Length()<1.e-10) return;
+    const auto axis=h.direction*(h.distanceMm<0 ? -1. : 1.);
+    const auto toward=ToScreen(h.origin+axis);
+    if (!toward) return;
+    const auto hint=extrudeHandle_.hint;
+    const bool limited=hint==ExtentHint::Target || hint==ExtentHint::Contact;
+    const auto depth=kachakacha::v2::geometry::Dot(axis,kachakacha::v2::view::ForwardOf(orientation_));
+    const bool both=hint==ExtentHint::Both;
+    const auto label=extrudeHandle_.preview.empty() && extrudeHandle_.faces.empty() ? QStringLiteral("下見なし") :
+        limited ? (hint==ExtentHint::Target ? QStringLiteral("面まで") : QStringLiteral("接触停止")) :
+        (both ? QStringLiteral("両側  ") : QString()) + QString::fromStdString(ExtrudeDistanceLabel(h.distanceMm));
+    DirectionGlyph(painter,*base,*toward-*base,depth,label,both,
+        limited || both ? 0. : std::hypot(tip->x()-base->x(),tip->y()-base->y()));
 }

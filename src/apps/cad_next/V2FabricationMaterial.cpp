@@ -110,6 +110,7 @@ std::vector<geometry::CurveSegment> V2MaterialCurves(std::vector<geometry::Vecto
     if(closed&&cleaned.size()>1&&geometry::Distance(cleaned.front(),cleaned.back())<=modelToleranceMm*1.001)cleaned.pop_back();
     points=std::move(cleaned);if(points.size()<(closed?3:2))return {};
     if(closed)points.push_back(points.front());
+    points=V2MaterialStations(points,modelToleranceMm);
     std::vector<geometry::CurveSegment> curves;
     for(std::size_t i=1;i<points.size();++i){const auto line=geometry::CurveSegment::MakeLine(points[i-1],points[i]);if(line.HasValue())curves.push_back(line.Value());}
     return V2CompactGeneratedCurves(curves);

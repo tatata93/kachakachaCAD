@@ -255,8 +255,10 @@ public:
         std::vector<std::vector<kachakacha::v2::geometry::Vector3>> preview);
     //! 下見にうすい面を敷く(§8)。線だけだと厚みがついたのか読めない。
     //! 空を渡せば線だけに戻る。
+    enum class ExtentHint { Distance, Both, Target, Contact };
     void SetExtrudePreviewFaces(
-        std::vector<std::vector<kachakacha::v2::geometry::Vector3>> faces);
+        std::vector<std::vector<kachakacha::v2::geometry::Vector3>> faces,
+        ExtentHint hint = ExtentHint::Distance);
     //! いま敷いている面。試験から読む。
     [[nodiscard]] const std::vector<std::vector<kachakacha::v2::geometry::Vector3>>&
     ExtrudePreviewFaces() const noexcept
@@ -294,6 +296,7 @@ public:
         QColor color;
         std::optional<kachakacha::v2::geometry::Vector3> arrowToward;
         bool emphasized = false;
+        bool bidirectional = false;
     };
     void ShowToolRoleLabels(std::vector<PlacedRoleLabel> labels);
     void HideToolRoleLabels();
@@ -670,6 +673,7 @@ public:
 
     //! ビューキューブ。画面の右上に置く。
     [[nodiscard]] QRectF ViewCubeRect() const;
+    void PaintNavigation(QPainter& painter) const;
 
     //! 操作板を押した結果、何を掴んだか。
     enum class ViewPress {
@@ -1181,6 +1185,7 @@ private:
     bool hoverOffPlane_ = false;
     //! 押し出しの矢印ハンドル。出ている間だけ引ける。
     struct ExtrudeHandleState {
+        ExtentHint hint=ExtentHint::Distance;
         bool shown = false;
         kachakacha::v2::app::ExtrudeHandle handle;
         //! いまの距離で出来上がる形の輪郭。破線で出す。

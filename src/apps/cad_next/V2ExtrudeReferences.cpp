@@ -150,11 +150,7 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
     choice.extent = extrudeDock_->ExtentMode();
     choice.distanceMm = extrudeDock_->DistanceMm();
     choice.secondDistanceMm = extrudeDock_->SecondDistanceMm();
-    choice.endCap = extrudeDock_->EndCap();
-    choice.targetEntityId = extrudeDock_->TargetEntityId();
-    choice.targetParameter = extrudeDock_->TargetParameter();
-    choice.targetOffsetMm = extrudeDock_->TargetOffsetMm();
-    choice.targetFaceBrep = extrudeDock_->TargetFaceBrep();
+    extrudeDock_->ReadStop(choice);
     choice.booleanMode = extrudeDock_->BooleanMode();
     choice.hasSelectedPart = !plan.targetSolid.IsNil();
     const auto output = extrudeDock_->Outputs();
@@ -222,7 +218,8 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
     app::ExtrudeHandle handle{viewport_->ExtrudeHandleOrigin(), choice.customDirection, extrudeDock_->DistanceMm()};
     if (!output.body) edges = ExtrudeWirePreview(built.Value(), output.startWire, output.endWire, output.sideWires);
     viewport_->ShowExtrudeHandle(handle, std::move(edges));
-    viewport_->SetExtrudePreviewFaces(std::move(faces));
+    viewport_->SetExtrudePreviewFaces(std::move(faces),choice.extent==modeling::ExtrudeExtentMode::ToTarget ?
+        V2Viewport::ExtentHint::Target : V2Viewport::ExtentHint::Distance);
     extrudeDock_->ShowStatusLines({QStringLiteral("指定した終端で止めます。この形で確定できます。")}, true);
     if (confirm) {
         modeling::ExtrudeAnalysis analysis;

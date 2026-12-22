@@ -32,7 +32,13 @@ void V2DimensionTool::BuildUi()
     saved_=new QComboBox(this);saved_->setObjectName(QStringLiteral("savedDimension"));layout->addWidget(saved_);
     kind_=new QComboBox(this);kind_->setObjectName(QStringLiteral("dimensionKind"));
     kind_->addItems({QStringLiteral("直線の長さ"),QStringLiteral("水平（作業面U）"),QStringLiteral("垂直（作業面V）"),
-        QStringLiteral("半径 R"),QStringLiteral("直径 Ø"),QStringLiteral("2直線の角度"),QStringLiteral("2点間（端点を選択）"),QStringLiteral("2点間の水平（U）"),QStringLiteral("2点間の垂直（V）")});layout->addWidget(kind_);
+        QStringLiteral("半径 R"),QStringLiteral("直径 Ø"),QStringLiteral("2直線の角度"),QStringLiteral("2点間（端点を選択）"),QStringLiteral("2点間の水平（U）"),QStringLiteral("2点間の垂直（V）"),
+        QStringLiteral("選択間の距離を変更"),QStringLiteral("2線分の角度を変更"),QStringLiteral("3点の角度を変更")});
+    layout->addWidget(kind_);
+    auto* root=layout;
+    BuildEditPanel(root);
+    normalPanel_=new QWidget(this);root->addWidget(normalPanel_);
+    layout=new QVBoxLayout(normalPanel_);layout->setContentsMargins(0,0,0,0);
     auto button=[&](const QString& text,auto action){auto* b=new QPushButton(text,this);layout->addWidget(b);connect(b,&QPushButton::clicked,this,action);};
     BuildInputRoles(layout);
     button(QStringLiteral("左ペインの選択を取り込む"),[this]{TakeSelection();});
@@ -55,10 +61,13 @@ void V2DimensionTool::BuildUi()
     status_=new QLabel(this);status_->setWordWrap(true);layout->addWidget(status_);layout->addStretch();
     auto* cancel=new QPushButton(QStringLiteral("取消 Esc"),this);
     auto* confirm=new QPushButton(QStringLiteral("確定 Enter"),this);MarkCancelConfirm(cancel,confirm);
+    layout=root;
     auto* footer=new QHBoxLayout;footer->addWidget(cancel);footer->addWidget(confirm);layout->addLayout(footer);
     connect(cancel,&QPushButton::clicked,this,[this]{Reset();});connect(confirm,&QPushButton::clicked,this,[this]{Commit();});
     connect(kind_,&QComboBox::currentIndexChanged,this,[this]{
         if(loading_)return;
+        SwitchPage();
+        if(Direct()){Reset();ImportEdit();return;}
         if(dimension_.id.IsNil()){Reset();return;}
         UpdateKind();
         const auto current=document::EvaluateDimension(window_.session_->GetDocument().Snapshot(),dimension_);
@@ -85,7 +94,7 @@ bool V2DimensionTool::eventFilter(QObject* object,QEvent* event)
         auto* widget=qobject_cast<QWidget*>(object);if(!widget||widget->window()!=window())return false;
         const auto key=static_cast<QKeyEvent*>(event)->key();
         if(key==Qt::Key_Escape){Reset();return true;}
-        if(key==Qt::Key_Return||key==Qt::Key_Enter){value_->interpretText();Commit();return true;}
+        if(key==Qt::Key_Return||key==Qt::Key_Enter){(Direct()?requested_:value_)->interpretText();Commit();return true;}
     }
     if(object!=window_.viewport_)return false;
     if(event->type()!=QEvent::MouseButtonPress && event->type()!=QEvent::MouseMove && event->type()!=QEvent::MouseButtonDblClick)return false;
@@ -97,6 +106,27 @@ bool V2DimensionTool::eventFilter(QObject* object,QEvent* event)
     }
     if(event->type()==QEvent::MouseButtonPress
         && window_.viewport_->PressViewNavigator(mouse->position(),view::AxisArrowModifier::None)!=V2Viewport::ViewPress::None)return true;
+    if(Direct()) {
+        if(event->type()!=QEvent::MouseButtonPress)return false;
+        window_.viewport_->RefreshPickCycleAt(mouse->position());
+        const auto hit=window_.viewport_->CurrentCandidate();
+        if(hit) {
+            app::SelectionRef ref;
+            ref.entityId=hit->entityId;ref.segmentId=hit->segmentId;ref.kind=hit->kind;
+            ref.curveParameter=hit->curveParameter;
+            if(kind_->currentIndex()!=10 && ref.segmentId) {
+                double best=7.;
+                for(const auto& c:window_.Session().Scene().curves)if(c.segmentId==*ref.segmentId && c.entityId==ref.entityId) {
+                    for(double t:{0.,1.})if(auto p=window_.viewport_->Mapping().Project(c.segment.Evaluate(t))) {
+                        const double d=geometry::ScreenDistance(*p,{mouse->position().x(),mouse->position().y()});
+                        if(d<best){ref.kind=app::SelectionElementKind::Vertex;ref.curveParameter=t;best=d;}
+                    }
+                }
+            }
+            PickEdit(ref);
+        }
+        return true;
+    }
     if(placing_ && !dimension_.anchors.empty()) {
         const auto map=window_.viewport_->Mapping();const auto ray=map.RayThrough({mouse->position().x(),mouse->position().y()});
         if(ray)dimension_.labelPosition=map.UnprojectOntoPlane({mouse->position().x(),mouse->position().y()},dimension_.anchors.front(),ray->direction);

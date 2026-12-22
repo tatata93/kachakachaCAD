@@ -78,6 +78,8 @@ bool V2MainWindow::RefreshContactPreview()
         ShowRoleLabels({{booleanInput_.target,"A"}});
         if (!booleanInput_.tools.empty()) ShowRoleLabels({{booleanInput_.target,"A"},{booleanInput_.tools.front(),"B"}});
     };
+    if(booleanInput_.kind==app::BooleanKind::SplitOverlap && !booleanInput_.target.IsNil()
+        && booleanInput_.tools.size()>1)return RefreshMixedTrimPreview();
     if (booleanInput_.target.IsNil() || booleanInput_.tools.size()!=1) {
         status.push_back(QStringLiteral("対象Aと相手Bを1つずつ選んでください。複数の相手は一覧から組を選びます。"));
         contactBase_.reset(); finish(false); return true;

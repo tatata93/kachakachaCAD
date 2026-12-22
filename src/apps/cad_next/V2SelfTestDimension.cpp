@@ -61,6 +61,40 @@ bool DimensionFlow(V2MainWindow& window)
     QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(&viewport,&escape);
     return Explain("Escでも寸法ツールを維持",tool->isVisible() && viewport.KeptDimensionCount()==2);
 }
+bool DirectDimension(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    const auto wire=DrawRectangleAtByHand(window,0.3,0.3,0.7,0.7);
+    if(wire.IsNil())return false;
+    std::vector<app::SelectionRef> refs;
+    for(const auto& c:window.Session().Scene().curves)if(c.entityId==wire){
+        app::SelectionRef ref;ref.entityId=wire;ref.segmentId=c.segmentId;refs.push_back(ref);
+    }
+    if(refs.size()!=4)return false;
+    window.Viewport().SetSelection({});window.RunCommand("dimension.open");
+    auto* tool=dynamic_cast<V2DimensionTool*>(window.findChild<QWidget*>(QStringLiteral("dimensionTool")));
+    if(!tool)return false;
+    auto* kind=tool->findChild<QComboBox*>(QStringLiteral("dimensionKind"));
+    auto* amount=tool->findChild<QDoubleSpinBox*>(QStringLiteral("editValue"));
+    if(!kind || !amount)return false;
+    auto selectPair=[&](int mode,int second) {
+        kind->setCurrentIndex(mode);tool->Reset();
+        return tool->AddTarget(refs[0]) && tool->AddTarget(refs[second]) && amount->isEnabled();
+    };
+    if(!selectPair(9,2))return false;
+    const double old=amount->value();
+    amount->setValue(old+2.);
+    if(!Explain("move opposite edge",tool->Commit() && selectPair(9,2)
+        && std::abs(amount->value()-old-2.)<1.e-5))return false;
+    if(!selectPair(10,1) || std::abs(amount->value()-90.)>1.e-4)return false;
+    amount->setValue(72.);
+    if(!Explain("rotate about shared end",tool->Commit() && selectPair(10,1)
+        && std::abs(amount->value()-72.)<1.e-5))return false;
+    window.RunCommand("edit.undo");
+    if(!selectPair(10,1) || std::abs(amount->value()-90.)>1.e-5)return false;
+    window.RunCommand("edit.redo");
+    return Explain("redo angle",selectPair(10,1) && std::abs(amount->value()-72.)<1.e-5);
+}
 bool DimensionRoleReplacement(V2MainWindow& window)
 {
     window.RunCommand("file.new");
@@ -105,7 +139,7 @@ bool CloseFocusedViewport(V2MainWindow&)
 }
 std::vector<SelfTestCase> DimensionCases()
 {
-    return {{"HP-DIM-03 role replacement preserves the other input",&DimensionRoleReplacement},{"HP-DIM-01 寸法作成と編集を続ける",&DimensionNormal},{"HP-DIM-02 Win95寸法操作",&DimensionWin95},
+    return {{"HP-DIM-04 selected distance and angle",&DirectDimension},{"HP-DIM-03 role replacement preserves the other input",&DimensionRoleReplacement},{"HP-DIM-01 寸法作成と編集を続ける",&DimensionNormal},{"HP-DIM-02 Win95寸法操作",&DimensionWin95},
         {"HP-LIFE-01 拘束中のビューを持つウインドウを終了できる",&CloseFocusedViewport}};
 }
 }

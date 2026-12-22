@@ -418,50 +418,61 @@ bool HasInjectiveProjection(const Geom_BezierSurface& surface, const gp_Vec& dir
     return bound < .5*u.Crossed(v).Magnitude()/scale;
 }
 
-double UpperProjectedBound(const Bnd_Box& box, const gp_Pnt& origin, const gp_Vec& direction)
-{
-    double x0,y0,z0,x1,y1,z1;
-    box.Get(x0,y0,z0,x1,y1,z1);
-    return gp_Vec(origin,gp_Pnt(direction.X()>=0?x1:x0,direction.Y()>=0?y1:y0,direction.Z()>=0?z1:z0))
-        .Dot(direction);
-}
-
+// A bounded, transverse face ahead of the entire start casts a finite
+// shadow along travel. Removing the union leaves the nearest hit on every
+// ray, independent of selection order. Tangential sides on solid tools have
+// zero projected area. Other sweeps use the general splitter below.
 std::optional<StoppedShape> TryCurvedShadow(const TopoDS_Shape& stock, double stockVolume,
     const gp_Vec& travel, const std::vector<ContactStopTarget>& targets, double tolerance)
 {
-    if (targets.size()!=1) return {};
+    if(targets.empty())return {};
     try {
-        TopoDS_Shape obstacle;
-        if (!LookupShape(targets.front().shape,obstacle)) return {};
-        TopoDS_Face face;
-        if (targets.front().face) {
+        const auto direction=travel.Normalized();
+        gp_Trsf frame;
+        frame.SetTransformation(gp_Ax3(gp_Pnt(0,0,0),gp_Dir(direction)));
+        const auto bounds=[&](const TopoDS_Shape& s) {
+            Bnd_Box box;
+            BRepBndLib::AddOptimal(s.Moved(TopLoc_Location(frame)),box,false,true);
+            return box;
+        };
+        const auto stockBox=bounds(stock);
+        if(stockBox.IsVoid() || stockBox.IsOpen())return {};
+        const double start=stockBox.CornerMax().Z()-travel.Magnitude();
+        std::vector<std::pair<double,TopoDS_Face>> covers;
+        bool hasCurve=false;
+        for(const auto& target:targets) {
+            TopoDS_Shape obstacle;
+            if(!LookupShape(target.shape,obstacle))return {};
             NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> faces;
             TopExp::MapShapes(obstacle,TopAbs_FACE,faces);
-            const auto index=*targets.front().face;
-            if (index>=static_cast<std::size_t>(faces.Extent())) return {};
-            face=TopoDS::Face(faces(static_cast<int>(index)+1));
-        } else {
-            if (obstacle.ShapeType()!=TopAbs_FACE) return {};
-            face=TopoDS::Face(obstacle);
+            if(!faces.Extent() || (target.face && *target.face>=static_cast<std::size_t>(faces.Extent())))return {};
+            for(int i=1;i<=faces.Extent();++i) {
+                if(target.face && *target.face!=static_cast<std::size_t>(i-1))continue;
+                auto face=TopoDS::Face(faces(i));
+                const auto box=bounds(face);
+                if(box.IsVoid() || box.IsOpen())return {};
+                if(stockBox.IsOut(box))continue;
+                if(start+tolerance>=box.CornerMin().Z())return {};
+                const BRepAdaptor_Surface surface(face);
+                if(surface.GetType()==GeomAbs_Plane) {
+                    if(std::abs(direction.Dot(gp_Vec(surface.Plane().Axis().Direction())))<1.e-12)continue;
+                } else if(surface.GetType()==GeomAbs_SurfaceOfExtrusion &&
+                    surface.Direction().IsParallel(gp_Dir(direction),Precision::Angular())) {
+                    continue;
+                } else {
+                    const auto bezier=Handle(Geom_BezierSurface)::DownCast(BRep_Tool::Surface(face));
+                    if(bezier.IsNull() || !HasInjectiveProjection(*bezier,direction,tolerance))return {};
+                    hasCurve=true;
+                }
+                face.Orientation(TopAbs_FORWARD);
+                covers.emplace_back(box.CornerMin().Z(),face);
+            }
         }
-        const auto surface=Handle(Geom_BezierSurface)::DownCast(BRep_Tool::Surface(face));
-        if (surface.IsNull()) return {};
-        const auto direction=travel.Normalized();
-        if (!HasInjectiveProjection(*surface,direction,tolerance)) return {};
-        Bnd_Box sourceBounds,targetBounds;
-        BRepBndLib::AddOptimal(stock,sourceBounds,false,true);
-        BRepBndLib::AddOptimal(face,targetBounds,false,true);
-        if (sourceBounds.IsVoid() || sourceBounds.IsOpen() || targetBounds.IsVoid() || targetBounds.IsOpen()
-            || sourceBounds.IsOut(targetBounds)) return {};
-        const auto origin=surface->Pole(1,1);
-        const double start=UpperProjectedBound(sourceBounds,origin,direction)-travel.Magnitude();
-        const double stop=-UpperProjectedBound(targetBounds,origin,direction.Reversed());
-        // The complete starting profile lies before the finite stop. Points
-        // of the stock in the cutter must therefore pass its real trim.
-        if (!(start+tolerance<stop)) return {};
-        face.Orientation(TopAbs_FORWARD);
+        if(!hasCurve)return {};
+        std::stable_sort(covers.begin(),covers.end(),[](const auto& a,const auto& b){return a.first<b.first;});
         auto cut=stock;
-        if (!CutShadow(cut,face,SweepDirection{travel},tolerance)) return {};
+        for(const auto& [depth,face]:covers)
+            if(!CutShadow(cut,face,SweepDirection{travel},tolerance))return {};
         if (!OnlySolid(cut)) return {};
         const ShapeGuard owned{StoreShape(cut)};
         const auto checked=CheckSolidForExport(owned.handle,tolerance);

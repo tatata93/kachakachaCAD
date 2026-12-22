@@ -10,6 +10,7 @@
 #include "V2WorkPlaneRoleInputs.h"
 #include "V2SelectionRoleInputs.h"
 #include "V2ThickenDock.h"
+#include "V2StockPanel.h"
 #include "V2ContactStopInput.h"
 #include "V2ThickenPreviewState.h"
 #include "V2SolidOutputPreview.h"
@@ -285,6 +286,7 @@ void V2MainWindow::BuildOutputShelves()
     });
 
     extrudeDock_ = new V2ExtrudeDock(this);
+    V2StockPanel::Of(*extrudeDock_).Bind(*this,[this]{RefreshExtrudeFromDock();});
     extrudeDock_->SetDistanceHandler([this](double value) { UpdateExtrudePreview(value); });
     extrudeDock_->SetOptionHandler([this] { RefreshExtrudeFromDock(); });
     extrudeDock_->SetActionHandlers([this] { ConfirmExtrude(); },
@@ -332,6 +334,7 @@ void V2MainWindow::BuildOutputShelves()
 void V2MainWindow::BuildThickenDock()
 {
     thickenDock_ = new V2ThickenDock(this);
+    V2StockPanel::Of(*thickenDock_).Bind(*this,[this]{RefreshThickenAll();});
     thickenDock_->inspectRefusal = [this] { InspectThickenRefusal(); };
     thickenDock_->ContactStop()->changed = [this] { RefreshThickenAll(); };
     thickenDock_->chooseLinearExtrusion = [this] { SwitchExtrusionDirectionMode(); };

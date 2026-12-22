@@ -1,3 +1,4 @@
+#include "V2InstructionNavigator.h"
 #include <QSizeF>
 #include <QFontMetricsF>
 #include <QImage>
@@ -42,8 +43,9 @@ void Arrow(QPainter& painter,QPointF a,QPointF b,double scale){
 QImage V2InstructionScene::Render(QSize size,bool selection){
     if(!page_||size.width()<1||size.height()<1)return {};
     const int w=size.width(),h=size.height();std::vector<double> depth(w*h,std::numeric_limits<double>::infinity());std::vector<int> ids(w*h,-1);
-    const geometry::Vector3 forward{-std::cos(page_->pitch)*std::cos(page_->yaw),-std::cos(page_->pitch)*std::sin(page_->yaw),-std::sin(page_->pitch)};
-    const geometry::Vector3 up{-std::sin(page_->pitch)*std::cos(page_->yaw),-std::sin(page_->pitch)*std::sin(page_->yaw),std::cos(page_->pitch)};
+    const auto orientation = InstructionOrientation(*page_);
+    const auto forward = view::ForwardOf(orientation);
+    const auto up = view::UpOf(orientation);
     const auto mapping=geometry::MakeOrthographicMapping(page_->center,forward,up,page_->span,w,h);
     const auto project=[&](geometry::Vector3 p){const auto s=mapping.Project(p);return QPointF(s?s->x:0,s?s->y:0);};
     for(std::size_t i=0;i<page_->parts.size();++i){const auto& part=page_->parts[i];if(!part.visible)continue;

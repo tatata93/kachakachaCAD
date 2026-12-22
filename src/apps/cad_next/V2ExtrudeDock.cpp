@@ -1,6 +1,7 @@
 #include "V2NumericSpinBox.h"
 #include "V2MainWindow.h"
 #include "V2ExtrudeDock.h"
+#include "V2StockPanel.h"
 #include "V2ContactStopInput.h"
 #include "V2PanelFrame.h"
 
@@ -162,7 +163,10 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
             QString::fromUtf8(std::string(kachakacha::v2::app::ExtrudeBooleanNameJa(mode))
                     .c_str()));
     }
+    boolean_->setObjectName("extrudeOperation");
+    boolean_->setCurrentIndex(2);
     form_->addRow(QStringLiteral("操作"), boolean_);
+    form_->addRow(new V2StockPanel(body_,boolean_));
 
     outputPreset_ = new QComboBox(body_);
     for (const auto preset : kachakacha::v2::app::ExtrudeOutputPresets()) {
@@ -295,6 +299,7 @@ void V2ExtrudeDock::ConnectRows()
         if (!loading_) {
             // 人が選んだ。以後、棚を出し直しても既定へ戻さない。
             operationChosenByUser_ = true;
+            ApplyRows();
         }
         option();
     });
@@ -396,8 +401,10 @@ void V2ExtrudeDock::ApplyRows()
     using kachakacha::v2::app::ExtrudeInputKind;
     const bool hasTarget = plan_.kind == ExtrudeInputKind::SolidAndProfile
         || plan_.kind == ExtrudeInputKind::SolidAndFace;
-    // 操作(追加・切削・新規)は、加工する立体があるときだけ意味がある。
-    form_->setRowVisible(boolean_, hasTarget);
+    form_->setRowVisible(boolean_,true);
+    auto& stock = V2StockPanel::Of(*this);
+    stock.setVisible(!hasTarget);
+    targetRole_->setVisible(hasTarget || !stock.Enabled());
     const bool ready = plan_.readyToPreview;
     // 面を選んだ場合も、法線・任意方向・直線方向を選び分ける。
     form_->setRowVisible(direction_, true);

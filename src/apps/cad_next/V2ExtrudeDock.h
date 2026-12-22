@@ -104,6 +104,7 @@ public:
     void RestoreStop(const kachakacha::v2::app::ExtrudeChoice& choice);
     void SetDirectionReferences(const std::vector<ExtrudeTargetChoice>& references);
     void BuildDirectionReferenceRow();
+    void BuildDirectionFields();
     void SetDirectionPickHandler(std::function<void()> handler);
     void SetDirectionPicking(bool active);
     bool ChooseDirectionReference(kachakacha::v2::base::EntityId id);

@@ -44,6 +44,7 @@ public:
     std::function<void()> chooseLinearExtrusion;
     std::function<void()> inspectRefusal;
     std::function<void(bool)> changeNormalDirection;
+    std::function<void(std::optional<kachakacha::v2::geometry::Vector3>)> changeDirection;
     void SetExtrusionMode(bool active, bool reversed);
     void SetInspectionAvailable(bool available);
     void SetSurfaceItems(const QStringList& names) { surfaceRole_->SetItems(names); }
@@ -100,6 +101,10 @@ private:
     void BuildPlacementCards(QVBoxLayout* layout);
     void BuildCorrectionCards(QVBoxLayout* layout);
     void BuildDirectionControls(QVBoxLayout* layout);
+    void BuildVectorControls(QVBoxLayout* layout);
+    QComboBox* direction_ = nullptr;
+    QWidget* vectorRow_ = nullptr;
+    QDoubleSpinBox* xyz_[3]{};
     void BuildStatusControls(QVBoxLayout* layout, QWidget* parent);
 
     V2RoleInput* surfaceRole_ = nullptr;

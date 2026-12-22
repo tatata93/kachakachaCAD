@@ -85,7 +85,7 @@ Result<ExtrudeBuildResult> BuildSurfaceExtrude(KernelShapeHandle source,
 {
     using Out = Result<ExtrudeBuildResult>;
 #ifdef KACHACAD_V2_WITH_OCCT
-    if (!direction.IsFinite() || direction.Length() < tolerance.modelLinearMm
+    if (!direction.IsFinite() || direction.Length() < 1.0e-9
         || !std::isfinite(startMm) || !std::isfinite(endMm)
         || std::abs(endMm - startMm) <= tolerance.modelLinearMm) {
         return Out::Failure(MakeError("EXT-007", "押し出し方向と距離を指定してください。", {}));

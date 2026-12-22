@@ -71,6 +71,7 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     surfaceRole_->removeItem = [this](int i) { if (removeSurface) removeSurface(i); };
 
     BuildPlacementCards(layout);
+    BuildVectorControls(layout);
     layout->addWidget(reverseNormal_);
     BuildCorrectionCards(layout);
 
@@ -99,7 +100,7 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     offset_ = new V2NumericSpinBox(stopRole_); offset_->setRange(-100000,100000);
     offset_->setDecimals(3); offset_->setSuffix(QStringLiteral(" mm"));
     offset_->setObjectName(QStringLiteral("thickenStopOffset"));
-    offset_->setToolTip(QStringLiteral("元面の法線に沿って終端をずらします。＋は奥、−は手前。"));
+    offset_->setToolTip(QStringLiteral("伸ばす向きに沿って終端をずらします。＋は奥、−は手前。"));
     stopRole_->layout()->addWidget(new QLabel(QStringLiteral("終端オフセット（＋奥／−手前）"),stopRole_));
     stopRole_->layout()->addWidget(offset_);
     QObject::connect(offset_, &QDoubleSpinBox::valueChanged, this, [this](double v) { if (!loading_ && changeOffset) changeOffset(v); });
@@ -149,6 +150,43 @@ V2ThickenDock::V2ThickenDock(QWidget* parent)
     PinToolActions(this, cancel_, confirm_);
 }
 
+void V2ThickenDock::BuildVectorControls(QVBoxLayout* layout)
+{
+    auto* row = new QHBoxLayout();
+    row->addWidget(new QLabel(QStringLiteral("方向"), widget()));
+    direction_ = new QComboBox(widget());
+    direction_->setObjectName(QStringLiteral("thickenDirection"));
+    direction_->addItems({QStringLiteral("面の法線"),QStringLiteral("指定方向")});
+    row->addWidget(direction_);
+    vectorRow_ = new QWidget(widget());
+    auto* fields = new QHBoxLayout(vectorRow_);
+    fields->setContentsMargins(0,0,0,0);
+    fields->setSpacing(2);
+    const auto changed = [this] {
+        if (loading_ || !changeDirection) return;
+        if (direction_->currentIndex()==0) changeDirection(std::nullopt);
+        else changeDirection(kachakacha::v2::geometry::Vector3{
+            xyz_[0]->value(),xyz_[1]->value(),xyz_[2]->value()});
+    };
+    for (int i=0;i<3;++i) {
+        const auto axis = QStringLiteral("XYZ").mid(i,1);
+        auto* field = xyz_[i] = new V2NumericSpinBox(vectorRow_);
+        field->setObjectName(QStringLiteral("thickenDirection")+axis);
+        field->setAccessibleName(QStringLiteral("方向 ")+axis);
+        field->setRange(-100000.,100000.);
+        field->setDecimals(6);
+        field->setKeyboardTracking(false);
+        field->setValue(i==2?1.:0.);
+        field->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        fields->addWidget(new QLabel(axis,vectorRow_));
+        fields->addWidget(field,1);
+        connect(field,&QDoubleSpinBox::valueChanged,this,changed);
+    }
+    connect(direction_,&QComboBox::currentIndexChanged,this,changed);
+    layout->addLayout(row);
+    layout->addWidget(vectorRow_);
+}
+
 void V2ThickenDock::BuildDirectionControls(QVBoxLayout* layout)
 {
     linearExtrusion_ = new QPushButton(QStringLiteral("一定方向の押し出し"), widget());
@@ -170,7 +208,8 @@ void V2ThickenDock::BuildDirectionControls(QVBoxLayout* layout)
 void V2ThickenDock::SetExtrusionMode(bool active, bool reversed)
 {
     linearExtrusion_->setVisible(active);
-    reverseNormal_->setEnabled(!toPlaneCard_->isChecked() && !centeredCard_->isChecked());
+    reverseNormal_->setEnabled(!centeredCard_->isChecked()
+        && (!toPlaneCard_->isChecked() || direction_->currentIndex()==1));
     const bool wasLoading = loading_;
     loading_ = true;
     reverseNormal_->setChecked(reversed);
@@ -280,7 +319,20 @@ void V2ThickenDock::ShowInput(const kachakacha::v2::app::ThickenInputState& stat
     toPlaneCard_->setChecked(state.toPlane);
     strictCard_->setChecked(!state.correctOpposite);
     correctionCard_->setChecked(state.correctOpposite);
-    correctionRow_->setVisible(!state.toPlane);
+    direction_->setItemText(0,state.toPlane ? QStringLiteral("終端へ自動") : QStringLiteral("面の法線"));
+    direction_->setCurrentIndex(state.direction ? 1 : 0);
+    vectorRow_->setVisible(state.direction.has_value());
+    if (state.direction) {
+        xyz_[0]->setValue(state.direction->x);
+        xyz_[1]->setValue(state.direction->y);
+        xyz_[2]->setValue(state.direction->z);
+    }
+    correctionRow_->setVisible(!state.toPlane && !state.direction);
+    thicknessLabel_->setText(state.direction ? QStringLiteral("移動距離") : QStringLiteral("厚み"));
+    reverseNormal_->setToolTip(state.direction ? QStringLiteral("入力した方向の正逆を切り替えます。")
+        : QStringLiteral("面が持つ法線を外側の基準にします。法線が意図する内側を向く場合は反転します。"));
+    if (auto* choice=direction_->parentWidget()->findChild<QCheckBox*>(QStringLiteral("thickenIndependent")))
+        choice->setVisible(!state.direction);
     thickness_->setValue(state.thicknessMm);
     thicknessLabel_->setVisible(!state.toPlane);
     thickness_->setVisible(!state.toPlane);

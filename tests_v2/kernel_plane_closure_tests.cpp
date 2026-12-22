@@ -1,5 +1,6 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
+#include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
@@ -24,6 +25,7 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Wire.hxx>
 #include <gp_Pln.hxx>
+#include <gp_Cylinder.hxx>
 #include <gp_Trsf.hxx>
 #include <filesystem>
 #include <fstream>
@@ -200,5 +202,77 @@ KACHA_V2_TEST(kernel_plane_closure, actual_dense_sources_close_to_plane_without_
     }
 #endif
 }
+
+#ifdef KACHACAD_V2_WITH_OCCT
+namespace {
+double DirectedVolume(modeling::KernelShapeHandle source, const kernel::DirectedThickness& req,
+    const std::vector<kernel::ContactStopTarget>& stops={})
+{
+    const auto made=kernel::ThickenAlongDirection(source,req,stops,{});
+    Require(made.HasValue(),made.FirstSummaryJa()+" "+made.FirstDetailsJa());
+    Require(made.Value().parts.size()==1,"single connected material");
+    const auto& part=made.Value().parts.front();
+    const auto check=kernel::CheckSolidForExport(part.handle,1e-6);
+    Require(check.HasValue() && check.Value().Ok() && !part.edges.empty(),"valid solid and edges");
+    return check.Value().volumeMm3;
+}
+auto Limit(double z,double x0=-1,double x1=11)
+{
+    return kernel::StoreShape(BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0,0,z),gp_Dir(0,0,1)),x0,x1,-1,9).Shape());
+}
+}
+KACHA_V2_TEST(kernel_plane_closure, DirectionalTrimmedSource)
+{
+    const auto source=kernel::StoreShape(ParabolicTop(true));
+    kernel::DirectedThickness req;
+    req.direction={0,3,-4};req.distanceMm=2;
+    for (auto placement:{fabrication::ThicknessPlacement::Inside,fabrication::ThicknessPlacement::Outside,
+            fabrication::ThicknessPlacement::Centered}) {
+        req.placement=placement;
+        RequireNear(DirectedVolume(source,req),80*.92*2*.8,1.e-4,"oblique displacement retains both holes");
+    }
+    req.direction={0,0,0};
+    Require(!kernel::ThickenAlongDirection(source,req,{},{}).HasValue(),"zero vector refused");
+    req.direction={0,0,-1};req.distanceMm=0;
+    Require(!kernel::ThickenAlongDirection(source,req,{},{}).HasValue(),"zero distance refused");
+    req.toFace=true;req.plane=ToPlane().targetPlane;
+    const auto autoEnd=kernel::ThickenSurfaceToFace(source,{},req.plane,0,{});
+    Require(autoEnd.HasValue(),autoEnd.FirstSummaryJa());
+    RequireNear(DirectedVolume(source,req),autoEnd.Value().volumeMm3,1e-6,"automatic curved closure matches explicit");
+    req.direction={0,0,1};
+    Require(!kernel::ThickenAlongDirection(source,req,{},{}).HasValue(),"wrong side stays wrong");
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_plane_closure, FirstOfTwoIntersectionsWithSameCylinder)
+{
+    const gp_Pln start(gp_Pnt(-5,0,0),gp_Dir(1,0,0));
+    const auto source=kernel::StoreShape(BRepBuilderAPI_MakeFace(start,-1,1,-1,1).Shape());
+    const gp_Cylinder cylinder(gp_Ax3(gp_Pnt(0,0,0),gp_Dir(0,0,1)),2.);
+    const auto target=kernel::StoreShape(BRepBuilderAPI_MakeFace(cylinder,1.5,1.5+2*std::acos(-1.),-3,3).Shape());
+    auto request=ToPlane();
+    request.customDirection={1,0,0};
+    const auto made=kernel::BuildExtrudeToFace(request,source,target,{});
+    CheckClosed(made,20.-2.*(std::sqrt(3.)+4.*std::asin(.5)));
+    kernel::ClearShapeCache();
+}
+
+KACHA_V2_TEST(kernel_plane_closure, FiniteEndAndFirstContactAreDifferent)
+{
+    const auto source=Limit(0,0,10);
+    const auto near=Limit(1,0,4), far=Limit(3), rear=Limit(-2);
+    kernel::DirectedThickness req;
+    req.direction={0,0,7};req.distanceMm=5;
+    RequireNear(DirectedVolume(source,req,{{far},{rear},{near}}),220.,1.e-5,"nearest positive stop by footprint");
+    RequireNear(DirectedVolume(source,req,{{near},{far},{rear}}),220.,1.e-5,"selection order independent");
+    req.placement=fabrication::ThicknessPlacement::Centered;
+    RequireNear(DirectedVolume(source,req,{{far},{rear},{near}}),390.,1.e-5,"two sides clip independently before union");
+    req.toFace=true;req.target=near;
+    Require(!kernel::ThickenAlongDirection(source,req,{},{}).HasValue(),"partial terminal face rejected");
+    req.target=far;req.offsetMm=-.25;
+    RequireNear(DirectedVolume(source,req),275.,1.e-5,"finite terminal offset along unit axis");
+    kernel::ClearShapeCache();
+}
+#endif
 
 KACHA_V2_TEST_MAIN("kernel_plane_closure_tests")

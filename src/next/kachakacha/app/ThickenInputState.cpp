@@ -99,7 +99,9 @@ std::vector<std::string> ThickenStatusLinesJa(const ThickenInputState& state,
     }
     lines.push_back("✓ 生成可能: "
         + (outcome.count > 1 ? std::to_string(outcome.count) + " 個、体積の合計 " : std::string("体積 "))
-        + FormatMm1(outcome.volumeMm3) + " mm3、指定厚み " + FormatThickness(outcome.thicknessMm) + " mm");
+        + FormatMm1(outcome.volumeMm3) + " mm3");
+    if (!state.toPlane) lines.back() += std::string(state.direction ? "、指定方向の移動距離 " : "、指定厚み ")
+        + FormatThickness(outcome.thicknessMm) + " mm";
     if(outcome.corrected) {
         const auto mm=[](double v){char b[64];std::snprintf(b,sizeof(b),"%.3f",v);return std::string(b);};
         lines.push_back("反対面を補正。法線厚み（対応点・標本）: "+mm(outcome.normalThicknessMinMm)+"〜"+mm(outcome.normalThicknessMaxMm)+" mm");
@@ -121,6 +123,7 @@ std::string ThickenFooterLine(const ThickenInputState& state, const std::string&
         line += "PLANE=" + (state.targetPlane.IsNil() ? std::string("(なし)") : planeName);
         line += " / 平面まで";
     } else {
+        if (state.direction) line += "指定方向 ";
         line += FormatThickness(state.thicknessMm) + "mm";
         line += " / " + std::string(ThicknessPlacementNameJa(state.placement));
     }

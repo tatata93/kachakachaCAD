@@ -34,10 +34,7 @@ base::Result<ThickenedSolid> ThickenSurfaceToFace(modeling::KernelShapeHandle so
         if (!faces.More()) return Result::Failure(base::MakeError(kThickenSourceMissing,"元の面がありません。",{}));
         const auto face=TopoDS::Face(faces.Current()); faces.Next();
         const GeomLib_IsPlanarSurface surface(BRep_Tool::Surface(face), tolerance.modelLinearMm);
-        if (faces.More() || !surface.IsPlanar())
-            return Result::Failure(base::MakeError(kThickenBadTarget,"面までは平らな元面から作成してください。","曲がった元面から一定方向へ伸ばす場合は押し出しを使用してください。"));
-        const auto normal=surface.Plan().Axis().Direction();
-        geometry::Vector3 direction{normal.X(),normal.Y(),normal.Z()};
+        const bool planar = !faces.More() && surface.IsPlanar();
         GProp_GProps props; BRepGProp::SurfaceProperties(sourceShape,props);
         const auto center=props.CentreOfMass();
         geometry::Vector3 destination;
@@ -61,6 +58,16 @@ base::Result<ThickenedSolid> ThickenSurfaceToFace(modeling::KernelShapeHandle so
             request.targetPlane=*plane; destination=plane->origin;
         } else return Result::Failure(base::MakeError(kThickenBadTarget,"終端の面を選んでください。",{}));
         const geometry::Vector3 origin{center.X(),center.Y(),center.Z()};
+        geometry::Vector3 direction;
+        if (planar) {
+            const auto normal=surface.Plan().Axis().Direction();
+            direction={normal.X(),normal.Y(),normal.Z()};
+        } else {
+            const auto axis=directionPlane ? directionPlane->normal : destination-origin;
+            if (!axis.IsFinite() || axis.Length()<1.e-9)
+                return Result::Failure(base::MakeError(kThickenBadTarget,"伸ばす方向を自動で決められません。","指定方向で X、Y、Z を入力してください。"));
+            direction=geometry::Normalized(axis,1.e-12);
+        }
         double toward = geometry::Dot(destination-origin,direction);
         if (directionPlane) {
             const double cosine = geometry::Dot(direction,directionPlane->normal);
@@ -85,7 +92,24 @@ base::Result<ThickenedSolid> ThickenSurfaceToFace(modeling::KernelShapeHandle so
         if (mesh.HasValue()) for(const auto& triangle:mesh.Value().triangles)
             for(const auto& point:triangle.points)
                 result.thicknessMm=std::max(result.thicknessMm,geometry::Dot(point-origin,direction));
-        return Result::Success(std::move(result));
+        if (!planar) {
+            // The two caps need not be parallel. Store the axial span as a
+            // reference value only. Regeneration uses the actual target.
+            double low=0, high=0;
+            if (mesh.HasValue()) for (const auto& triangle:mesh.Value().triangles)
+                for (const auto& point:triangle.points) {
+                    const auto t=geometry::Dot(point-origin,direction);
+                    low=std::min(low,t);
+                    high=std::max(high,t);
+                }
+            result.thicknessMm=high-low;
+            auto notes=built.Diagnostics();
+            notes.push_back(base::MakeInformation("THK-I011",directionPlane
+                ? "曲面から終端の平面に垂直に伸ばしました。"
+                : "元面と終端の重心を結ぶ方向に伸ばしました。"));
+            return Result::Success(std::move(result),std::move(notes));
+        }
+        return Result::Success(std::move(result),built.Diagnostics());
     } catch(const Standard_Failure& error) {
         return Result::Failure(base::MakeError(kThickenFailed,"終端まで立体化できません。",error.GetMessageString()));
     }

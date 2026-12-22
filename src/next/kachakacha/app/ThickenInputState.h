@@ -13,6 +13,8 @@
 //! (app/BooleanInputState と同じ役目分け)。
 
 #include "kachakacha/base/Ids.h"
+#include "kachakacha/geometry/Vector3.h"
+#include <optional>
 #include "kachakacha/fabrication/FabricationSettings.h"
 
 #include <cstddef>
@@ -37,6 +39,8 @@ struct ThickenInputState {
     //! 厚み(mm)。ParameterId::ThickenThicknessMmと同じ値を持つ。
     //! 「平面まで」のときは使わない(相手との距離で厚みが決まる)。
     double thicknessMm = 0.0;
+    //! Unscaled input, before reversing. Empty selects the original normal/automatic mode.
+    std::optional<geometry::Vector3> direction;
 };
 
 //! 3D で形状ガイドの面を押した。入っていれば外れる。入っていなければ足す(何枚でも)。

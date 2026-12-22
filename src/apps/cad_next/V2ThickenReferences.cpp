@@ -15,8 +15,9 @@ void V2MainWindow::ShowThickenDirectionLabels()
 {
     using namespace kachakacha::v2;
     const auto& input=thicken_->input;
-    if (input.toPlane || input.placement==fabrication::ThicknessPlacement::Centered) return;
-    const double sign=(input.placement==fabrication::ThicknessPlacement::Inside ? -1.0 : 1.0)
+    if (input.toPlane ? !input.direction : input.placement==fabrication::ThicknessPlacement::Centered) return;
+    if (input.direction && (!input.direction->IsFinite() || input.direction->Length()<1.e-9)) return;
+    const double sign=(!input.toPlane && input.placement==fabrication::ThicknessPlacement::Inside ? -1.0 : 1.0)
         *(thicken_->reverseNormal ? -1.0 : 1.0);
     const auto& scene=viewport_->ShapeViews();
     const auto tolerance=session_->GetDocument().Snapshot().settings.tolerance;
@@ -35,8 +36,9 @@ void V2MainWindow::ShowThickenDirectionLabels()
         if (!pose.HasValue()) continue;
         const auto label=input.surfaces.size()==1?QStringLiteral("SURFACE")
             :QStringLiteral("SURFACE %1").arg(i+1);
+        const auto axis=input.direction ? geometry::Normalized(*input.direction,1.e-12) : pose.Value().normal;
         arrows.push_back({pose.Value().point,label,
-            QColor(25,103,173),pose.Value().point+pose.Value().normal*sign,true});
+            QColor(25,103,173),pose.Value().point+axis*sign,true});
     }
     if (!arrows.empty()) viewport_->ShowToolRoleLabels(std::move(arrows));
 }

@@ -10,6 +10,8 @@
 #include "kachakacha/kernel/OcctExtrudeWires.h"
 #include "kachakacha/kernel/OcctPlanarExtrudeClosure.h"
 #include <BRepAlgoAPI_Common.hxx>
+#include <BRepAlgoAPI_Splitter.hxx>
+#include "kachakacha/kernel/OcctSolidExport.h"
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepBndLib.hxx>
@@ -173,9 +175,73 @@ bool CapCovered(const TopoDS_Shape& solid, const TopoDS_Face& target, double tol
         && std::abs(missing.Mass()) <= tolerance * tolerance;
 }
 
+// A ray may enter and leave the same cylindrical wall. An unbounded
+// half-space can then retain the material on the far side too. Split with
+// the trimmed tool itself, and keep only cells adjacent to the source.
+Out TrimCurved(const ExtrudeBuildResult& extended, const TopoDS_Face& target, double tolerance)
+{
+    ExtrudeBuildResult result;
+    TemporaryShapes created;
+    for (const auto& part : extended.parts) {
+        TopoDS_Shape solid;
+        if (!LookupShape(part.handle,solid)) return Out::Failure(MakeError("EXT-008","元の立体がありません。",{}));
+        TopTools_MapOfShape starts, far, ends;
+        std::size_t index=0;
+        for (TopExp_Explorer it(solid,TopAbs_FACE);it.More();it.Next(),++index) {
+            if (index>=part.faceKeys.size()) break;
+            if (part.faceKeys[index]=="start") starts.Add(it.Current());
+            if (part.faceKeys[index]=="end") far.Add(it.Current());
+        }
+        ends.Add(target);
+        NCollection_List<TopoDS_Shape> tools, stock;
+        tools.Append(target);
+        stock.Append(solid);
+        BRepAlgoAPI_Splitter split;
+        split.SetNonDestructive(true);
+        split.SetArguments(stock);
+        split.SetTools(tools);
+        split.Build();
+        if (!split.IsDone() || split.HasErrors())
+            return Out::Failure(MakeError("EXT-008","終端の曲面で立体を分割できません。",{}));
+        starts=detail::FollowFaces(split,starts);
+        ends=detail::FollowFaces(split,ends);
+        far=detail::FollowFaces(split,far);
+        const auto before=result.parts.size();
+        for (TopExp_Explorer cells(split.Shape(),TopAbs_SOLID);cells.More();cells.Next()) {
+            bool fromSource=false, reachesStop=false, overshoots=false;
+            for (TopExp_Explorer it(cells.Current(),TopAbs_FACE);it.More();it.Next()) {
+                fromSource |= starts.Contains(it.Current());
+                reachesStop |= ends.Contains(it.Current());
+                overshoots |= far.Contains(it.Current());
+            }
+            if (!fromSource) continue;
+            if (!reachesStop || overshoots)
+                return Out::Failure(MakeError("EXT-003","終端の曲面が押し出しの全域を覆っていません。","外周と穴の範囲を確認してください。"));
+            ExtrudedPart made;
+            made.handle=StoreShape(cells.Current());
+            created.handles.push_back(made.handle);
+            const auto checked=CheckSolidForExport(made.handle,tolerance);
+            if (!checked.HasValue() || !checked.Value().Ok())
+                return Out::Failure(MakeError("EXT-008","終端までの立体の閉鎖性・体積・自己交差を確認できません。",{}));
+            const auto wires=detail::ExtrudeWires(cells.Current(),starts,ends,tolerance,made,result);
+            if (!wires.HasValue()) return Out::Failure(wires.Diagnostics());
+            made.volumeMm3=checked.Value().volumeMm3;
+            made.faceCount=made.faceKeys.size();
+            result.totalVolumeMm3+=made.volumeMm3;
+            result.totalFaceCount+=made.faceCount;
+            result.parts.push_back(std::move(made));
+        }
+        if (before==result.parts.size())
+            return Out::Failure(MakeError("EXT-008","元面から終端までの立体が残りません。",{}));
+    }
+    created.handles.clear();
+    return Out::Success(std::move(result));
+}
+
 Out Trim(const ExtrudeBuildResult& extended, const TopoDS_Face& target, const Vector3& inside,
     double tolerance)
 {
+    if (BRepAdaptor_Surface(target).GetType()!=GeomAbs_Plane) return TrimCurved(extended,target,tolerance);
     BRepPrimAPI_MakeHalfSpace half(target, ToPoint(inside));
     if (!half.IsDone()) return Out::Failure(MakeError("EXT-003", "終端面の手前側を決定できません。", {}));
     ExtrudeBuildResult result;

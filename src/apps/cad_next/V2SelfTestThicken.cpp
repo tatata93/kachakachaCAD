@@ -802,6 +802,37 @@ bool CaseThickenGuidanceMatchesInputs(V2MainWindow& w)
         &&CountOfKind(w,EntityKind::GuideSurface)==1);
 }
 
+bool CaseDirectedThickness(V2MainWindow& w)
+{
+    if (!ArmThickenOnFreshSurface(w) || !ClickOnAnyGuideSurface(w)) return false;
+    auto* mode=w.findChild<QComboBox*>("thickenDirection");
+    auto* output=w.findChild<QComboBox*>("thickenOutput");
+    auto* reverse=w.findChild<QPushButton*>("thickenReverseNormal");
+    if (!mode || !mode->isVisible() || !output || !reverse) return false;
+    output->setCurrentIndex(0);
+    mode->setCurrentIndex(1);
+    const auto set=[&](const char* axis,double v) {
+        auto* field=w.findChild<QDoubleSpinBox*>(QStringLiteral("thickenDirection")+QString::fromLatin1(axis));
+        if (!field || !field->isVisible() || !field->isEnabled()) return false;
+        field->setValue(v);
+        return true;
+    };
+    if (!w.ThickenDock().ClickPlacementCard(ThicknessPlacement::Outside)) return false;
+    if (!set("X",0) || !set("Y",0) || !set("Z",0)) return false;
+    if (!Explain("zero vector cannot commit stale preview",!w.ThickenDock().ClickConfirm()
+            && CountOfKind(w,EntityKind::Part)==0)) return false;
+    if (!set("X",1) || !set("Y",2) || !set("Z",3)) return false;
+    reverse->click();
+    if (!Explain("directional distance and fixed output are visible",
+            w.ThickenDock().StatusTextJa().contains(QStringLiteral("移動距離"))
+            && w.ThickenDock().StatusTextJa().contains(QStringLiteral("独立保存")))) return false;
+    if (!w.ThickenDock().ClickConfirm() || CountOfKind(w,EntityKind::Part)!=1) return false;
+    w.RunCommand("edit.undo");
+    if (CountOfKind(w,EntityKind::Part)!=0 || CountOfKind(w,EntityKind::GuideSurface)!=1) return false;
+    w.RunCommand("edit.redo");
+    return CountOfKind(w,EntityKind::Part)==1 && CountOfKind(w,EntityKind::GuideSurface)==1;
+}
+
 bool CaseIndependentThicken(V2MainWindow& w) {
     using namespace kachakacha::v2;
     for(const int mode:{0,2}){
@@ -882,6 +913,7 @@ std::vector<SelfTestCase> ThickenCases()
     std::vector<SelfTestCase> cases{
         {"HP-DEL-15 generated boundaries optional with solid delete, preview, history and reopen",CaseDeleteWithGeneratedBoundaries},
         {"HP-TH-GUIDANCE selected surface and missing target have accurate instructions",CaseThickenGuidanceMatchesInputs},
+        {"HP-TH-DIRECTION explicit vector zero reverse undo and redo",CaseDirectedThickness},
         {"HP-TH-INDEPENDENT frozen solid and boundary survive source deletion and save",CaseIndependentThicken},
         {"HP-TH-JIG-OUTPUT all jig outputs themes undo and saved results",CaseJigOutputMatrix},
         {"HP-TH-OUTPUT all outputs placements to-plane themes and atomic saved results",CaseThickenOutputMatrix},

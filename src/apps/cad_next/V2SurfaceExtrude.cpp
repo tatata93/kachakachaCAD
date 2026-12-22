@@ -141,7 +141,9 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
     const auto choice = ReadSurfaceChoice(*extrudeDock_, extrudeChoice_, handle.direction);
     const auto built = SurfaceExtrudePreview(choice, found->second, offsets.first, offsets.second);
     if (!built.HasValue()) {
-        UnavailablePreview(*viewport_,*extrudeDock_,handle,QString::fromStdString(built.FirstSummaryJa()));
+        const auto detail=built.FirstDetailsJa();
+        UnavailablePreview(*viewport_,*extrudeDock_,handle,QString::fromStdString(built.FirstSummaryJa()
+            + (detail.empty()?std::string{}:"\n"+detail)));
         return true;
     }
     if (!ShowBuilt(*viewport_, *extrudeDock_, built.Value(), handle, extrudeSnapshot_->nativePreviewMeshes,

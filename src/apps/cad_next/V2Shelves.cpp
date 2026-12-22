@@ -335,6 +335,11 @@ void V2MainWindow::BuildThickenDock()
     thickenDock_->inspectRefusal = [this] { InspectThickenRefusal(); };
     thickenDock_->ContactStop()->changed = [this] { RefreshThickenAll(); };
     thickenDock_->chooseLinearExtrusion = [this] { SwitchExtrusionDirectionMode(); };
+    thickenDock_->changeDirection = [this](auto direction) {
+        if (thicken_->input.direction == direction) return;
+        thicken_->input.direction = direction;
+        RefreshThickenAll();
+    };
     thickenDock_->changeNormalDirection = [this](bool reversed) {
         if (thicken_->reverseNormal == reversed) return;
         thicken_->reverseNormal = reversed;

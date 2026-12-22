@@ -1,6 +1,7 @@
 #include "kachakacha/kernel/OcctContactStop.h"
 #include "kachakacha/kernel/OcctContactStopDetail.h"
 #include "kachakacha/kernel/OcctExtrude.h"
+#include "kachakacha/kernel/OcctSurfaceExtrude.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
@@ -12,6 +13,9 @@
 
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <Standard_Failure.hxx>
+#include <BRepAlgoAPI_Fuse.hxx>
+#include <BRep_Builder.hxx>
+#include <TopoDS_Compound.hxx>
 #include <TopoDS_Shape.hxx>
 #endif
 
@@ -140,4 +144,101 @@ PartsResult ThickenPartsUntilContact(modeling::KernelShapeHandle source, double 
     return BuildThicknessParts(source, thickness, placement, targets, tolerance, correctOpposite, true);
 }
 
+#ifdef KACHACAD_V2_WITH_OCCT
+namespace {
+using SweepResult = base::Result<ExtrudeBuildResult>;
+
+struct SweepOwner {
+    const ExtrudeBuildResult& value;
+    ~SweepOwner() { for (const auto& part : value.parts) ReleaseShape(part.handle); }
+};
+
+SweepResult LinearSide(modeling::KernelShapeHandle source, const DirectedThickness& request,
+    const geometry::Vector3& axis, const std::vector<ContactStopTarget>& contacts,
+    const geometry::GeometryTolerance& tolerance)
+{
+    if (request.toFace) {
+        modeling::ExtrudeRequest end;
+        end.customDirection = axis;
+        if (request.plane) {
+            end.targetKind = modeling::ExtrudeTargetKind::Plane;
+            end.targetPlane = *request.plane;
+        }
+        return BuildExtrudeToFace(end, source, request.target, tolerance, request.offsetMm);
+    }
+    const bool centered = request.placement == fabrication::ThicknessPlacement::Centered;
+    const double length = centered ? request.distanceMm / 2 : request.distanceMm;
+    auto nominal = BuildSurfaceExtrude(source,axis,centered && contacts.empty() ? -length : 0.,length,tolerance);
+    if (!nominal.HasValue() || contacts.empty()) return nominal;
+    SweepOwner cleanup{nominal.Value()};
+    auto clipped = StopExtrusionAtContacts(nominal.Value(),axis,length,contacts,tolerance);
+    if (!clipped.HasValue()) return clipped;
+    auto notes = nominal.Diagnostics();
+    for (const auto& d : clipped.Diagnostics()) notes.push_back(d);
+    notes.push_back(base::MakeInformation("KER-I006",
+        clipped.Value().totalVolumeMm3 < nominal.Value().totalVolumeMm3
+            ? "指定方向の最初の接触で止めました。" : "指定距離内で切り詰めた箇所はありません。"));
+    return SweepResult::Success(std::move(clipped.Value()),std::move(notes));
+}
+
+TopoDS_Compound CompoundOf(const ExtrudeBuildResult& parts)
+{
+    BRep_Builder builder;
+    TopoDS_Compound compound;
+    builder.MakeCompound(compound);
+    for (const auto& part:parts.parts) {
+        TopoDS_Shape solid;
+        if (!LookupShape(part.handle,solid)) return {};
+        builder.Add(compound,solid);
+    }
+    return compound;
+}
+}
+#endif
+
+PartsResult ThickenAlongDirection(modeling::KernelShapeHandle source, const DirectedThickness& request,
+    const std::vector<ContactStopTarget>& contacts, const geometry::GeometryTolerance& tolerance)
+{
+#ifdef KACHACAD_V2_WITH_OCCT
+    if (!request.direction.IsFinite() || request.direction.Length()<1.e-9)
+        return PartsResult::Failure(base::MakeError("EXT-007","方向にゼロ以外のベクトルを指定してください。",{}));
+    if (!request.toFace && (!std::isfinite(request.distanceMm) || request.distanceMm<=tolerance.modelLinearMm))
+        return PartsResult::Failure(base::MakeError("EXT-007","移動距離を正の値にしてください。",{}));
+    if (request.toFace && !contacts.empty())
+        return PartsResult::Failure(base::MakeError("EXT-003","終端の面と接触停止は同時に使えません。",{}));
+    try {
+        using Placement = fabrication::ThicknessPlacement;
+        const auto axis=geometry::Normalized(request.direction,1.e-12)
+            * (!request.toFace && request.placement==Placement::Inside ? -1. : 1.);
+        const auto first = LinearSide(source,request,axis,contacts,tolerance);
+        if (!first.HasValue()) return PartsResult::Failure(first.Diagnostics());
+        SweepOwner cleanup{first.Value()};
+        auto notes=first.Diagnostics();
+        TopoDS_Shape material=CompoundOf(first.Value());
+        if (!request.toFace && request.placement==Placement::Centered && !contacts.empty()) {
+            const auto second=LinearSide(source,request,axis*-1.,contacts,tolerance);
+            if (!second.HasValue()) return PartsResult::Failure(second.Diagnostics());
+            SweepOwner other{second.Value()};
+            for (const auto& note:second.Diagnostics()) notes.push_back(note);
+            BRepAlgoAPI_Fuse join;
+            if (!detail::Perform(join,material,CompoundOf(second.Value())))
+                return PartsResult::Failure(detail::ContactFailure("中央の両側を結合できません。",{}));
+            material=join.Shape();
+        }
+        const auto pieces=detail::ContactPieces(material,true);
+        if (pieces.empty()) return PartsResult::Failure(detail::ContactFailure("指定方向に材料が残りません。",{}));
+        PendingThicknessParts pending;
+        for (const auto& piece : pieces) {
+            if (auto error = AppendStoppedPart(pending.parts,piece,request.toFace ? 0. : request.distanceMm,
+                    tolerance.modelLinearMm,true,std::nullopt)) return PartsResult::Failure(std::move(*error));
+        }
+        return PartsResult::Success({std::exchange(pending.parts,{})},std::move(notes));
+    } catch (const Standard_Failure& e) {
+        return PartsResult::Failure(base::MakeError("EXT-008","指定方向で立体化できません。",e.what()));
+    }
+#else
+    (void)source; (void)request; (void)contacts; (void)tolerance;
+    return PartsResult::Failure(base::MakeError("KER-E005","幾何カーネルが必要です。",{}));
+#endif
+}
 } // namespace kachakacha::v2::kernel

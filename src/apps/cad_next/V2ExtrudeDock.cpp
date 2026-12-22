@@ -126,6 +126,7 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
 
     // 範囲は 5 通り全部をここに(P-02)。詳細の窓へ回さない。
     extent_ = new QComboBox(body_);
+    extent_->setObjectName(QStringLiteral("extrudeExtent"));
     for (const auto mode : kachakacha::v2::app::ExtrudeExtents()) {
         extent_->addItem(Text(kachakacha::v2::app::ExtrudeExtentNameJa(mode)));
     }
@@ -144,31 +145,7 @@ void V2ExtrudeDock::BuildOptionRows(QVBoxLayout* layout)
     endCap_->changed = [this] { if (!loading_ && optionHandler_) optionHandler_(); };
     form_->addRow(endCap_);
 
-    // 方向は 7 通り全部(P-04)。「数値で決める」は x, y, z の欄が生える。
-    direction_ = new QComboBox(body_);
-    direction_->setObjectName(QStringLiteral("extrudeDirection"));
-    for (const auto mode : kachakacha::v2::app::ExtrudeDirections()) {
-        direction_->addItem(Text(kachakacha::v2::app::ExtrudeDirectionNameJa(mode)));
-    }
-    form_->addRow(QStringLiteral("方向"), direction_);
-    BuildDirectionReferenceRow();
-    customRow_ = new QWidget(body_);
-    auto* customLayout = new QHBoxLayout(customRow_);
-    customLayout->setContentsMargins(0, 0, 0, 0);
-    customLayout->setSpacing(2);
-    for (QDoubleSpinBox** field : {&customX_, &customY_, &customZ_}) {
-        *field = new V2NumericSpinBox(customRow_);
-        (*field)->setRange(-100000.0, 100000.0);
-        (*field)->setDecimals(3);
-        (*field)->setSingleStep(1.0);
-        customLayout->addWidget(*field);
-    }
-    customZ_->setValue(1.0);
-    form_->addRow(QStringLiteral("向き x y z"), customRow_);
-
-    reverse_ = new QPushButton(QStringLiteral("方向を反転"), body_);
-    reverse_->setCheckable(true);
-    form_->addRow(QString(), reverse_);
+    BuildDirectionFields();
 
     // テーパー。核に無いので押せない形 + 理由(P-07)。
     taper_ = new V2NumericSpinBox(body_);
@@ -943,6 +920,39 @@ void V2ExtrudeDock::ChooseBoolean(kachakacha::v2::modeling::ExtrudeBooleanMode m
             break;
         }
     }
+}
+
+void V2ExtrudeDock::BuildDirectionFields()
+{
+    // 方向は 7 通り全部(P-04)。「数値で決める」は x, y, z の欄が生える。
+    direction_ = new QComboBox(body_);
+    direction_->setObjectName(QStringLiteral("extrudeDirection"));
+    for (const auto mode : kachakacha::v2::app::ExtrudeDirections()) {
+        direction_->addItem(Text(kachakacha::v2::app::ExtrudeDirectionNameJa(mode)));
+    }
+    form_->addRow(QStringLiteral("方向"), direction_);
+    BuildDirectionReferenceRow();
+    customRow_ = new QWidget(body_);
+    auto* customLayout = new QHBoxLayout(customRow_);
+    customLayout->setContentsMargins(0, 0, 0, 0);
+    customLayout->setSpacing(2);
+    for (QDoubleSpinBox** field : {&customX_, &customY_, &customZ_}) {
+        *field = new V2NumericSpinBox(customRow_);
+        (*field)->setRange(-100000.0, 100000.0);
+        (*field)->setDecimals(6);
+        (*field)->setObjectName(QStringLiteral("extrudeDirection")
+            + (field==&customX_ ? QStringLiteral("X") : field==&customY_ ? QStringLiteral("Y") : QStringLiteral("Z")));
+        (*field)->setKeyboardTracking(false);
+        (*field)->setSingleStep(1.0);
+        customLayout->addWidget(*field);
+    }
+    customZ_->setValue(1.0);
+    form_->addRow(QStringLiteral("向き x y z"), customRow_);
+
+    reverse_ = new QPushButton(QStringLiteral("方向を反転"), body_);
+    reverse_->setObjectName(QStringLiteral("extrudeReverse"));
+    reverse_->setCheckable(true);
+    form_->addRow(QString(), reverse_);
 }
 
 void V2ExtrudeDock::BuildDirectionReferenceRow()

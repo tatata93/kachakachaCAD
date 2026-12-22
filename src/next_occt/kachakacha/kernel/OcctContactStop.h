@@ -29,6 +29,21 @@ struct ContactThicknessBuild {
     std::vector<ThickenedSolid> parts;
 };
 
+//! Linear translation of the trimmed source. A terminal face requires
+//! full coverage. Contact targets instead bound the requested travel locally.
+struct DirectedThickness {
+    geometry::Vector3 direction;
+    double distanceMm = 0;
+    fabrication::ThicknessPlacement placement = fabrication::ThicknessPlacement::Outside;
+    bool toFace = false;
+    modeling::KernelShapeHandle target;
+    std::optional<modeling::WorkPlaneFrame> plane;
+    double offsetMm = 0;
+};
+[[nodiscard]] base::Result<ContactThicknessBuild> ThickenAlongDirection(
+    modeling::KernelShapeHandle source, const DirectedThickness& request,
+    const std::vector<ContactStopTarget>& contacts, const geometry::GeometryTolerance& tolerance);
+
 //! Each surviving closed part owns a separate native handle.
 [[nodiscard]] base::Result<ContactThicknessBuild> ThickenPartsUntilContact(
     modeling::KernelShapeHandle source, double thicknessMm, fabrication::ThicknessPlacement placement,

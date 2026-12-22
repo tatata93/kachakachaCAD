@@ -10,6 +10,7 @@ HERE = Path(__file__).resolve().parent
 Q = r'"((?:[^"\\]|\\.)*)"'
 PAT = r'\{\s*'+Q+r'\s*,\s*'+Q+r'\s*,\s*CommandMode::(\w+)\s*,\s*'+Q+r'\s*,\s*'+Q+r'\s*,\s*SelectionPredicate::(\w+)\s*,\s*'+Q+r'\s*,\s*'+Q
 GROUPS = {
+ 'sketch': ('文字・歯車の輪郭', 'draw', 'v2-curves.png'),
  'draw': ('作図・曲線', 'draw', 'v2-curves.png'),
  'wire': ('ワイヤーの編集・変形・投影', 'wire-edit', 'v2-curves.png'),
  'workplane': ('作業平面・フェイスで作図', 'workplane', 'v2-grid.png'),

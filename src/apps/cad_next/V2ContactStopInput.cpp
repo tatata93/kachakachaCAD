@@ -8,10 +8,13 @@
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/kernel/OcctOutput.h"
 
+#include <QAbstractItemView>
 #include <QColor>
 #include <QComboBox>
 #include <QLabel>
 #include <QListWidget>
+#include <QListWidgetItem>
+#include <QObject>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QString>

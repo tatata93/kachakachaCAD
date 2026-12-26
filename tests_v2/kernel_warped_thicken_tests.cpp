@@ -7,6 +7,10 @@
 #include <cstdint>
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
+#include "kachakacha/kernel/OcctCorrectedThicken.h"
+#include <NCollection_Array1.hxx>
+#include <NCollection_Array2.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <TColgp_Array2OfPnt.hxx>
 #include <TColStd_Array1OfReal.hxx>
@@ -19,6 +23,46 @@
 #include <gp_Lin.hxx>
 using namespace kachakacha::v2;
 using test::Require;
+KACHA_V2_TEST(warped_thicken, explicit_opposite_correction_replaces_gapped_native_skin)
+{
+    // Two cubic patches share a crest but not its normal. The native offset
+    // passes the solid checks, despite a jump across the active internal knot.
+    NCollection_Array2<gp_Pnt> poles(1,7,1,4);
+    for (int i=1; i<=7; ++i) for (int j=1; j<=4; ++j) {
+        const double x=(i-4)*5., y=(j-1)*6.;
+        poles(i,j)=gp_Pnt(x,y,4.-.015*x*x-.13*std::abs(x)+.003*y*y+.001*y*x);
+    }
+    NCollection_Array1<double> uk(1,3),vk(1,2);
+    uk(1)=0; uk(2)=.5; uk(3)=1; vk(1)=0; vk(2)=1;
+    NCollection_Array1<int> um(1,3),vm(1,2);
+    um(1)=4; um(2)=3; um(3)=4; vm.Init(4);
+    const occ::handle<Geom_BSplineSurface> surface=new Geom_BSplineSurface(poles,uk,vk,um,vm,3,3);
+    const auto source=kernel::StoreShape(BRepBuilderAPI_MakeFace(surface,1.e-7).Face());
+    const auto before=kernel::CaptureOutputShape(source);
+    const auto side=fabrication::ThicknessPlacement::Outside;
+    const auto strict=kernel::ThickenSurface(source,.10,side,{},false);
+    Require(strict.HasValue() && !strict.Value().corrected && strict.FirstCode()=="THK-011",
+        "keep the requested native construction and disclose the discontinuity");
+    TopoDS_Shape wall;
+    Require(kernel::LookupShape(strict.Value().handle,wall) && kernel::detail::MeasureNativeOffsetSeamGap(wall),
+        "the actual offset has a gap");
+    const auto corrected=kernel::ThickenSurface(source,.10,side,{},true);
+    Require(corrected.HasValue() && corrected.Value().corrected && corrected.FirstCode()=="THK-012",
+        "explicit correction must not return the gapped wall");
+    const auto& made=corrected.Value();
+    Require(made.normalThicknessMinMm>0. && made.normalThicknessMaxMm>=made.normalThicknessMinMm
+        && made.rmsOffsetDeviationMm>0. && made.rmsOffsetDeviationMm<=made.maxOffsetDeviationMm
+        && made.maxOffsetDeviationMm<=.10*kernel::detail::kCorrectedOffsetErrorFraction,
+        "measure the correction against the retained source");
+    Require(kernel::LookupShape(made.handle,wall) && !kernel::detail::MeasureNativeOffsetSeamGap(wall)
+        && kernel::OutputStep({made.handle}).HasValue() && kernel::OutputStl({made.handle},.01).HasValue(),
+        "reconstructed wall passes STEP readback and manifold STL checks");
+    Require(before.HasValue() && before.Value()==kernel::CaptureOutputShape(source).Value(),
+        "neither construction edits the source");
+    kernel::ReleaseShape(made.handle);
+    kernel::ReleaseShape(strict.Value().handle);
+    kernel::ReleaseShape(source);
+}
 double StlVolume(const std::string& bytes) {
     std::uint32_t count=0;Require(bytes.size()>=84,"STL header exists");std::memcpy(&count,bytes.data()+80,4);
     Require(bytes.size()==84+50*static_cast<std::size_t>(count),"STL rereads with exact triangle count");double volume=0;

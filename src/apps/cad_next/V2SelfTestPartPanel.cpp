@@ -25,6 +25,7 @@
 #include <QEvent>
 #include <QImage>
 #include <QPainter>
+#include <QRgb>
 #include <QMouseEvent>
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/modeling/ToolController.h"

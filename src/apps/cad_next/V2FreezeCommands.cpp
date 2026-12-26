@@ -10,6 +10,7 @@
 //! 消すと、どうやって作ったのかを二度とたどれなくなる。
 
 #include "V2MainWindow.h"
+#include "V2GenerationThickness.h"
 #include "V2GeneratedCurves.h"
 #include "V2FabricationMaterial.h"
 #include "V2Calculation.h"
@@ -236,6 +237,7 @@ bool V2MainWindow::IsFreezeCommand(std::string_view id)
 
 void V2MainWindow::RunFreezeCommand(std::string_view id)
 {
+    v2ui::GenerationThickness::ResetReport(this);
     auto* placement=fabricationDock_->findChild<QComboBox*>(QStringLiteral("generationPlacement"));
     if(id!="derived.freeze" && placement!=nullptr && placement->currentIndex()==1){V2OutputTool::Generate(*this,id);return;}
     FocusFabricationStageFor(id);   // 生成は製作の棚の 2 段目
@@ -382,6 +384,7 @@ void V2MainWindow::FreezeSelectedDerived()
 
 void V2MainWindow::FreezeFabricationState()
 {
+    v2ui::GenerationThickness::ResetReport(this);
     // いまの曲げ状態を、文書の普通のものにする(工程3 → 工程2 へ戻る道)。
     // 画面に出ている姿勢(FoldedRailsOf)そのものを使う。別の作り方で作り直すと、
     // 見えている形と出てくる形が食い違う ── V1 で実際に起きた(bandRails の教訓)。
@@ -425,13 +428,14 @@ void V2MainWindow::FreezeFabricationState()
             .arg(wires)
             .arg(surfaces)
             .arg(parts)
-            .arg(ModelCountNote(jobs.size())));
+            .arg(ModelCountNote(jobs.size())) + v2ui::GenerationThickness::Report(this));
 }
 
 //! 「Target 100%」。いまの曲げ具合は変えずに、100%(目標の形)の状態を固定して、
 //! 固定で作るもの(freezeOutput_)の設定どおりに線や部品にする。近似モデルは残る。
 void V2MainWindow::FreezeTargetShape()
 {
+    v2ui::GenerationThickness::ResetReport(this);
     const auto jobs = FreezeJobsFor(viewport_->Selection(), session_->GetDocument(),
         fabricationModels_);
     if (jobs.empty()) {
@@ -476,7 +480,7 @@ void V2MainWindow::FreezeTargetShape()
             .arg(wires)
             .arg(surfaces)
             .arg(parts)
-            .arg(ModelCountNote(jobs.size())));
+            .arg(ModelCountNote(jobs.size())) + v2ui::GenerationThickness::Report(this));
 }
 
 //! 「輪郭を線にする」(F-14)。いまの曲げ状態の輪郭だけを線として作る。

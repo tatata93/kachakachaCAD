@@ -12,6 +12,7 @@
 //! 文書は「どう作ったか」だけを持ち、形は作り直す。
 
 #include "V2MainWindow.h"
+#include "V2GenerationThickness.h"
 #include "kachakacha/app/ExtrudeHoleBoundaries.h"
 #include "V2GeneratedBoundaryOutput.h"
 #include "V2GeneratedBoundaryLinks.h"
@@ -1165,7 +1166,10 @@ void V2MainWindow::RunThickenSurface(double thicknessOverrideMm)
         return;
     }
     const double thickness = thicknessOverrideMm > 0 ? thicknessOverrideMm : ExtrudeDistanceMm();
-    const ThicknessPlacement placement = thicknessPlacement_;
+    auto* generation = thicknessOverrideMm > 0.
+        ? v2ui::GenerationThickness::Active(this) : nullptr;
+    const ThicknessPlacement placement = generation ? generation->Side(thicknessPlacement_) : thicknessPlacement_;
+    const bool correct = generation && generation->Correct();
     const auto& tolerance = session_->GetDocument().Snapshot().settings.tolerance;
     int made = 0;
     for (const auto& id : surfaces) {
@@ -1176,7 +1180,7 @@ void V2MainWindow::RunThickenSurface(double thicknessOverrideMm)
         }
         const auto built = V2Calculation::Call(nullptr, "厚みを計算しています…",
         [](const auto&... values) { return kachakacha::v2::kernel::ThickenSurface(values...); }, found->second,
-            thickness, placement, tolerance);
+            thickness, placement, tolerance, correct);
         if (!built.HasValue()) {
             ReportDiagnostics(built.Diagnostics());
             return;
@@ -1188,6 +1192,8 @@ void V2MainWindow::RunThickenSurface(double thicknessOverrideMm)
         definition.thickness.value = thickness;
         definition.thickness.kind = kachakacha::v2::geometry::QuantityKind::Length;
         definition.placement = static_cast<int>(placement);
+        definition.correctOpposite = correct;
+        if (generation) generation->Record(built.Value());
         const auto partId = AddPartFeature(
             kachakacha::v2::domain::FeatureType::ThickenSurface, std::move(definition),
             built.Value().handle, built.Value().edges, "面に厚み");

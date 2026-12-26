@@ -2,6 +2,7 @@
 #include <QString>
 #include <QWidget>
 #include "V2FabricationDock.h"
+#include "V2GenerationThickness.h"
 #include "V2PanelFrame.h"
 #include <QComboBox>
 #include <QLabel>
@@ -48,6 +49,11 @@ QWidget* V2FabricationDock::BuildFreezeSection(QWidget* body)
     freezeOutputLayout->addWidget(new QLabel(QStringLiteral("生成するもの"), freezeOutputRow));
     freezeOutputLayout->addWidget(freeze_, 1);
     freezeLayout->addWidget(freezeOutputRow);
+    auto* thickness = new v2ui::GenerationThickness(freezeButtons);
+    freezeLayout->addWidget(thickness);
+    connect(freeze_, &QComboBox::currentIndexChanged, this, [this,thickness](int index) {
+        thickness->ShowFor(index, generationCommand_);
+    });
     freezeLayout->addWidget(BuildGenerationDestination(freezeButtons));
     freezeLayout->addWidget(GenerationPlacement(freezeButtons,this));
     freezeLayout->addWidget(new QLabel(QStringLiteral("指定した対象部材を生成します"),freezeButtons));
@@ -188,6 +194,9 @@ void V2FabricationDock::ChooseGenerationCommand(std::string_view command)
         generateCards_[at]->setChecked(generationCommand_ == ids[at]
             || (at == 0 && command == "fabrication.freeze_wires"));
     freeze_->setEnabled(command != "fabrication.freeze_wires");
+    if (auto* thickness = v2ui::GenerationThickness::Find(stages_)) {
+        thickness->ShowFor(freeze_->currentIndex(), command);
+    }
     freeze_->setToolTip(command == "fabrication.freeze_wires"
         ? QStringLiteral("輪郭 Wire はワイヤーのみを生成します。") : QString());
 }

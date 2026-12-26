@@ -22,6 +22,9 @@
 #include "kachakacha/kernel/OcctOutput.h"
 
 #include <QString>
+#include <QComboBox>
+#include <QCheckBox>
+#include <variant>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QByteArray>
@@ -150,7 +153,7 @@ using kachakacha::v2::domain::EntityKind;
     }
     if (!Explain("条件選択だけでは生成しない", CountOfKind(window, EntityKind::Wire) == wiresBefore)) return false;
     dock.SetPartNumbersText(QString());
-    dock.ClickGenerateConfirm();
+    if (!dock.ClickGenerateConfirm()) return false;
     if (!Explain("空欄では生成せず対象指定を案内する",
         CountOfKind(window, EntityKind::Wire) == wiresBefore
         && window.StatusText().contains(QStringLiteral("対象部材")))) return false;
@@ -186,6 +189,45 @@ using kachakacha::v2::domain::EntityKind;
             && CountOfKind(window, EntityKind::Part) == partsBefore
             && CountOfKind(window, EntityKind::GuideSurface) == surfacesBefore
             && GeneratedRowCount(window) == -1);
+}
+
+[[nodiscard]] bool CaseGenerationThickness(V2MainWindow& window)
+{
+    if (!ArmFabricationModel(window) || !SelectFabricationModelAndShowGenerateStage(window)) return false;
+    auto& dock = window.FabricationDock();
+    auto* output = window.findChild<QComboBox*>("fabricationGenerationOutput");
+    auto* side = window.findChild<QComboBox*>("generationThicknessSide");
+    auto* correction = window.findChild<QCheckBox*>("generationCorrectOpposite");
+    if (!Explain("板厚は従来の向きが初期値で補正はオフ", output && side && correction
+        && side->currentIndex() == 0 && !correction->isChecked())) return false;
+    const int before = CountOfKind(window, EntityKind::Part);
+    for (int mode : {0, 1, 2, 3}) {
+        output->setCurrentIndex(mode);
+        for (const auto& title : {QStringLiteral("現在状態"),QStringLiteral("Flat 0%"),QStringLiteral("Target 100%")}) {
+            if (!dock.ClickGenerateCard(title)) return false;
+            const bool active = (mode == 1 || mode == 2) && title != QStringLiteral("Flat 0%");
+            if (!Explain("部品の厚みを作る場合だけ方向と補正を選べる",
+                side->isVisible() == active && correction->isVisible() == active)) return false;
+        }
+    }
+    output->setCurrentIndex(1);
+    side->setCurrentIndex(2);
+    correction->setChecked(true);
+    dock.SetPartNumbersText(QStringLiteral("すべて"));
+    if (!Explain("生成前は立体を増やさない", before == CountOfKind(window,EntityKind::Part))
+        || !dock.ClickGenerateConfirm()
+        || !Explain("選んだ向きで部品を生成", CountOfKind(window,EntityKind::Part)>before)) return false;
+    bool found = false;
+    for (const auto& f : window.Session().GetDocument().Snapshot().features) {
+        if (const auto* t = std::get_if<kachakacha::v2::domain::ThickenSurfaceDefinition>(&f.definition)) {
+            if (!t->correctOpposite || t->placement != static_cast<int>(
+                kachakacha::v2::fabrication::ThicknessPlacement::Outside)) return false;
+            found = true;
+        }
+    }
+    window.RunCommand("edit.undo");
+    return Explain("補正と向きが履歴に残り、元の近似モデルだけに戻る",
+        found && CountOfKind(window,EntityKind::Part) == before && window.FabricationModelCount()==1);
 }
 
 //! HP-GN-02。「Flat 0%」のカードは線だけを作り、近似モデルは壊さずに残す。
@@ -288,6 +330,7 @@ std::vector<SelfTestCase> GenerateCases()
         {"HP-GN-04 corresponding generated rails survive cold rebuild",CaseMatchedRailsSurviveColdReopen},
         {"HP-GN-01 生成の作り方カードは 現在/Flat/Target で、Target 100% は固定物を作る",
             CaseGenerateCardsListStatesAndTargetFreezes},
+        {"HP-GN-05 生成する部品の板厚方向と補正を選び、履歴を取り消せる", CaseGenerationThickness},
         {"HP-GN-02 Flat 0% は線を作り、近似モデルは残り、1回の取り消しで線が全部消える",
             CaseFlatCardMakesWiresAndKeepsModel},
         {"HP-GN-03 輪郭 Wire は固定で作るものが部品でも線だけを作る",

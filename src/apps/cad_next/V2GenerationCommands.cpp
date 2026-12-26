@@ -1,5 +1,6 @@
 #include <QString>
 #include "V2MainWindow.h"
+#include "V2GenerationThickness.h"
 #include "V2GptSurfaceTool.h"
 #include "kachakacha/app/GptSurface.h"
 #include "kachakacha/document/Commands.h"
@@ -77,6 +78,7 @@ void V2MainWindow::ExportFabricationGeneration(std::string_view id)
     }
     AdoptCurrentDocument(); viewport_->SetSelection(selected);
     SetStatus(written ? QStringLiteral("生成した形を%1へ保存しました。元の文書は変更していません。").arg(path)
+                          + v2ui::GenerationThickness::Report(this)
                       : QStringLiteral("別ファイルへ生成できませんでした。%1").arg(error));
 }
 void V2MainWindow::AutomaticallyGenerate(const std::vector<base::EntityId>& models)

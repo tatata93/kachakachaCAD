@@ -451,6 +451,51 @@ static bool CaseEscapeRetainsExtrudeSettings(V2MainWindow& window)
         CountOfKind(window, kachakacha::v2::domain::EntityKind::Part) == 1);
 }
 
+[[nodiscard]] bool SignedWireExtent(V2MainWindow& window, ExtrudeExtentMode extent)
+{
+    using namespace kachakacha::v2;
+    if (!ArmExtrude(window)) return false;
+    auto& dock = window.ExtrudeDock();
+    auto* field = window.findChild<QDoubleSpinBox*>("extrudeDistance");
+    if (!field) return false;
+    dock.ChooseDirection(ExtrudeDirectionMode::WorldZ);
+    dock.ChooseExtent(extent);
+    constexpr double second = .425;
+    dock.SetSecondDistanceMm(second);
+    const auto before = window.Session().GetDocument().Revision();
+    for (bool reverse : {true, false}) {
+        dock.SetReversed(reverse);
+        for (double sign : {1., -1.}) {
+            for (double length : {.1, .3, .6, 2.5, 10.}) {
+                field->setValue(sign * length);
+                window.RefreshExtrudeFromDock();
+                const auto& paths = window.Viewport().ExtrudeHandlePreview();
+                const double direction = reverse ? -sign : sign;
+                const bool symmetric = extent == ExtrudeExtentMode::SymmetricDistance;
+                const double from = symmetric ? -.5 * length :
+                    extent == ExtrudeExtentMode::TwoDistances ? -second : 0.;
+                const double to = symmetric ? .5 * length : length;
+                if (!Explain("符号と反転が下見の両端に一度だけ反映される",
+                    paths.size() >= 2 && !paths[0].empty() && !paths[1].empty()
+                    && std::abs(paths[0].front().z - direction * from) < 1.e-8
+                    && std::abs(paths[1].front().z - direction * to) < 1.e-8
+                    && window.Session().GetDocument().Revision() == before)) return false;
+            }
+        }
+    }
+    if (!window.HandleToolKey(Qt::Key_Return, nullptr)
+        || !Explain("負方向の下見を確定できる", CountOfKind(window, domain::EntityKind::Part) == 1)) return false;
+    for (const auto& feature : window.Session().GetDocument().Snapshot().features) {
+        if (const auto* def = std::get_if<domain::ExtrudeDefinition>(&feature.definition)) {
+            return Explain("確定した形に負方向と距離の大きさを保存",
+                def->direction.z < -0.999999 && def->distance.value == 10.
+                && def->extentMode == static_cast<int>(extent)
+                && (extent != ExtrudeExtentMode::TwoDistances || std::abs(def->secondDistanceMm - second) < 1.e-8));
+        }
+    }
+    return false;
+}
+
 static bool CaseOpaqueMaterialPreview(V2MainWindow&)
 {
     using namespace v2preview;
@@ -505,6 +550,12 @@ std::vector<SelfTestCase> PartPanelCases()
         {"HP-PA-01 押し出しの棚に範囲 5 通り・方向 7 通りが並び、要る欄だけ生えて作る形へ届く",
             CaseExtrudeShelfListsAllExtentsAndDirections},
         {"HP-PA-11 押し出しの距離入力とドラッグを下部に反映", CaseLiveExtrudeFooter},
+        {"HP-PA-12 負の距離でワイヤーを押し出す", [](V2MainWindow& w) {
+            return SignedWireExtent(w, ExtrudeExtentMode::Distance); }},
+        {"HP-PA-13 負の距離で対称に押し出す", [](V2MainWindow& w) {
+            return SignedWireExtent(w, ExtrudeExtentMode::SymmetricDistance); }},
+        {"HP-PA-14 負の距離で両側別に押し出す", [](V2MainWindow& w) {
+            return SignedWireExtent(w, ExtrudeExtentMode::TwoDistances); }},
         {"HP-PA-02 棚で選んだ左右対称が確定した立体に残る", CaseSymmetricExtentFromShelfReachesTheSolid},
     };
 }

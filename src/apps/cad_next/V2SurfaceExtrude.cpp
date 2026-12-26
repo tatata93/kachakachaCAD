@@ -140,9 +140,10 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
         UnavailablePreview(*viewport_,*extrudeDock_,handle,QStringLiteral("曲面の押し出しは現在、距離・対称・両方向の距離を指定してください。"));
         return true;
     }
-    const auto offsets = Offsets(static_cast<int>(extrudeDock_->ExtentMode()),
-        handle.distanceMm, extrudeDock_->SecondDistanceMm());
-    const auto choice = ReadSurfaceChoice(*extrudeDock_, extrudeChoice_, handle.direction);
+    auto choice = ReadSurfaceChoice(*extrudeDock_, extrudeChoice_, handle.direction);
+    v2ui::ResolveSignedVector(choice);
+    const auto offsets = Offsets(static_cast<int>(choice.extent),
+        choice.distanceMm, choice.secondDistanceMm);
     const auto built = SurfaceExtrudePreview(choice, found->second, offsets.first, offsets.second);
     if (!built.HasValue()) {
         const auto detail=built.FirstDetailsJa();
@@ -169,8 +170,8 @@ bool V2MainWindow::HandleSurfaceExtrude(bool confirm)
         if (ready) {
             ExtrudeDefinition definition;
             definition.profiles = plan.profiles;
-            definition.direction = handle.direction;
-            definition.distance.value = handle.distanceMm;
+            definition.direction = choice.customDirection;
+            definition.distance.value = choice.distanceMm;
             definition.distance.kind = kachakacha::v2::geometry::QuantityKind::Length;
             definition.extentMode = static_cast<int>(choice.extent);
             definition.secondDistanceMm = choice.secondDistanceMm;

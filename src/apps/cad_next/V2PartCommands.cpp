@@ -462,13 +462,18 @@ std::optional<V2MainWindow::PreparedExtrudeChoice> V2MainWindow::PrepareExtrudeC
         }
         choice = *answered;
     }
+    const auto remembered = choice;
+    // A face push/pull has already consumed the sign when deciding add/cut.
+    if (!facePushPull_ && extrudeShelfShown_) {
+        v2ui::ResolveSignedDistance(choice);
+    }
     const auto checked = kachakacha::v2::app::ValidateExtrudeChoice(choice, facts);
     if (!checked.HasValue()) {
         ReportDiagnostics(checked.Diagnostics());
         return std::nullopt;
     }
     PreparedExtrudeChoice prepared;
-    prepared.remembered = choice;
+    prepared.remembered = remembered;
     prepared.resolved = choice;
     if (facePushPull_) {
         // 面の押し引きが決めた向きは、その面だけのものである。覚えると、
@@ -537,7 +542,10 @@ void V2MainWindow::ConfirmExtrude()
     extrudeChoice_ = preparedOrNone->remembered;
     // 輪郭が違う平面にあるなら、平面ごとに別の押し出しにする。向きは平面ごとに解くので、
     // 解く前の決め方を渡す。
-    if (ConfirmExtrudeByPlanes(preparedOrNone->remembered, plan)) {
+    auto byPlane = preparedOrNone->remembered;
+    byPlane.distanceMm = choice.distanceMm;
+    byPlane.reversed = choice.reversed;
+    if (ConfirmExtrudeByPlanes(byPlane, plan)) {
         return;
     }
     std::optional<kachakacha::v2::modeling::WorkPlaneFrame> targetPlane;

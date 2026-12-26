@@ -3,6 +3,7 @@
 #include "V2MainWindow.h"
 #include "V2WireSource.h"
 #include "V2ExtrudeDock.h"
+#include "V2ExtrudeInputDistance.h"
 #include "V2Viewport.h"
 #include "kachakacha/kernel/OcctSurfaceExtrude.h"
 #include "kachakacha/kernel/OcctTessellate.h"
@@ -145,7 +146,8 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
     if (plan.kind == app::ExtrudeInputKind::FaceOnly) return false;
     app::ExtrudeChoice choice = extrudeChoice_;
     choice.direction = modeling::ExtrudeDirectionMode::CustomXYZ;
-    choice.customDirection = ExtrudeDirectionNow();
+    const auto handleDirection = ExtrudeDirectionNow();
+    choice.customDirection = handleDirection;
     choice.reversed = false;
     choice.extent = extrudeDock_->ExtentMode();
     choice.distanceMm = extrudeDock_->DistanceMm();
@@ -155,7 +157,7 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
     choice.hasSelectedPart = !plan.targetSolid.IsNil();
     const auto output = extrudeDock_->Outputs();
     const auto refuse = [&](const QString& message) {
-        app::ExtrudeHandle handle{viewport_->ExtrudeHandleOrigin(), choice.customDirection, extrudeDock_->DistanceMm()};
+        app::ExtrudeHandle handle{viewport_->ExtrudeHandleOrigin(), handleDirection, extrudeDock_->DistanceMm()};
         viewport_->ShowExtrudeHandle(handle, {});
         viewport_->SetExtrudePreviewFaces({});
         extrudeDock_->ShowStatusLines({message}, false);
@@ -172,6 +174,7 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
     choice.makeStartProfileWire = output.startWire;
     choice.makeEndProfileWire = output.endWire;
     choice.makeSideBoundaryWires = output.sideWires;
+    v2ui::ResolveSignedVector(choice);
     auto built = SurfaceExtrudePreview(choice, {}, choice.distanceMm, choice.secondDistanceMm);
     if (!built.HasValue()) { refuse(QString::fromStdString(built.FirstSummaryJa())); return true; }
     const auto retainedPreview = extrudeSnapshot_->nativePreview;
@@ -215,7 +218,7 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
         edges.insert(edges.end(), mesh.edges.begin(), mesh.edges.end());
         if (output.body) for (const auto& t : mesh.triangles) faces.push_back({t.points[0], t.points[1], t.points[2]});
     }
-    app::ExtrudeHandle handle{viewport_->ExtrudeHandleOrigin(), choice.customDirection, extrudeDock_->DistanceMm()};
+    app::ExtrudeHandle handle{viewport_->ExtrudeHandleOrigin(), handleDirection, extrudeDock_->DistanceMm()};
     if (!output.body) edges = ExtrudeWirePreview(built.Value(), output.startWire, output.endWire, output.sideWires);
     viewport_->ShowExtrudeHandle(handle, std::move(edges));
     viewport_->SetExtrudePreviewFaces(std::move(faces),choice.extent==modeling::ExtrudeExtentMode::ToTarget ?

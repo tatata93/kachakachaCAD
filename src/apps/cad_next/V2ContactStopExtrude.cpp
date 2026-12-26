@@ -4,6 +4,7 @@
 #include "V2ContactStopInput.h"
 #include "V2DocumentTiming.h"
 #include "V2ExtrudeDock.h"
+#include "V2ExtrudeInputDistance.h"
 #include "V2GeneratedBoundaryLinks.h"
 #include "V2GeneratedBoundaryOutput.h"
 #include "V2GeometryJob.h"
@@ -108,6 +109,7 @@ app::ExtrudeChoice ToolChoice(app::ExtrudeChoice choice, const V2ExtrudeDock& do
     choice.customDirection = handle.direction;
     choice.reversed = false;
     choice.distanceMm = handle.distanceMm;
+    v2ui::ResolveSignedVector(choice);
     choice.makePart = true;
     return choice;
 }
@@ -183,9 +185,10 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
             if(terminal)return BuildToTarget(choice,snapshot.profiles,source);
             if(!stopping && source.Valid()) {
                 const bool both=choice.extent==modeling::ExtrudeExtentMode::SymmetricDistance;
-                const double start=both ? -.5*handle.distanceMm :
+                const double start=both ? -.5*choice.distanceMm :
                     choice.extent==modeling::ExtrudeExtentMode::TwoDistances ? -choice.secondDistanceMm : 0.;
-                return kernel::BuildSurfaceExtrude(source,handle.direction,start,both?.5*handle.distanceMm:handle.distanceMm,tolerance);
+                return kernel::BuildSurfaceExtrude(source,choice.customDirection,start,
+                    both?.5*choice.distanceMm:choice.distanceMm,tolerance);
             }
             return V2Calculation::Call(this, "押し出しを計算しています…", BuildStoppedExtrusion,
                 source, request, targets.Value(), tolerance);

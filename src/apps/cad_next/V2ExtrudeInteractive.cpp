@@ -355,7 +355,7 @@ std::vector<std::vector<Vector3>> V2MainWindow::ExtrudePreviewLoops(double dista
         using kachakacha::v2::modeling::ExtrudeExtentMode;
         const double start = extrudeChoice_.extent == ExtrudeExtentMode::SymmetricDistance
             ? -0.5 * distanceMm : (extrudeChoice_.extent == ExtrudeExtentMode::TwoDistances
-                ? -extrudeChoice_.secondDistanceMm : 0.0);
+                ? (distanceMm < 0. ? 1. : -1.) * extrudeChoice_.secondDistanceMm : 0.0);
         const double end = extrudeChoice_.extent == ExtrudeExtentMode::SymmetricDistance
             ? 0.5 * distanceMm : distanceMm;
         const Vector3 offset = directions[k] * end;

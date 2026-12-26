@@ -51,6 +51,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 namespace kachakacha::v2::selftest {
 namespace {
@@ -169,6 +170,37 @@ using kachakacha::v2::modeling::ToolSettings;
     return Explain("既定では点を残さない",
         CountOfKind(window, EntityKind::Point) == points
             && CountOfKind(window, EntityKind::Wire) == wires + 1);
+}
+
+[[nodiscard]] bool CaseCoordinateRectangle(V2MainWindow& window)
+{
+    using Kind = kachakacha::v2::app::DirectWireKind;
+    auto& dock = window.DrawingDock();
+    for (const auto& [command, kind] : std::array<std::pair<const char*, Kind>, 5>{{
+            {"draw.circle", Kind::PlanarCircle}, {"draw.arc", Kind::PlanarArc},
+            {"draw.bezier", Kind::PlanarBezier}, {"draw.line", Kind::PlanarLine},
+            {"draw.rectangle", Kind::PlanarRectangle}}}) {
+        window.RunCommand(command);
+        dock.SetInputModeIndex(1);
+        if (!Explain(command, dock.DirectWire().kind == kind)) return false;
+    }
+    auto* create = window.findChild<QPushButton*>("drawingCreateCoordinates");
+    if (!Explain("rectangle coordinate action", create && create->isVisible()
+        && create->text().contains(QStringLiteral("矩形")))) return false;
+    const auto set = [&window](const char* field, double value) {
+        auto* spin = window.findChild<QDoubleSpinBox*>(field);
+        if (!spin || !spin->isVisible()) return false;
+        spin->setValue(value);
+        return true;
+    };
+    const int before = CountOfKind(window, EntityKind::Wire);
+    if (!set("drawingCoordinateP1_0", 7.25) || !set("drawingCoordinateP1_1", 2.5)
+        || !set("drawingCoordinateP2_0", 7.25) || !set("drawingCoordinateP2_1", -6.5)) return false;
+    create->click();
+    if (!Explain("same column rejected", CountOfKind(window, EntityKind::Wire) == before)
+        || !set("drawingCoordinateP2_0", -3.25)) return false;
+    create->click();
+    return Explain("diagonal creates a single wire", CountOfKind(window, EntityKind::Wire) == before + 1);
 }
 
 [[nodiscard]] bool CaseDirectWireFromDock(V2MainWindow& window)
@@ -1229,6 +1261,7 @@ std::vector<SelfTestCase> DrawingCases()
         {"HP-ARC-FLIP 作図の棚で円弧の作り方を変えられる", &CaseArcModeFromDock},
         {"補助線として作図し指定点を残せる", &CaseConstructionAndKeepPointsFromDock},
         {"数値で線を作れる", &CaseDirectWireFromDock},
+        {"HP-RECT-UV 道具に合わせた座標入力と矩形の対角2点", &CaseCoordinateRectangle},
     };
 }
 

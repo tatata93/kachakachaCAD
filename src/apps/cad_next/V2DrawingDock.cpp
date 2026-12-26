@@ -155,7 +155,7 @@ V2DrawingDock::V2DrawingDock(QWidget* parent)
     BuildDirectWireRows(wireForm_);
     coordinateLayout->addLayout(wireForm_);
 
-    createWire_ = new QPushButton(QStringLiteral("この座標で線を作る"), coordinatePage);
+    createWire_ = new QPushButton(coordinatePage);
     createWire_->setObjectName(QStringLiteral("drawingCreateCoordinates"));
     QObject::connect(createWire_, &QPushButton::clicked, this, [this] { PressCreateWire(); });
     coordinateLayout->addWidget(createWire_);
@@ -164,6 +164,8 @@ V2DrawingDock::V2DrawingDock(QWidget* parent)
     coordinateLayout->addWidget(message_);
     coordinateLayout->addStretch(1);
     inputModes_->addTab(coordinatePage, QStringLiteral("座標で作成"));
+    QObject::connect(inputModes_, &QTabWidget::currentChanged, this,
+        [this] { ApplyDirectWireVisibility(); });
     // 棚の中身は巻物にする。欄が多い棚の最小幅で右の棚全体が広がり、
     // 画面(作図の場所)が狭くなって入力列が画面の外へ寄っていた。
     setWidget(DrawingPanel(body_, inputModes_, cancel_, confirm_, createWire_));
@@ -279,12 +281,25 @@ void V2DrawingDock::SetTool(kachakacha::v2::modeling::DrawingTool tool)
     }
     if(auto* role=body_->findChild<QWidget*>("transformSelectionRoles"))role->setVisible(
         tool==Tool::Move||tool==Tool::Copy||tool==Tool::Rotate||tool==Tool::Mirror||tool==Tool::Scale);
-    activeTool_->setText(QStringLiteral("使用中: %1").arg(Text(
-        kachakacha::v2::modeling::DrawingToolNameJa(tool_))));
     if (changed) {
         inputModes_->setCurrentIndex(0);
+        // 道具を替えた時だけ既定の入力方法を選ぶ。再描画で明示した3D直線を戻さない。
+        const auto choose = [this](DirectWireKind kind) {
+            const auto& kinds = DirectWireKinds();
+            for (std::size_t i = 0; i < kinds.size(); ++i)
+                if (kinds[i] == kind) { wireKind_->setCurrentIndex(static_cast<int>(i)); break; }
+        };
+        switch (tool) {
+        case Tool::Line: choose(DirectWireKind::PlanarLine); break;
+        case Tool::Rectangle: choose(DirectWireKind::PlanarRectangle); break;
+        case Tool::Circle: choose(DirectWireKind::PlanarCircle); break;
+        case Tool::Arc: choose(DirectWireKind::PlanarArc); break;
+        case Tool::Bezier: choose(DirectWireKind::PlanarBezier); break;
+        default: break;
+        }
         message_->clear();
     }
+    ApplyDirectWireVisibility();
     ApplyToolRows();
 }
 
@@ -558,12 +573,11 @@ void V2DrawingDock::BuildDirectWireRows(QFormLayout* form)
     wireRadius_->setValue(10.0);
     form->addRow(QStringLiteral("半径"), wireRadius_);
     wireName_ = new QLineEdit(body_);
-    wireName_->setPlaceholderText(QStringLiteral("空なら「数値の線」"));
     form->addRow(QStringLiteral("名前"), wireName_);
     wireConstruction_ = new QCheckBox(QStringLiteral("補助線にする"), body_);
     form->addRow(wireConstruction_);
     QObject::connect(wireKind_, &QComboBox::currentIndexChanged, this,
-        [this] { ApplyDirectWireVisibility(); });
+        [this] { message_->clear(); ApplyDirectWireVisibility(); });
 }
 
 std::array<QDoubleSpinBox*, 3> V2DrawingDock::AddVectorRow(QFormLayout* form,
@@ -605,7 +619,23 @@ void V2DrawingDock::ApplyDirectWireVisibility()
     const DirectWireRequest request = DirectWire();
     const int needed = DirectWirePointCount(request.kind);
     const bool planar = DirectWireIsPlanar(request.kind);
+    const bool rectangle = request.kind == DirectWireKind::PlanarRectangle;
+    activeTool_->setText(QStringLiteral("使用中: %1").arg(inputModes_->currentIndex() == 1
+        ? Text(kachakacha::v2::app::DirectWireKindNameJa(request.kind))
+        : Text(kachakacha::v2::modeling::DrawingToolNameJa(tool_))));
+    wireName_->setPlaceholderText(rectangle ? QStringLiteral("空なら「矩形」") : QStringLiteral("空なら「数値の線」"));
+    switch (request.kind) {
+    case DirectWireKind::PlanarRectangle: createWire_->setText(QStringLiteral("対角2点で矩形を作る")); break;
+    case DirectWireKind::PlanarCircle: createWire_->setText(QStringLiteral("中心と半径で円を作る")); break;
+    case DirectWireKind::PlanarArc: createWire_->setText(QStringLiteral("3点で円弧を作る")); break;
+    case DirectWireKind::PlanarBezier: createWire_->setText(QStringLiteral("4点でベジェを作る")); break;
+    default: createWire_->setText(QStringLiteral("この座標で線を作る")); break;
+    }
     for (std::size_t index = 0; index < wirePoints_.size(); ++index) {
+        if (auto* label = qobject_cast<QLabel*>(wireForm_->labelForField(wirePoints_[index][0]->parentWidget()))) {
+            label->setText(rectangle ? (index == 0 ? QStringLiteral("始点 U, V mm") : QStringLiteral("対角 U, V mm"))
+                : QStringLiteral("点%1 mm").arg(index+1));
+        }
         wireForm_->setRowVisible(wirePoints_[index][0]->parentWidget(),
             static_cast<int>(index) < needed);
         // 平面上は (u, v) の2つ。3つ目(z)は 3D のときだけ。

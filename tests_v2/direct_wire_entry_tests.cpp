@@ -109,7 +109,9 @@ KACHA_V2_TEST(direct_wire, 足りない点と正でない半径と一直線の3�
 
 KACHA_V2_TEST(direct_wire, 種類ごとの点の数と並び)
 {
-    RequireEqual(std::to_string(DirectWireKinds().size()), std::string("5"), "5種類");
+    RequireEqual(std::to_string(DirectWireKinds().size()), std::string("6"), "6種類");
+    Require(DirectWireKinds().at(4) == DirectWireKind::PlanarBezier &&
+        DirectWireKinds().back() == DirectWireKind::PlanarRectangle, "既存の並びを保持");
     RequireEqual(std::to_string(DirectWirePointCount(DirectWireKind::PlanarBezier)),
         std::string("4"), "ベジェは4点");
     RequireEqual(std::to_string(DirectWirePointCount(DirectWireKind::PlanarCircle)),
@@ -139,6 +141,38 @@ KACHA_V2_TEST(direct_wire, 作った線は文書へ入り名前が付き吸着�
         "吸着の相手になる");
     Require(session.GetDocument().CanUndo(), "元に戻せる");
     Require(!session.AddWire({}, false, "").committed, "線が無ければ入らない");
+}
+
+KACHA_V2_TEST(direct_wire, 対角2点の矩形は作図面に沿って1周する)
+{
+    using kachakacha::v2::modeling::WorkPlaneFrame;
+    const WorkPlaneFrame tilted{{2,3,4},{1,0,0},{0,.8,.6},{0,-.6,.8}};
+    const WorkPlaneFrame reversed{{-5,7,11},{-1,0,0},{0,1,0},{0,0,-1}};
+    for (const auto& plane : {StandardPlane(StandardPlaneKind::XY), StandardPlane(StandardPlaneKind::YZ),
+             StandardPlane(StandardPlaneKind::ZX), tilted, reversed}) {
+        for (double u : {-5.25, 7.25}) for (double v : {-3.75, 9.5}) {
+            DirectWireRequest request;
+            request.kind = DirectWireKind::PlanarRectangle;
+            request.points = {{.25,-.75,0},{u,v,0}};
+            const auto rectangle = BuildDirectWire(request, plane);
+            Require(rectangle.HasValue() && rectangle.Value().size() == 4, "4辺");
+            const Vector3 corners[] = {plane.PointAt(.25,-.75), plane.PointAt(u,-.75),
+                plane.PointAt(u,v), plane.PointAt(.25,v)};
+            for (std::size_t k = 0; k < 4; ++k) {
+                const auto& edge = rectangle.Value()[k];
+                RequireNear((edge.StartPoint()-corners[k]).Length(), 0., 1e-9, "始点");
+                RequireNear((edge.EndPoint()-corners[(k+1)%4]).Length(), 0., 1e-9, "終点");
+            }
+        }
+    }
+    DirectWireRequest thin;
+    thin.kind = DirectWireKind::PlanarRectangle;
+    kachakacha::v2::geometry::GeometryTolerance tolerance;
+    tolerance.modelLinearMm = .001;
+    for (Vector3 p : {Vector3{0,1,0}, Vector3{1,0,0}, Vector3{.0005,2,0}, Vector3{3,.0005,0}}) {
+        thin.points = {{},p};
+        Require(!BuildDirectWire(thin, tilted, tolerance).HasValue(), "文書の許容差以下では作らない");
+    }
 }
 
 KACHA_V2_TEST_MAIN("direct_wire_entry")

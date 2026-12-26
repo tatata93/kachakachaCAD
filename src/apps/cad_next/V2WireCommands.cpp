@@ -1375,7 +1375,8 @@ void V2MainWindow::CreateWireFromDock()
     }
     // 欄の値を core へ。作れるかは core が決め、理由はそのまま棚と帯へ出す。
     const auto request = drawingDock_->DirectWire();
-    const auto made = kachakacha::v2::app::BuildDirectWire(request, viewport_->WorkPlane());
+    const auto& tolerance = session_->GetDocument().Snapshot().settings.tolerance;
+    const auto made = kachakacha::v2::app::BuildDirectWire(request, viewport_->WorkPlane(), tolerance);
     if (!made.HasValue()) {
         ReportDiagnostics(made.Diagnostics());
         drawingDock_->ShowMessage(QString::fromStdString(
@@ -1385,7 +1386,7 @@ void V2MainWindow::CreateWireFromDock()
     if (session_->DrawingPlaneOnly()) {
         for (const auto& curve : made.Value()) {
             if (!kachakacha::v2::app::CurveLiesOnPlane(curve, viewport_->WorkPlane(),
-                    session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm)) {
+                    tolerance.modelLinearMm)) {
                 const QString reason = QStringLiteral("作図面の外の座標です。作図面上の座標を指定するか、上部の「3D作図」へ切り替えてください。");
                 drawingDock_->ShowMessage(reason);
                 SetStatus(reason);
@@ -1393,9 +1394,10 @@ void V2MainWindow::CreateWireFromDock()
             }
         }
     }
-    const QString name = drawingDock_->DirectWireName();
-    const auto added = session_->AddWire(made.Value(), request.construction,
-        name.isEmpty() ? std::string("数値の線") : name.toStdString());
+    QString name = drawingDock_->DirectWireName();
+    if (name.isEmpty()) name = request.kind == kachakacha::v2::app::DirectWireKind::PlanarRectangle
+        ? QStringLiteral("矩形") : QStringLiteral("数値の線");
+    const auto added = session_->AddWire(made.Value(), request.construction, name.toStdString());
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
         return;
@@ -1405,5 +1407,5 @@ void V2MainWindow::CreateWireFromDock()
     SetStatus(QStringLiteral("%1: %2 を作りました。")
             .arg(QString::fromUtf8(std::string(
                 kachakacha::v2::app::DirectWireKindNameJa(request.kind)).c_str()),
-                name.isEmpty() ? QStringLiteral("数値の線") : name));
+                name));
 }

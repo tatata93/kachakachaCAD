@@ -1,6 +1,7 @@
 #include "kachakacha/app/DirectWireEntry.h"
 
 #include "kachakacha/geometry/ArcBuilders.h"
+#include "kachakacha/modeling/ToolController.h"
 
 #include <cmath>
 #include <string>
@@ -32,6 +33,7 @@ std::string_view DirectWireKindNameJa(DirectWireKind kind) noexcept
     case DirectWireKind::PlanarCircle: return "平面上の円";
     case DirectWireKind::PlanarArc:    return "平面上の円弧(3点)";
     case DirectWireKind::PlanarBezier: return "平面上のベジェ";
+    case DirectWireKind::PlanarRectangle: return "平面上の矩形（対角2点）";
     }
     return "不明";
 }
@@ -40,7 +42,7 @@ const std::vector<DirectWireKind>& DirectWireKinds()
 {
     static const std::vector<DirectWireKind> kinds{DirectWireKind::PlanarLine,
         DirectWireKind::SpatialLine, DirectWireKind::PlanarCircle, DirectWireKind::PlanarArc,
-        DirectWireKind::PlanarBezier};
+        DirectWireKind::PlanarBezier, DirectWireKind::PlanarRectangle};
     return kinds;
 }
 
@@ -52,6 +54,7 @@ int DirectWirePointCount(DirectWireKind kind) noexcept
     case DirectWireKind::PlanarCircle: return 1;
     case DirectWireKind::PlanarArc:    return 3;
     case DirectWireKind::PlanarBezier: return 4;
+    case DirectWireKind::PlanarRectangle: return 2;
     }
     return 0;
 }
@@ -62,7 +65,7 @@ bool DirectWireIsPlanar(DirectWireKind kind) noexcept
 }
 
 Result<std::vector<CurveSegment>> BuildDirectWire(const DirectWireRequest& request,
-    const modeling::WorkPlaneFrame& plane)
+    const modeling::WorkPlaneFrame& plane, const geometry::GeometryTolerance& tolerance)
 {
     using Out = Result<std::vector<CurveSegment>>;
     const int needed = DirectWirePointCount(request.kind);
@@ -106,6 +109,17 @@ Result<std::vector<CurveSegment>> BuildDirectWire(const DirectWireRequest& reque
         return one(geometry::ArcThroughThreePoints(world[0], world[1], world[2]));
     case DirectWireKind::PlanarBezier:
         return one(CurveSegment::MakeCubicBezier(world));
+    case DirectWireKind::PlanarRectangle: {
+        // クリック作図と同じ軸、辺順、寸法の下限を使う。入力途中の点は共有しない。
+        modeling::ToolSession rectangle(modeling::DrawingTool::Rectangle, {}, tolerance);
+        rectangle.SetPlane(plane.normal, plane.uAxis);
+        for (const auto& point : world) {
+            const auto step = rectangle.AddPoint(point);
+            if (!step.HasValue()) return Out::Failure(step.Diagnostics());
+            if (step.Value()) return Out::Success(step.Value()->segments);
+        }
+        break;
+    }
     }
     return Out::Failure(MakeError(kNeedPoints, "点が足りません。", "知らない種類です。"));
 }

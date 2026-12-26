@@ -11,6 +11,7 @@
 
 #include "kachakacha/base/Diagnostic.h"
 #include "kachakacha/geometry/CurveSegment.h"
+#include "kachakacha/geometry/GeometryTolerance.h"
 #include "kachakacha/modeling/WorkPlane.h"
 
 #include <string_view>
@@ -25,6 +26,7 @@ enum class DirectWireKind {
     PlanarCircle,    //!< 作業平面の上の円。中心(u,v)と半径
     PlanarArc,       //!< 作業平面の上の円弧。始点・通過点・終点(u,v)
     PlanarBezier,    //!< 作業平面の上の3次ベジェ。制御点4つ(u,v)
+    PlanarRectangle, //!< 作業平面の対角2点。既存5種類の順序は変えない。
 };
 
 [[nodiscard]] std::string_view DirectWireKindNameJa(DirectWireKind kind) noexcept;
@@ -46,6 +48,7 @@ struct DirectWireRequest {
 //! 欄の値から線を作る。作れなければ UI-D001(点が足りない)/ UI-D002(半径が正でない)、
 //! または geometry の理由(つぶれた直線・一直線の3点など)で断る。
 [[nodiscard]] base::Result<std::vector<geometry::CurveSegment>> BuildDirectWire(
-    const DirectWireRequest& request, const modeling::WorkPlaneFrame& plane);
+    const DirectWireRequest& request, const modeling::WorkPlaneFrame& plane,
+    const geometry::GeometryTolerance& tolerance = {});
 
 } // namespace kachakacha::v2::app

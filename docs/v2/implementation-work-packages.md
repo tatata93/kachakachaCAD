@@ -376,6 +376,9 @@ Win95Theme
 
 ## 13. WP-09 Fabrication core
 
+2026-12-27 限定所有（学校PC、進行中）。展開済みの外周や窓の点列から
+型紙へ直線を置く処理とその回帰試験を担当する。公開APIと展開形状は変更しない。
+
 ### 所有
 
 - `fabrication/SurfaceAnalysis.*`

@@ -1,4 +1,5 @@
 #include "V2PatternDock.h"
+#include "kachakacha/exporters/PatternMarks.h"
 #include "kachakacha/app/SubDocument.h"
 #include "kachakacha/io/DocumentFile.h"
 #include <QCryptographicHash>
@@ -8,6 +9,12 @@
 #include "kachakacha/view/PatternView.h"
 
 #include <QColor>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QRegularExpression>
+#include <QSignalBlocker>
+#include <QSpinBox>
+#include <QStringList>
 #include <QDockWidget>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -25,6 +32,8 @@
 #include <QWidget>
 
 #include <algorithm>
+#include <map>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -51,7 +60,7 @@ struct LineStyle {
     case PatternLine::Fold:       return {QColor(0x1f, 0x6f, 0xb2), Qt::DashLine, 1.2};
     case PatternLine::Cut:        return {QColor(0xc0, 0x39, 0x2b), Qt::SolidLine, 1.4};
     case PatternLine::Opening:    return {QColor(0x2e, 0x8b, 0x57), Qt::SolidLine, 1.2};
-    case PatternLine::Annotation: return {QColor(0x80, 0x80, 0x80), Qt::DotLine, 1.0};
+    case PatternLine::Annotation: return {QColor(0x31, 0x5b, 0x82), Qt::SolidLine, 1.0};
     }
     return {QColor(0x1a, 0x1a, 0x1a), Qt::SolidLine, 1.4};
 }
@@ -153,16 +162,102 @@ V2PatternDock::V2PatternDock(QWidget* parent)
     rowLayout->addWidget(summary_, 1);
     layout->addWidget(row);
 
+    printMarks_ = new QCheckBox(QStringLiteral("紙番号・部品番号と縦横の検尺線を印刷"), body);
+    printMarks_->setObjectName(QStringLiteral("patternPrintMarks"));
+    layout->addWidget(printMarks_);
+    auto* settings = new QWidget(body);
+    auto* fields = new QHBoxLayout(settings);
+    fields->setContentsMargins(0, 0, 0, 0);
+    firstSheet_ = new QSpinBox(settings);
+    firstSheet_->setObjectName(QStringLiteral("patternFirstSheet"));
+    firstSheet_->setRange(1, 9999);
+    firstSheet_->setPrefix(QStringLiteral("B"));
+    fields->addWidget(new QLabel(QStringLiteral("先頭の紙"), settings));
+    fields->addWidget(firstSheet_);
+    partNumbers_ = new QLineEdit(settings);
+    partNumbers_->setObjectName(QStringLiteral("patternPartNumbers"));
+    fields->addWidget(new QLabel(QStringLiteral("部品番号"), settings));
+    fields->addWidget(partNumbers_, 1);
+    layout->addWidget(settings);
+    marksStatus_ = new QLabel(body);
+    marksStatus_->setTextFormat(Qt::PlainText);
+    marksStatus_->setWordWrap(true);
+    marksStatus_->setObjectName(QStringLiteral("patternMarksStatus"));
+    layout->addWidget(marksStatus_);
+    settings->hide();
+    marksStatus_->hide();
+    connect(printMarks_, &QCheckBox::toggled, settings, &QWidget::setVisible);
+    connect(printMarks_, &QCheckBox::toggled, marksStatus_, &QWidget::setVisible);
+    connect(printMarks_, &QCheckBox::toggled, this, [this] { Refresh(); });
+    connect(firstSheet_, &QSpinBox::valueChanged, this, [this] { Refresh(); });
+    connect(partNumbers_, &QLineEdit::textChanged, this, [this] { Refresh(); });
     setWidget(body);
     Refresh();
 }
 
-void V2PatternDock::SetPages(std::vector<PatternPage> pages)
+void V2PatternDock::SetPages(Pages pages, std::vector<int> partNumbers)
 {
     pages_ = std::move(pages);
+    // Never reuse a previous model's numbering for an unrelated sheet.
+    printMarks_->setChecked(false);
+    printMarks_->setEnabled(!pages_.empty() && !partNumbers.empty());
+    defaultNumbers_ = std::move(partNumbers);
+    const QSignalBlocker blockNumbers(partNumbers_), blockPage(firstSheet_);
+    firstSheet_->setValue(1);
+    partNumbers_->clear();
+    QStringList numbers;
+    for (const int n : defaultNumbers_) numbers.append(QString::number(n));
+    partNumbers_->setPlaceholderText(numbers.join(QStringLiteral(", ")));
+    partNumbers_->setToolTip(QStringLiteral("空欄なら自動採番。組立図に合わせる場合は元の部材1から順に、番号をカンマ区切りで入力します。"));
     if (pages_.empty()) sourceKey_.clear();
     current_ = 0;
     Refresh();
+}
+
+bool V2PatternDock::MarksEnabled() const
+{
+    return printMarks_->isChecked();
+}
+
+kachakacha::v2::base::Result<V2PatternDock::Pages> V2PatternDock::ForPrint(Pages selected) const
+{
+    using namespace kachakacha::v2;
+    using Out = base::Result<Pages>;
+    if (!MarksEnabled()) return Out::Success(std::move(selected));
+    auto numbers = defaultNumbers_;
+    const auto input = partNumbers_->text().trimmed();
+    if (!input.isEmpty()) {
+        const auto fields = input.split(QRegularExpression(QStringLiteral("[,、，]")));
+        if (static_cast<std::size_t>(fields.size()) != numbers.size())
+            return Out::Failure(base::MakeError("EXP-P007",
+                QStringLiteral("部品番号を元の部材順に%1件入力してください。").arg(numbers.size()).toStdString(),
+                "カンマで区切ります。空欄にすると自動採番です。"));
+        for (qsizetype i=0; i<fields.size(); ++i) {
+            const auto field=fields[i].trimmed();
+            numbers[i] = field.startsWith('+') ? 0 : field.toInt();
+        }
+    }
+    for (auto& target : selected) {
+        // Selection can discard entire pages. Locate the original sheet and
+        // filter its annotations so the surviving labels stay in place.
+        std::set<std::size_t> owners;
+        for (const auto& curve : target.curves)
+            if (curve.ownerPanelIndex) owners.insert(*curve.ownerPanelIndex);
+        const auto page=std::find_if(pages_.begin(),pages_.end(),[&](const auto& candidate) {
+            return target.sourceModelId==candidate.sourceModelId &&
+                std::any_of(candidate.curves.begin(),candidate.curves.end(),[&](const auto& c) {
+                    return c.ownerPanelIndex && owners.contains(*c.ownerPanelIndex);
+                });
+        });
+        if (page==pages_.end())
+            return Out::Failure(base::MakeError("EXP-P004","元の紙を確認できません。","型紙を作り直してください。"));
+        const int sheet = firstSheet_->value() + static_cast<int>(page-pages_.begin());
+        const auto marks=exporters::PatternPrintMarks(*page,sheet,numbers);
+        if (!marks.HasValue()) return Out::Failure(marks.Diagnostics());
+        for (const auto& c : marks.Value())
+            if (!c.ownerPanelIndex || owners.contains(*c.ownerPanelIndex)) target.curves.push_back(c);
+    }
+    return Out::Success(std::move(selected));
 }
 
 void V2PatternDock::ShowPage(int index)
@@ -190,7 +285,35 @@ void V2PatternDock::Refresh()
     }
     current_ = std::clamp(current_, 0, static_cast<int>(pages_.size()) - 1);
     const PatternPage& page = pages_[static_cast<std::size_t>(current_)];
-    view_->SetPage(page);
+    if (MarksEnabled()) {
+        const auto printed=ForPrint({page});
+        view_->SetPage(printed.HasValue() ? printed.Value().front() : page);
+        std::map<std::size_t, QString> names, codes;
+        for (const auto& c : page.curves) {
+            if (c.ownerPanelIndex && c.layer == PatternLine::Outline && !c.label.empty())
+                names.try_emplace(*c.ownerPanelIndex,QString::fromStdString(c.label));
+        }
+        if (printed.HasValue()) {
+            for (const auto& c : printed.Value().front().curves)
+                if (c.ownerPanelIndex && c.layer == PatternLine::Annotation)
+                    codes[*c.ownerPanelIndex]=QString::fromStdString(c.label);
+        }
+        QStringList entries;
+        for (const auto& [index,code] : codes) {
+            auto name=names[index];
+            if (name.isEmpty()) name=QStringLiteral("部材");
+            entries.append(QString::number(index+1)+" "+name+" → "+code);
+        }
+        const auto list=entries.join(QStringLiteral("　"));
+        marksStatus_->setToolTip(list);
+        if (!printed.HasValue())
+            marksStatus_->setText(QStringLiteral("注記の出力不可　") + QString::fromStdString(printed.FirstSummaryJa()));
+        else
+            marksStatus_->setText((list.size()<=94 ? list : QStringLiteral("%1部材（ここにマウスを置くと対応を表示）").arg(entries.size()))
+                + QStringLiteral("\n青は注記です。印刷は100％で、縦横を確認してください。"));
+    } else {
+        view_->SetPage(page);
+    }
     previous_->setEnabled(current_ > 0);
     next_->setEnabled(current_ + 1 < static_cast<int>(pages_.size()));
     // 何枚目か・紙の大きさ・線の数。数を出すのは「空の紙が出ていないか」を見るため。

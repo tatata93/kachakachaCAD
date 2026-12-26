@@ -19,6 +19,9 @@
 #include "kachakacha/geometry/WireChain.h"
 #include "kachakacha/view/PatternView.h"
 #include <QColor>
+#include <QCheckBox>
+#include <QLineEdit>
+#include <QSpinBox>
 #include <QCoreApplication>
 #include <QEvent>
 #include <QImage>
@@ -65,6 +68,45 @@ QString OutputFixtureFolder(const QString& root)
 }
 
 namespace {
+bool CheckPatternPrintSettings(exporters::PatternPage page)
+{
+    for (auto& c : page.curves) c.ownerPanelIndex=0;
+    auto second=page;
+    for (auto& c : second.curves) c.ownerPanelIndex=1;
+    second.curves.push_back({exporters::PatternLine::Outline,
+        geometry::CurveSegment::MakeLine({60,10,0},{85,28,0}).Value(),false,"third",2});
+    V2PatternDock dock(nullptr);
+    dock.SetPages({page,second},{1,2,3});
+    auto* enable=dock.findChild<QCheckBox*>("patternPrintMarks");
+    auto* sheet=dock.findChild<QSpinBox*>("patternFirstSheet");
+    auto* numbers=dock.findChild<QLineEdit*>("patternPartNumbers");
+    if (!enable || !sheet || !numbers || dock.MarksEnabled()) return false;
+    enable->click();
+    sheet->setValue(23);
+    numbers->setText("29,26,27");
+    auto partial=second;
+    partial.curves.pop_back();
+    const auto subset=dock.ForPrint({partial});
+    if (!subset.HasValue()) return false;
+    const auto& curves=subset.Value().front().curves;
+    auto has=[&](const char* name) {
+        return std::any_of(curves.begin(),curves.end(),[&](const auto& c){return c.label==name;});
+    };
+    if (!Explain("selected part keeps sheet 24 and printed number 26 after page filtering",
+            has("B24") && has("P26") && !has("B23") && !has("P27") && !has("P29"))) return false;
+    for (auto bad : {"1,2","1,2,2","1,,3","0,2,3","10000,2,3","x,2,3"}) {
+        numbers->setText(bad);
+        if (dock.ForPrint({page,second}).HasValue()) return false;
+    }
+    numbers->clear();
+    sheet->setValue(9999);
+    if (dock.ForPrint({page,second}).HasValue()) return false;
+    dock.SetPages({page},{1});
+    return Explain("a new layout cannot inherit print IDs or change the cut curves",
+        !dock.MarksEnabled() && sheet->value()==1 && numbers->text().isEmpty()
+        && dock.ForPrint({page}).Value().front().curves.size()==page.curves.size());
+}
+
 bool PatternPreviewPrintCoordinates(V2MainWindow&)
 {
     using geometry::CurveSegment;
@@ -104,7 +146,7 @@ bool PatternPreviewPrintCoordinates(V2MainWindow&)
         if (!Explain("each preview edge occupies the same sheet position as SVG",
                 hasInkNear(printed) && !hasInkNear(reversed))) return false;
     }
-    return true;
+    return CheckPatternPrintSettings(page);
 }
 
 bool DrawOutputRectangle(V2MainWindow& window,double visibleWidth=200) {

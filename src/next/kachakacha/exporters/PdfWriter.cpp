@@ -133,7 +133,7 @@ void AppendStyle(std::string& content, PatternLine layer, bool mountain)
         content += "0 0 0 RG\n0.2 w\n[] 0 d\n";
         break;
     case PatternLine::Annotation:
-        content += "0.5 0.5 0.5 RG\n0.1 w\n[1 1] 0 d\n";
+        content += "0.19 0.36 0.51 RG\n0.51 w\n[] 0 d\n";
         break;
     }
 }
@@ -189,19 +189,26 @@ Result<std::string> WritePatternPdf(const std::vector<PatternPage>& pages,
 
     // ページごとの内容を作る。
     std::vector<std::string> contents;
+    bool hasMarks = false;
     for (const PatternPage& page : pages) {
         std::string content;
         content += "1 J\n1 j\n";   // 線の端と角を丸く
         const PatternLine order[]{PatternLine::Outline, PatternLine::Opening,
             PatternLine::Cut, PatternLine::Fold, PatternLine::Annotation};
         for (const PatternLine layer : order) {
+            bool opened = false;
             for (const PatternCurve& curve : page.curves) {
                 if (curve.layer != layer) {
                     continue;
                 }
+                if (layer == PatternLine::Annotation && !opened) {
+                    content += "/OC /PrintMarks BDC\n";
+                    opened = hasMarks = true;
+                }
                 AppendStyle(content, layer, curve.mountainFold);
                 AppendCurve(content, curve.segment);
             }
+            if (opened) content += "EMC\n";
         }
         contents.push_back(std::move(content));
     }
@@ -217,7 +224,11 @@ Result<std::string> WritePatternPdf(const std::vector<PatternPage>& pages,
         kids += std::to_string(firstPageObject + index * 2) + " 0 R ";
     }
 
-    objects.push_back("<< /Type /Catalog /Pages 2 0 R >>");
+    const auto groupRef = std::to_string(firstPageObject + 2 * pageCount) + " 0 R";
+    const std::string layers = hasMarks ? " /OCProperties << /OCGs [" + groupRef
+        + "] /D << /Order [" + groupRef + "] /ON [" + groupRef + "] >> >>" : "";
+    const std::string resources = hasMarks ? " /Properties << /PrintMarks " + groupRef + " >>" : "";
+    objects.push_back("<< /Type /Catalog /Pages 2 0 R" + layers + " >>");
     objects.push_back("<< /Type /Pages /Count " + std::to_string(pageCount) + " /Kids ["
         + kids + "] >>");
     for (std::size_t index = 0; index < pageCount; ++index) {
@@ -225,10 +236,11 @@ Result<std::string> WritePatternPdf(const std::vector<PatternPage>& pages,
         objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "
             + Number(ToPoints(pages[index].widthMm)) + " "
             + Number(ToPoints(pages[index].heightMm)) + "] /Contents "
-            + std::to_string(contentObject) + " 0 R /Resources << >> >>");
+            + std::to_string(contentObject) + " 0 R /Resources <<" + resources + " >> >>");
         objects.push_back("<< /Length " + std::to_string(contents[index].size())
             + " >>\nstream\n" + contents[index] + "endstream");
     }
+    if (hasMarks) objects.push_back("<< /Type /OCG /Name (ANNOTATION) >>");
     const std::size_t infoObject = objects.size() + 1;
     std::string info = "<< /Title " + PdfString(metadata.title.empty() ? "pattern"
                                                                       : metadata.title);
@@ -240,7 +252,7 @@ Result<std::string> WritePatternPdf(const std::vector<PatternPage>& pages,
     objects.push_back(info);
 
     // 本体を書き出しつつ、各オブジェクトの位置を覚える。
-    std::string pdf = "%PDF-1.4\n";
+    std::string pdf = hasMarks ? "%PDF-1.5\n" : "%PDF-1.4\n";
     std::vector<std::size_t> offsets;
     for (std::size_t index = 0; index < objects.size(); ++index) {
         offsets.push_back(pdf.size());

@@ -159,7 +159,7 @@ std::string XmlText(const std::string& value)
     case PatternLine::Opening:
         return "fill:none;stroke:#000000;stroke-width:0.2";
     case PatternLine::Annotation:
-        return "fill:none;stroke:#808080;stroke-width:0.1";
+        return "fill:none;stroke:#315b82;stroke-width:0.18;stroke-linecap:round";
     }
     return "fill:none;stroke:#000000;stroke-width:0.2";
 }

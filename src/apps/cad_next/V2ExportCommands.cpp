@@ -35,13 +35,20 @@ namespace {
 kachakacha::v2::base::Result<std::string> MakePatternContent(
     const std::vector<kachakacha::v2::exporters::PatternPage>& pages,
     int currentPage, kachakacha::v2::app::ExportFormat format,
-    double referenceScale, const std::string& title)
+    double referenceScale, const std::string& title, const V2PatternDock* dock)
 {
     using namespace kachakacha::v2;
     if (pages.empty()) {
         return base::Result<std::string>::Failure(base::MakeError("EXP-D001",
             "ページがありません。",
             "先に「製作」→「型紙を作る」で型紙を作ってください。"));
+    }
+    const auto& page = pages[static_cast<std::size_t>(std::clamp(currentPage, 0,
+        static_cast<int>(pages.size()) - 1))];
+    if (dock && dock->MarksEnabled()) {
+        const auto marked = dock->ForPrint(format == app::ExportFormat::Pdf ? pages : V2PatternDock::Pages{page});
+        if (!marked.HasValue()) return base::Result<std::string>::Failure(marked.Diagnostics());
+        return MakePatternContent(marked.Value(), 0, format, referenceScale, title, nullptr);
     }
     if (format == app::ExportFormat::Pdf) {
         exporters::PdfMetadata metadata;
@@ -50,8 +57,6 @@ kachakacha::v2::base::Result<std::string> MakePatternContent(
         return exporters::WritePatternPdf(pages, metadata);
     }
     // SVG/DXF contain the sheet currently displayed; PDF contains all sheets.
-    const auto& page = pages[static_cast<std::size_t>(std::clamp(currentPage, 0,
-        static_cast<int>(pages.size()) - 1))];
     return format == app::ExportFormat::Svg
         ? exporters::WritePatternSvg(page, title) : exporters::WritePatternDxf(page);
 }
@@ -59,14 +64,14 @@ kachakacha::v2::base::Result<std::string> SelectedPanelPattern(
     const kachakacha::v2::app::ExportRequest& request,
     const std::vector<kachakacha::v2::exporters::PatternPage>& original,
     kachakacha::v2::base::EntityId model,std::size_t total,const V2PartNumberSelection& chosen,
-    int currentPage,double scale)
+    int currentPage,double scale,const V2PatternDock* dock)
 {
     using namespace kachakacha::v2;using Out=base::Result<std::string>;
     if(chosen.unreadable||(!chosen.blank&&chosen.numbers.empty()))return Out::Failure(
         base::MakeError("EXP-P005","対象部材を指定してください。","存在する部材番号か「すべて」を指定してください。"));
     const auto pages=app::SelectPatternPanels(original,model,total,chosen.numbers,currentPage,request.format==app::ExportFormat::Pdf);
     if(!pages.HasValue())return Out::Failure(pages.Diagnostics());
-    return MakePatternContent(pages.Value(),0,request.format,scale,"選択した部材");
+    return MakePatternContent(pages.Value(),0,request.format,scale,"選択した部材",dock);
 }
 } // namespace
 
@@ -139,7 +144,7 @@ kachakacha::v2::base::Result<std::string> V2MainWindow::MakeExportContent(
         return MakePatternContent(patternPages_,
             patternDock_ == nullptr ? 0 : patternDock_->CurrentPage(), request.format,
             kachakacha::v2::app::ParameterValueOf(parameterDock_->Values(),
-                kachakacha::v2::app::ParameterId::ScaleDenominator), title);
+                kachakacha::v2::app::ParameterId::ScaleDenominator), title, patternDock_);
     };
     if (request.target == ExportTarget::Project) {
         kachakacha::v2::io::DocumentFile file;
@@ -189,7 +194,7 @@ kachakacha::v2::base::Result<std::string> V2MainWindow::MakeExportContent(
             return SelectedPanelPattern(request,patternPages_,model,
                 found==fabricationModels_.end()?0:found->second.panels.size(),ReadPartNumbers(),
                 patternDock_?patternDock_->CurrentPage():0,
-                kachakacha::v2::app::ParameterValueOf(parameterDock_->Values(),kachakacha::v2::app::ParameterId::ScaleDenominator));
+                kachakacha::v2::app::ParameterValueOf(parameterDock_->Values(),kachakacha::v2::app::ParameterId::ScaleDenominator),patternDock_);
         }
         // 立体で出すときは、その部材のもとになった部品の形を出す。
         return MakeSolidContent(PanelSourceShapes(), request.format);

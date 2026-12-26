@@ -688,6 +688,7 @@ add_library(kachakacha_v2_core STATIC
     src/next/kachakacha/modeling/ExtrudeInput.cpp
     src/next/kachakacha/modeling/SolidInput.cpp
     src/next/kachakacha/exporters/PatternExport.cpp
+    src/next/kachakacha/exporters/PatternMarks.cpp
     src/next/kachakacha/exporters/PdfWriter.cpp
     src/next/kachakacha/fabrication/Assembly.cpp
     src/next/kachakacha/fabrication/ClosedLoop.cpp

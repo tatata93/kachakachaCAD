@@ -1,6 +1,7 @@
 // 型紙のPDF。印刷して切るものなので、原寸で出ることが最優先。
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/exporters/PdfWriter.h"
+#include "kachakacha/exporters/PatternMarks.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,6 +70,64 @@ void RequireCount(std::size_t actual, std::size_t expected, const std::string& w
 }
 
 } // namespace
+
+KACHA_V2_TEST(pdf, print_marks_preserve_profiles_and_stay_on_the_annotation_layer)
+{
+    using namespace kachakacha::v2::exporters;
+    auto page=SamplePage();
+    for (auto& curve : page.curves) curve.ownerPanelIndex=0;
+    page.curves.push_back({PatternLine::Outline,Line({122,12,0},{156,45,0}),false,"2",1});
+    const auto plain=WritePatternPdf({page},{});
+    Require(plain.HasValue() && plain.Value().find("/OCProperties")==std::string::npos,"plain PDF");
+    for (int i=0; i<24; ++i) {
+        const auto marks=PatternPrintMarks(page,i+1,{i+11,100+i});
+        Require(marks.HasValue(),marks.FirstSummaryJa());
+        int x=0,y=0;
+        bool sheet=false,one=false,two=false;
+        for (const auto& mark : marks.Value()) {
+            Require(mark.layer==PatternLine::Annotation,"no mark on a cutting layer");
+            const auto a=mark.segment.StartPoint(),b=mark.segment.EndPoint();
+            for (const auto p : {a,b}) {
+                Require(p.x>=5 && p.x<=205 && p.y>=5 && p.y<=292,"within printable margins");
+                Require(p.x<10 || p.x>110 || p.y<10 || p.y>53,"clear of arc, hole and fold");
+                Require(p.x<122 || p.x>156 || p.y<12 || p.y>45,"clear of second panel");
+            }
+            if (std::abs(std::abs(a.x-b.x)-50)<1.e-9 && a.y==b.y) ++x;
+            if (std::abs(std::abs(a.y-b.y)-50)<1.e-9 && a.x==b.x) ++y;
+            sheet |= !mark.ownerPanelIndex && mark.label==std::string(i<9?"B0":"B")+std::to_string(i+1);
+            one |= mark.ownerPanelIndex==0 && mark.label=="P"+std::to_string(i+11);
+            two |= mark.ownerPanelIndex==1 && mark.label=="P"+std::to_string(100+i);
+        }
+        Require(sheet && one && two && x==1 && y==1,"stable paper and part numbers, 50 mm on both axes");
+        auto copy=page;
+        copy.curves.insert(copy.curves.end(),marks.Value().begin(),marks.Value().end());
+        const auto pdf=WritePatternPdf({copy,copy},{});
+        const auto svg=WritePatternSvg(copy,"paper"),dxf=WritePatternDxf(copy);
+        Require(pdf.HasValue() && CountOf(pdf.Value(),"/OC /PrintMarks BDC")==2
+            && CountOf(pdf.Value(),"/Type /OCG ")==1 && CountOf(pdf.Value(),"EMC\n")==2,
+            "single toggle for calibration marks on both PDF pages");
+        Require(svg.HasValue() && CountOf(svg.Value(),"id=\"ANNOTATION\"")==1
+            && svg.Value().find(" A ")!=std::string::npos,"SVG groups marks and keeps arcs");
+        Require(dxf.HasValue() && CountOf(dxf.Value(),"ANNOTATION")==marks.Value().size()
+            && dxf.Value().find("ARC")!=std::string::npos,"DXF annotations separate from arcs");
+    }
+    Require(WritePatternPdf({page},{}).Value()==plain.Value(),"plain output is byte-stable");
+    Require(!PatternPrintMarks(page,1,{2,2}).HasValue(),"duplicate identifiers refused");
+    Require(!PatternPrintMarks(page,10000,{1,2}).HasValue(),"sheet overflow refused");
+    Require(!PatternPrintMarks(page,1,{1}).HasValue(),"missing owner refused");
+    PatternPage small;
+    small.widthMm=55;small.heightMm=64;
+    small.curves.push_back({PatternLine::Outline,Line({8,8,0},{20,12,0}),false,"panel",0});
+    const auto shortScale=PatternPrintMarks(small,9999,{9999});
+    Require(shortScale.HasValue() && std::count_if(shortScale.Value().begin(),shortScale.Value().end(),
+        [](const PatternCurve& c) {
+            return c.label=="20mm" && std::abs(c.segment.TotalLength(1e-6)-20)<1e-9;
+        })==2,"compact sheet offers two labelled 20 mm scales");
+    small.heightMm=28;
+    Require(!PatternPrintMarks(small,1,{1}).HasValue(),"no room for the scale blocks marked export");
+    small.curves.push_back({PatternLine::Outline,Line({5,5,0},{50,23,0}),false,"panel",0});
+    Require(!PatternPrintMarks(small,1,{1}).HasValue(),"a crowded sheet cannot put the number on a cut");
+}
 
 KACHA_V2_TEST(pdf, PDFとして読める形になっている)
 {

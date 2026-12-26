@@ -497,6 +497,7 @@ void V2MainWindow::RunCreatePattern()
     const auto sources=definition?FabricationSourcesFor(definition->parts,definition->splitSolidFaces):std::vector<kachakacha::v2::app::FabricationSource>{};
     const auto markings=definition?FabricationMarkingsFor(*definition):kachakacha::v2::app::FabricationMarkings{};
     const auto tolerance=session_->GetDocument().Snapshot().settings.tolerance.interactiveJoinMm;
+    std::vector<int> printNumbers(panels.size());
     for (const auto& placement : layout.Value().placements) {
         for (const auto& panel : panels) {
             if (panel.panelId != placement.panelId) {
@@ -504,6 +505,7 @@ void V2MainWindow::RunCreatePattern()
             }
             auto curves = PlacePanelCurves(panel, placement);
             const auto index=static_cast<std::size_t>(&panel-panels.data());
+            printNumbers[index] = placement.partNumber;
             if(index<model->second.panelOrigins.size()){
                 const auto& origin=model->second.panelOrigins[index];
                 const auto source=std::find_if(sources.begin(),sources.end(),[&](const auto& item){
@@ -527,7 +529,7 @@ void V2MainWindow::RunCreatePattern()
     }
     patternPages_ = std::move(pages);
     if (patternDock_) {
-        patternDock_->SetPages(patternPages_);
+        patternDock_->SetPages(patternPages_, std::move(printNumbers));
         patternDock_->RememberSource(session_->GetDocument().Snapshot(), CurrentFabricationModelId());
     }
     processContext_.patternBuilt = true;

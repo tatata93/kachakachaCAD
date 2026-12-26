@@ -23,6 +23,9 @@
 
 class QLabel;
 class QPushButton;
+class QCheckBox;
+class QLineEdit;
+class QSpinBox;
 
 //! 紙1枚を描くところ。
 class V2PatternView final : public QWidget {
@@ -45,7 +48,10 @@ public:
     explicit V2PatternDock(QWidget* parent);
 
     //! 出す型紙を入れ替える。ページが無ければ「まだありません」と出す。
-    void SetPages(std::vector<kachakacha::v2::exporters::PatternPage> pages);
+    using Pages = std::vector<kachakacha::v2::exporters::PatternPage>;
+    void SetPages(Pages pages, std::vector<int> partNumbers = {});
+    [[nodiscard]] bool MarksEnabled() const;
+    [[nodiscard]] kachakacha::v2::base::Result<Pages> ForPrint(Pages selected) const;
 
     void RememberSource(const kachakacha::v2::document::DocumentSnapshot& snapshot,
         kachakacha::v2::base::EntityId model);
@@ -74,4 +80,9 @@ private:
     QLabel* summary_ = nullptr;
     QPushButton* previous_ = nullptr;
     QPushButton* next_ = nullptr;
+    QCheckBox* printMarks_ = nullptr;
+    QSpinBox* firstSheet_ = nullptr;
+    QLineEdit* partNumbers_ = nullptr;
+    QLabel* marksStatus_ = nullptr;
+    std::vector<int> defaultNumbers_;
 };

@@ -1,4 +1,5 @@
 #include "kachakacha/app/ToolFooter.h"
+#include <charconv>
 
 namespace kachakacha::v2::app {
 namespace {
@@ -42,13 +43,16 @@ namespace {
     return "Loft";
 }
 
-//! 小数第1位まで。正本の `18.0mm` に合わせる。
+//! 入力欄の桁まで表示し、整数にも従来の小数部を1桁残す。
 [[nodiscard]] std::string Millimetres(double value)
 {
-    const long long tenths = static_cast<long long>(value * 10.0 + (value < 0.0 ? -0.5 : 0.5));
-    return std::to_string(tenths / 10) + "." + std::to_string(tenths < 0 ? -(tenths % 10)
-                                                                        : tenths % 10)
-        + "mm";
+    char buffer[64];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value, std::chars_format::fixed, 9);
+    if (result.ec != std::errc{}) return "—";
+    std::string text(buffer, result.ptr);
+    while (text.size() > 2 && text.back() == '0' && text[text.size()-2] != '.') text.pop_back();
+    if (text == "-0.0") text = "0.0";
+    return text + "mm";
 }
 
 } // namespace

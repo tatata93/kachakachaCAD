@@ -93,6 +93,49 @@ template<class DirectionOf>
     return directions;
 }
 
+struct ExtrudeStatusInput {
+    kachakacha::v2::app::ExtrudeInputState state;
+    std::string targetName;
+    std::vector<std::string> profileNames;
+
+    [[nodiscard]] QString Footer() const
+    {
+        return QString::fromStdString(kachakacha::v2::app::ExtrudeFooterLine(state, targetName, profileNames));
+    }
+};
+
+[[nodiscard]] ExtrudeStatusInput ReadExtrudeStatus(const kachakacha::v2::document::Document& document,
+    const V2ExtrudeDock& dock, const kachakacha::v2::app::ExtrudePlan& plan)
+{
+    ExtrudeStatusInput input;
+    auto& [state, targetName, profileNames] = input;
+    const auto nameOf = [&document](const kachakacha::v2::base::EntityId& id) {
+        const auto* entity = document.FindEntity(id);
+        return entity != nullptr && !entity->displayName.empty()
+            ? entity->displayName
+            : std::string("名前のないもの");
+    };
+    // 画面の欄をそのまま、core の入力スロットへ写して聞く。
+    if (!plan.targetSolid.IsNil()) {
+        state.target = plan.targetSolid;
+    }
+    state.profiles = plan.profiles;
+    state.profileIsFace = plan.profileIsFace;
+    state.operation = dock.BooleanMode();
+    state.extent = dock.ExtentMode();
+    state.direction = dock.DirectionMode();
+    state.distanceMm = dock.DistanceMm();
+    state.outputs = dock.Outputs();
+
+    if (!plan.targetSolid.IsNil()) {
+        targetName = nameOf(plan.targetSolid);
+    }
+    for (const auto& id : plan.profiles) {
+        profileNames.push_back(nameOf(id));
+    }
+    return input;
+}
+
 } // namespace
 
 void V2MainWindow::BeginExtrudePreview()
@@ -382,6 +425,10 @@ void V2MainWindow::UpdateExtrudePreview(double distanceMm)
 {
     // 右の欄も同じ値にする。片方だけ動くと、どちらが本当か分からなくなる。
     extrudeDock_->SetDistanceMm(distanceMm);
+    // 数値入力・ドラッグは全スロットの更新を通らない。ツールの再計画をせず表示だけ同期。
+    if (extrudeSnapshot_) {
+        ShowToolFooter(ReadExtrudeStatus(session_->GetDocument(), *extrudeDock_, extrudeSnapshot_->plan).Footer());
+    }
     // Extrusion length is independent of fabrication stock thickness. The
     // signed live distance stays in the tool; the number shelf stores its
     // magnitude only when it fits that shelf's positive-length range.
@@ -614,33 +661,8 @@ void V2MainWindow::RefreshExtrudeStatus(const kachakacha::v2::app::ExtrudePlan& 
         return;
     }
     const auto& document = session_->GetDocument();
-    const auto nameOf = [&document](const kachakacha::v2::base::EntityId& id) {
-        const auto* entity = document.FindEntity(id);
-        return entity != nullptr && !entity->displayName.empty()
-            ? entity->displayName
-            : std::string("名前のないもの");
-    };
-    // 画面の欄をそのまま、core の入力スロットへ写して聞く。
-    kachakacha::v2::app::ExtrudeInputState state;
-    if (!plan.targetSolid.IsNil()) {
-        state.target = plan.targetSolid;
-    }
-    state.profiles = plan.profiles;
-    state.profileIsFace = plan.profileIsFace;
-    state.operation = extrudeDock_->BooleanMode();
-    state.extent = extrudeDock_->ExtentMode();
-    state.direction = extrudeDock_->DirectionMode();
-    state.distanceMm = extrudeDock_->DistanceMm();
-    state.outputs = extrudeDock_->Outputs();
-
-    std::string targetName;
-    if (!plan.targetSolid.IsNil()) {
-        targetName = nameOf(plan.targetSolid);
-    }
-    std::vector<std::string> profileNames;
-    for (const auto& id : plan.profiles) {
-        profileNames.push_back(nameOf(id));
-    }
+    const auto input = ReadExtrudeStatus(document, *extrudeDock_, plan);
+    const auto& [state, targetName, profileNames] = input;
     std::vector<QString> lines;
     for (const std::string& line : kachakacha::v2::app::ExtrudeStatusLinesJa(state,
              targetName, profileNames, viewport_->ExtrudeHandleShown())) {
@@ -664,8 +686,7 @@ void V2MainWindow::RefreshExtrudeStatus(const kachakacha::v2::app::ExtrudePlan& 
     // **画面のどの線がその役割なのかが分からない。**
     RefreshExtrudeRoleLabels(state);
     // 一番下の一行(正本の footer)。棚を閉じていても、いまの入力が読める。
-    ShowToolFooter(QString::fromUtf8(kachakacha::v2::app::ExtrudeFooterLine(state,
-        targetName, profileNames).c_str()));
+    ShowToolFooter(input.Footer());
     // 拾う候補の並べ替えは、**いま足りないスロット**に合わせる(§6)。
     // ずっと「輪郭」に留めておくと、輪郭が入ったあとに相手の立体を押しても
     // その面が輪郭として拾われ、「面と輪郭の両方が選ばれています」で止まる。

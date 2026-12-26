@@ -57,6 +57,29 @@ using kachakacha::v2::modeling::ExtrudeExtentMode;
         window.Viewport().ExtrudeHandleShown() && window.ShelfShown(Shelf::Extrude));
 }
 
+[[nodiscard]] bool CaseLiveExtrudeFooter(V2MainWindow& window)
+{
+    if (!ArmExtrude(window)) return false;
+    auto* field = window.findChild<QDoubleSpinBox*>("extrudeDistance");
+    if (!field || !field->isVisible()) return false;
+    const auto before = window.Session().GetDocument().Revision();
+    for (const double sign : {1., -1.}) {
+        for (const double length : {.1, .125, .3, .6, .75, 1., 1.5, 2.5, 10., 12.375}) {
+            const double value = sign*length;
+            field->setValue(value);
+            const auto text = QString::number(value, 'f', std::floor(length) == length ? 1 : 3);
+            auto number = text;
+            while (number.endsWith('0') && !number.endsWith(".0")) number.chop(1);
+            const auto expected = " / " + number + "mm / ";
+            if (!Explain("typed distance updates footer", window.ToolFooterTextJa().contains(expected))) return false;
+            window.UpdateExtrudePreview(-value);
+            const auto opposite = sign == 1. ? "-" + number : number.mid(1);
+            if (!Explain("handle distance updates footer", window.ToolFooterTextJa().contains(" / " + opposite + "mm / "))) return false;
+        }
+    }
+    return Explain("preview leaves source intact", before == window.Session().GetDocument().Revision());
+}
+
 //! HP-PA-01。範囲 5 通り・方向 7 通りが棚に並び、選ぶと要る欄だけが生えて、作る形へ届く。
 [[nodiscard]] bool CaseExtrudeShelfListsAllExtentsAndDirections(V2MainWindow& window)
 {
@@ -481,6 +504,7 @@ std::vector<SelfTestCase> PartPanelCases()
         {"HP-PA-05 斜めの線の面まで押し出して保存・再生成", CaseExtrudeToInclinedLine},
         {"HP-PA-01 押し出しの棚に範囲 5 通り・方向 7 通りが並び、要る欄だけ生えて作る形へ届く",
             CaseExtrudeShelfListsAllExtentsAndDirections},
+        {"HP-PA-11 押し出しの距離入力とドラッグを下部に反映", CaseLiveExtrudeFooter},
         {"HP-PA-02 棚で選んだ左右対称が確定した立体に残る", CaseSymmetricExtentFromShelfReachesTheSolid},
     };
 }

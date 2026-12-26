@@ -19,6 +19,7 @@
 #include "kachakacha/kernel/OcctPlanarSheetThicken.h"
 #include "kachakacha/kernel/OcctRevolvedThicken.h"
 #include "kachakacha/kernel/OcctSpanThicken.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 #include "kachakacha/kernel/OcctThickenSource.h"
 #include "kachakacha/kernel/OcctSweptMaterial.h"
@@ -497,7 +498,34 @@ Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::Kerne
     // Adjusting its opposite skin cannot regularize the retained source.
     if (auto error = SourceFoldFailure(face)) return Out::Failure(std::move(*error));
     auto exact = BuildExactThickness(face,thicknessMm,placement,tolerance);
-    if (exact.HasValue()) return exact;
+    if (exact.HasValue()) {
+        // OCCT can report a valid solid even though the one-sided normals at
+        // an internal C0 knot separate on the opposite skin. Keep the strict
+        // construction available, but do not silently accept it as corrected.
+        TopoDS_Shape wall;
+        if (placement == fabrication::ThicknessPlacement::Centered
+            || !LookupShape(exact.Value().handle, wall)) return exact;
+        const auto gap = detail::MeasureNativeOffsetSeamGap(wall);
+        if (!gap || detail::MeasureNativeOffsetSeamGap(face)) return exact;
+        const auto distance = std::to_string(*gap) + " mm";
+        if (!correctOpposite) {
+            auto notes = exact.Diagnostics();
+            notes.push_back(base::MakeWarning("THK-011",
+                "一定厚みの反対面に約" + distance + "の隙間があります。「反対面を補正」を試してください。",
+                "継ぎ目で法線方向が変わるため、STEP出力できない場合があります。"));
+            return Out::Success(exact.Value(), std::move(notes));
+        }
+        ReleaseShape(exact.Value().handle);
+        auto repaired = detail::CorrectedThicken(sourceShape, thicknessMm, placement, tolerance);
+        if (!repaired.HasValue()) return Out::Failure(MakeError(kThickenFailed,
+            "反対面の継ぎ目の隙間を補正できませんでした。", "一定厚みで約" + distance +
+            "の隙間があります。" + repaired.FirstSummaryJa()));
+        auto notes = repaired.Diagnostics();
+        notes.push_back(base::MakeWarning("THK-012",
+            "一定厚みで約" + distance + "の隙間が生じるため、元面を残して反対面を補正しました。",
+            "指定厚みと異なる箇所があります。法線厚みの範囲と位置偏差を確認してください。"));
+        return Out::Success(repaired.Value(), std::move(notes));
+    }
     if(auto material=MaterialThickness(face,thicknessMm,placement,tolerance))
         return Out::Success(std::move(*material),{detail::SweptMaterialWarning()});
     if(!correctOpposite)return exact;

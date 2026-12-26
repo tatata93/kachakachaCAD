@@ -47,11 +47,7 @@ void UnavailablePreview(V2Viewport& viewport,V2ExtrudeDock& dock,
 kachakacha::v2::app::ExtrudeChoice ReadSurfaceChoice(V2ExtrudeDock& dock,
     kachakacha::v2::app::ExtrudeChoice choice, const Vector3& direction)
 {
-    const auto outputs = dock.Outputs();
-    choice.makePart = outputs.body;
-    choice.makeStartProfileWire = outputs.startWire;
-    choice.makeEndProfileWire = outputs.endWire;
-    choice.makeSideBoundaryWires = outputs.sideWires;
+    v2ui::ApplyExtrudeOutputs(choice, dock.Outputs());
     choice.direction = kachakacha::v2::modeling::ExtrudeDirectionMode::CustomXYZ;
     choice.customDirection = direction;
     choice.reversed = false;

@@ -761,11 +761,7 @@ void V2MainWindow::RefreshExtrudeFromDock()
         }
     }
     // 出力の欄も読む。**選んだとおりの物を作る。**
-    const auto outputs = extrudeDock_->Outputs();
-    extrudeChoice_.makePart = outputs.body;
-    extrudeChoice_.makeStartProfileWire = outputs.startWire;
-    extrudeChoice_.makeEndProfileWire = outputs.endWire;
-    extrudeChoice_.makeSideBoundaryWires = outputs.sideWires;
+    v2ui::ApplyExtrudeOutputs(extrudeChoice_, extrudeDock_->Outputs());
     if (!viewport_->ExtrudeHandleShown()) {
         RefreshExtrudeStatus(PlanExtrudeFromSelection());
         return;

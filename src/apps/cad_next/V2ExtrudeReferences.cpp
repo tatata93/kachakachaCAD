@@ -170,10 +170,7 @@ bool V2MainWindow::HandleTargetExtrude(bool confirm)
         refuse(QStringLiteral("作るものを1つ以上選んでください。"));
         return true;
     }
-    choice.makePart = output.body;
-    choice.makeStartProfileWire = output.startWire;
-    choice.makeEndProfileWire = output.endWire;
-    choice.makeSideBoundaryWires = output.sideWires;
+    v2ui::ApplyExtrudeOutputs(choice, output);
     v2ui::ResolveSignedVector(choice);
     auto built = SurfaceExtrudePreview(choice, {}, choice.distanceMm, choice.secondDistanceMm);
     if (!built.HasValue()) { refuse(QString::fromStdString(built.FirstSummaryJa())); return true; }

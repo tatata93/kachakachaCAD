@@ -4,6 +4,15 @@
 #include "V2ParameterDock.h"
 
 namespace v2ui {
+// Keep the four independent outputs in sync across preview and commit paths.
+inline void ApplyExtrudeOutputs(kachakacha::v2::app::ExtrudeChoice& choice,
+    const kachakacha::v2::app::ExtrudeOutputs& output)
+{
+    choice.makePart = output.body;
+    choice.makeStartProfileWire = output.startWire;
+    choice.makeEndProfileWire = output.endWire;
+    choice.makeSideBoundaryWires = output.sideWires;
+}
 inline double ExtrudeInputDistance(const V2ParameterDock& numbers,
     const V2ExtrudeDock& tool, bool live)
 {

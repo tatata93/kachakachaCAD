@@ -435,13 +435,7 @@ std::optional<V2MainWindow::PreparedExtrudeChoice> V2MainWindow::PrepareExtrudeC
     // 表示はそのままに、実行だけ別の演算になる。
     if (extrudeShelfShown_) {
         choice.booleanMode = extrudeDock_->BooleanMode();
-        // 出力は棚の「結果」欄がそのまま正本になる。
-        // **見た目だけの欄にしない。**選んだとおりの物が文書に出来る。
-        const auto outputs = extrudeDock_->Outputs();
-        choice.makePart = outputs.body;
-        choice.makeStartProfileWire = outputs.startWire;
-        choice.makeEndProfileWire = outputs.endWire;
-        choice.makeSideBoundaryWires = outputs.sideWires;
+        v2ui::ApplyExtrudeOutputs(choice, extrudeDock_->Outputs());
     } else if (plan.kind == kachakacha::v2::app::ExtrudeInputKind::SolidAndProfile) {
         choice.booleanMode = plan.defaultOperation;
     }

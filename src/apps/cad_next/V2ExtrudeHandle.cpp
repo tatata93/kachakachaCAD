@@ -10,6 +10,8 @@
 //! マウスの便りをそちらへ渡すことだけをする。
 
 #include "V2Viewport.h"
+#include "V2MaterialPreview.h"
+#include "kachakacha/view/ViewOrientation.h"
 
 #include "kachakacha/app/ExtrudeDrag.h"
 #include "kachakacha/geometry/ScreenMapping.h"
@@ -171,9 +173,12 @@ void V2Viewport::DrawToolPreview(QPainter& painter) const
         return;
     }
     painter.setBrush(Qt::NoBrush);
-    const bool thick=std::any_of(toolRoleLabels_.begin(),toolRoleLabels_.end(),[](const auto& label){
-        return label.text.startsWith(QStringLiteral("SURFACE")) && label.arrowToward;
-    });
+    const bool thick = v2preview::HasThicknessArrow(toolRoleLabels_);
+    if (thick && !toolPreviewMesh_.triangles.empty()) {
+        v2preview::DrawMaterial(painter, mapping_, kachakacha::v2::view::ForwardOf(orientation_),
+            toolPreview_, toolPreviewFaces_, &toolPreviewMesh_);
+        return;
+    }
     painter.setPen(thick ? QPen(QColor(137,12,147),2.) : QPen(palette_.preview, 1.0, Qt::DashLine));
     for (const auto& line : toolPreview_) {
         QPolygonF path;
@@ -413,33 +418,16 @@ void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
     if (!base.has_value() || !tip.has_value()) {
         return;
     }
-    // うすい面を一番下に敷く(§8)。線だけだと厚みがついたのか読めない。
-    // 濃く塗ると元の図が沈むので、透かして塗る。縁は描かない(線が別に出る)。
-    if (!extrudeHandle_.faces.empty()) {
-        QColor fill(15,182,200,74);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(fill);
-        for (const auto& face : extrudeHandle_.faces) {
-            QPolygonF path;
-            bool complete = true;
-            for (const auto& point : face) {
-                const auto screen = ToScreen(point);
-                if (!screen.has_value()) {
-                    complete = false;
-                    break;
-                }
-                path << *screen;
-            }
-            if (complete && path.size() >= 3) {
-                painter.drawPolygon(path);
-            }
-        }
+    const bool solid = !extrudeHandle_.faces.empty();
+    if (solid) {
+        v2preview::DrawMaterial(painter, mapping_, kachakacha::v2::view::ForwardOf(orientation_),
+            extrudeHandle_.preview, extrudeHandle_.faces);
     }
 
-    // 出来上がる形を先に、細い破線で出す。矢印はその上に描く。
+    // ワイヤーだけの下見では全区間を残す。矢印は塗りの後に描く。
     painter.setBrush(Qt::NoBrush);
     painter.setPen(QPen(QColor(137,12,147), 2.0));
-    for (const auto& loop : extrudeHandle_.preview) {
+    if (!solid) for (const auto& loop : extrudeHandle_.preview) {
         QPolygonF path;
         bool complete = true;
         for (const auto& point : loop) {

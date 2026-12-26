@@ -71,6 +71,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <sstream>
 #include <vector>
@@ -181,6 +182,72 @@ KACHA_V2_TEST(kernel_export_absent, カーネルが無い版は書き出さず�
 }
 
 #else
+
+KACHA_V2_TEST(kernel_export, stl_matches_side_vertices_on_short_polygon_edges)
+{
+    using namespace kachakacha::v2::kernel;
+    // Several short edges on a tilted strip. The cap triangulator may skip
+    // their end nodes even though the prism sides still use both vertices.
+    constexpr std::array distances{0.1, 0.3, 0.6, 1.0, 2.5};
+    for (int orientation = 0; orientation != 4; ++orientation) {
+        const gp_Dir normal(0.33 + 0.1 * orientation, -0.72, 0.6);
+        const gp_Ax2 plane(gp_Pnt(2, 1, 3), normal);
+        const auto point = [&](double x, double y) {
+            return plane.Location().Translated(gp_Vec(plane.XDirection()) * x + gp_Vec(plane.YDirection()) * y);
+        };
+        std::vector<gp_Pnt> points{point(-18, 0), point(18, 0)};
+        for (int j = 0; j <= 120; ++j) {
+            const double x = 18. - j * .3;
+            const auto height = [](double t) { return 2. + .002 * t * t; };
+            points.push_back(point(x, height(x)));
+            if (j >= 40 && j < 80) {
+                const double next = x - (1.15 + .03 * (j - 40)) * 1.e-6;
+                points.push_back(point(next, height(next)));
+            }
+        }
+        BRepBuilderAPI_MakeWire wire;
+        for (std::size_t i = 0; i < points.size(); ++i)
+            wire.Add(BRepBuilderAPI_MakeEdge(points[i], points[(i + 1) % points.size()]).Edge());
+        const BRepBuilderAPI_MakeFace face(wire.Wire(), true);
+        for (double distance : distances) {
+            const auto shift = gp_Vec(normal) * (orientation % 2 ? -distance : distance);
+            const auto handle = StoreShape(BRepPrimAPI_MakePrism(face.Face(), shift).Shape());
+            const auto original = CaptureOutputShape(handle);
+            const auto solid = CheckSolidForExport(handle, 1.e-6);
+            Require(original.HasValue() && solid.HasValue() && solid.Value().Ok(), "valid short-edge prism");
+            const auto stl = BuildBinaryStl(handle, .02);
+            Require(stl.HasValue(), "short-edge caps must close against the original side faces");
+            const auto& bytes = stl.Value();
+            Require(bytes.size() == 84 + 50 * (4 * points.size() - 4), "keep every original corner");
+            // Each binary STL node must be the original corner rounded once
+            // to float. Integrate the same triangles at both precisions to
+            // separate serialization error from a lost piece of the cap.
+            std::map<std::array<float, 3>, Vector3> corners;
+            for (const auto& point : points) {
+                for (const auto& p : {point, point.Translated(shift)})
+                    corners.emplace(std::array{float(p.X()), float(p.Y()), float(p.Z())},
+                        Vector3{p.X(), p.Y(), p.Z()});
+            }
+            Require(corners.size() == 2 * points.size(), "fixture corners are distinct in STL");
+            double volume = 0., unrounded = 0.;
+            for (std::size_t offset = 84; offset < bytes.size(); offset += 50) {
+                float p[9];
+                std::memcpy(p, bytes.data() + offset + 12, sizeof(p));
+                const auto& a = corners.at({p[0], p[1], p[2]});
+                const auto& b = corners.at({p[3], p[4], p[5]});
+                const auto& c = corners.at({p[6], p[7], p[8]});
+                unrounded += Dot(a, Cross(b, c)) / 6.;
+                volume += Dot(Vector3{p[0], p[1], p[2]},
+                    Cross(Vector3{p[3], p[4], p[5]}, Vector3{p[6], p[7], p[8]})) / 6.;
+            }
+            RequireNear(unrounded, solid.Value().volumeMm3, 1.e-8, "prism volume before float rounding");
+            RequireNear(volume, unrounded, 1.e-4, "binary STL volume after float rounding");
+            const auto after = CaptureOutputShape(handle);
+            Require(after.HasValue() && after.Value() == original.Value(), "unchanged source BRep");
+            ReleaseShape(handle);
+        }
+    }
+}
 
 KACHA_V2_TEST(kernel_export, stl_keeps_planar_tip_between_tangent_curves)
 {

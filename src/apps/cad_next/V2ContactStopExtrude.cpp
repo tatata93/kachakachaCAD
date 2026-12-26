@@ -50,7 +50,8 @@ std::string PreviewKey(modeling::KernelShapeHandle source, std::uint64_t revisio
     std::ostringstream key;
     key << std::setprecision(17) << "contact:" << source.value << ':' << revision << ':'
         << handle.distanceMm << ':' << secondDistance << ':' << handle.direction.x << ':' << handle.direction.y << ':' << handle.direction.z;
-    for (const auto& t : targets) key << ':' << t.shape.value << '/' << (t.face ? *t.face + 1 : 0);
+    for (const auto& t : targets)
+        key << ':' << t.owner.ToString() << '/' << t.shape.value << '/' << (t.face ? *t.face + 1 : 0);
     return key.str();
 }
 
@@ -159,6 +160,7 @@ bool V2MainWindow::HandleContactStopExtrude(bool confirm, modeling::KernelShapeH
     const auto targets = stopping ? contact->Resolve(sources)
         : base::Result<V2ContactStopInput::Targets>::Success({});
     if (!targets.HasValue()) { refuse(QString::fromStdString(targets.FirstSummaryJa())); return true; }
+    if (stopping) contact->RememberPreviewTargets(targets.Value());
     const auto revision = session_->GetDocument().Revision();
     const auto key = PreviewKey(source,revision,handle,targets.Value(),extrudeDock_->SecondDistanceMm())
         + (editing ? stock.Key() : "") + ":" + std::to_string(static_cast<int>(extrudeDock_->ExtentMode()));

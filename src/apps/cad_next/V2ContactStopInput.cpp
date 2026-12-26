@@ -1,5 +1,6 @@
 #include "V2ContactStopInput.h"
 #include "V2MainWindow.h"
+#include "V2GeometryJob.h"
 #include "V2RoleInput.h"
 #include "V2Viewport.h"
 #include "kachakacha/app/ExplorerModel.h"
@@ -10,10 +11,12 @@
 #include <QColor>
 #include <QComboBox>
 #include <QLabel>
+#include <QListWidget>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QString>
 #include <QStringList>
+#include <QTextDocument>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -34,6 +37,19 @@ V2ContactStopInput::V2ContactStopInput(V2MainWindow& window, QWidget* parent, co
         QStringLiteral("面に触れたら止める")});
     mode_->setToolTip(QStringLiteral("指定量を上限にします。自動では表示中の面と部品を検索します。接触停止の結果は作成時の形を保存します。"));
     layout->addWidget(mode_);
+    summary_ = new QPushButton(this);
+    summary_->setObjectName(key + QStringLiteral("AutoCount"));
+    summary_->setCheckable(true);
+    summary_->setToolTip(QStringLiteral("表示中の停止候補を確認します。部品は中のフェイス数にかかわらず1件です。実際に接触した数とは異なります。"));
+    candidates_ = new QListWidget(this);
+    candidates_->setObjectName(key + QStringLiteral("AutoList"));
+    candidates_->setMaximumHeight(fontMetrics().height() * 6);
+    candidates_->setSelectionMode(QAbstractItemView::NoSelection);
+    candidates_->setFocusPolicy(Qt::NoFocus);
+    layout->addWidget(summary_);
+    layout->addWidget(candidates_);
+    connect(summary_, &QPushButton::toggled, candidates_, &QWidget::setVisible);
+    ClearAutomaticList();
     role_ = new V2RoleInput(this, QStringLiteral("停止面・部品"));
     role_->value->setObjectName(key + QStringLiteral("Count"));
     role_->value->setTextFormat(Qt::PlainText);
@@ -106,6 +122,9 @@ modeling::KernelShapeHandle V2ContactStopInput::Shape(base::EntityId id) const
 void V2ContactStopInput::Refresh()
 {
     const bool specified = available_ && mode_->currentIndex() == 1;
+    const bool automatic = available_ && mode_->currentIndex() == 2;
+    if (!automatic) ClearAutomaticList();
+    summary_->setVisible(automatic);
     role_->setVisible(specified);
     role_->arm->setChecked(armed_);
     QStringList names;
@@ -124,6 +143,10 @@ void V2ContactStopInput::Refresh()
 
 void V2ContactStopInput::SetDisplaySources(const Sources& sources, bool automaticPreview)
 {
+    if (available_ && mode_->currentIndex() == 2) {
+        automaticSources_ = sources;
+        if (sources.empty()) ClearAutomaticList();
+    }
     automaticPreview = automaticPreview && mode_->currentIndex() == 2 && !previewTargets_.empty();
     decltype(displaySources_) outlineFaces;
     const auto& document = window_.Session().GetDocument();
@@ -260,6 +283,56 @@ base::Result<V2ContactStopInput::Targets> V2ContactStopInput::Resolve(const Sour
 void V2ContactStopInput::RememberPreviewTargets(const Targets& targets)
 {
     previewTargets_ = targets;
+    if (available_ && mode_->currentIndex() == 2) UpdateAutomaticList(targets);
+}
+
+void V2ContactStopInput::ClearAutomaticList()
+{
+    automaticSources_.clear();
+    summary_->setChecked(false);
+    summary_->setEnabled(false);
+    summary_->setText(QStringLiteral("元の形を選ぶと停止候補を表示"));
+    candidates_->hide();
+    candidates_->clear();
+}
+
+void V2ContactStopInput::UpdateAutomaticList(const Targets& targets)
+{
+    // Use the resolved owners, never the tessellation or the faces of a solid.
+    const auto& document = window_.Session().GetDocument();
+    int parts = 0, surfaces = 0;
+    candidates_->clear();
+    for (const auto& target : targets) {
+        const auto* entity = document.FindEntity(target.owner);
+        if (!entity) continue;
+        const bool part = entity->kind == domain::EntityKind::Part;
+        if (part) ++parts; else ++surfaces;
+        const auto name = QString::fromStdString(entity->displayName);
+        auto* row = new QListWidgetItem((part ? QStringLiteral("部品　") : QStringLiteral("面　")) + name, candidates_);
+        row->setToolTip(Qt::convertFromPlainText(name));
+    }
+    if (targets.empty()) summary_->setChecked(false);
+    summary_->setEnabled(!targets.empty());
+    summary_->setText(QStringLiteral("候補 %1件（面 %2・部品 %3）%4").arg(parts + surfaces)
+        .arg(surfaces).arg(parts).arg(targets.empty() ? QString() : QStringLiteral(" 一覧")));
+    if (watchingVisibility_) return;
+    watchingVisibility_ = true;
+    // Coalesce selection, isolation and document updates. No idle polling or
+    // geometry work on a camera move. Resolve again only after the change.
+    auto* timer = new QTimer(&window_.Viewport());
+    timer->setObjectName(QStringLiteral("contactVisibilityUpdate"));
+    timer->setSingleShot(true);
+    connect(this, &QObject::destroyed, timer, &QObject::deleteLater);
+    connect(timer, &QTimer::timeout, this, [this] {
+        if (!isVisible() || !available_ || mode_->currentIndex() != 2 || automaticSources_.empty()) return;
+        if (!V2GeometryJob::Active() && !PreviewTargetsMatch(automaticSources_) && changed) changed();
+    });
+}
+
+void V2ContactStopInput::VisibilityChanged(V2Viewport& viewport)
+{
+    for (auto* timer : viewport.findChildren<QTimer*>(QStringLiteral("contactVisibilityUpdate"),
+             Qt::FindDirectChildrenOnly)) timer->start();
 }
 
 bool V2ContactStopInput::PreviewTargetsMatch(const Sources& sources) const

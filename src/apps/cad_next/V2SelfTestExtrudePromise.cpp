@@ -9,10 +9,13 @@
 
 #include "V2ExtrudeDialog.h"
 #include "V2ExtrudeDock.h"
+#include "V2ContactStopInput.h"
+#include "V2ThickenDock.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/Selection.h"
+#include "kachakacha/document/Commands.h"
 #include "kachakacha/domain/Feature.h"
 #include "kachakacha/modeling/ExtrudeInput.h"
 #include "kachakacha/modeling/ToolController.h"
@@ -26,6 +29,7 @@
 #include <QLocale>
 #include <QPointF>
 #include <QLabel>
+#include <QListWidget>
 #include <QPushButton>
 #include <QString>
 
@@ -638,6 +642,106 @@ namespace {
             && window.ExtrudeChoice().direction == ExtrudeDirectionMode::CustomXYZ);
 }
 
+bool CaseAutomaticContactList(V2MainWindow& window)
+{
+    using domain::EntityKind;
+    window.RunCommand("file.new");
+    if (!DrawClosedRectangle(window)) return false;
+    auto& view = window.Viewport();
+    const auto wire = view.Selection().entityIds.front();
+    window.RunCommand("part.extrude");
+    window.ExtrudeDock().TypeDistanceMm(3.);
+    window.ConfirmExtrude();
+    window.RunCommand("selection.activate");
+    if (!window.SelectTreeRowForEntity(wire)) return false;
+    window.RunCommand("surface.create");
+    if (!window.HandleToolKey(Qt::Key_Return, nullptr)) return false;
+    auto& doc = window.Session().GetDocument();
+    const auto parts = app::SelectAllOfKind(doc.Snapshot(), EntityKind::Part);
+    const auto faces = app::SelectAllOfKind(doc.Snapshot(), EntityKind::GuideSurface);
+    if (!Explain("独立した面1件と6フェイスの立体1件を用意",
+        parts.entityIds.size() == 1 && faces.entityIds.size() == 1)) return false;
+    const auto part = parts.entityIds.front(), face = faces.entityIds.front();
+    base::DeterministicIdGenerator ids(940000);
+    document::Group group;
+    group.id = ids.NextTyped<base::IdKind::Group>();
+    group.displayName = "停止先の表示";
+    if (!doc.Run(document::AddGroupCommand(group)).committed ||
+        !doc.Run(document::MoveEntitiesToGroupCommand({part},group.id)).committed) return false;
+    V2ContactStopInput input(window, &view, "testStop");
+    input.show();
+    auto* mode = input.findChild<QComboBox*>("testStop");
+    auto* button = input.findChild<QPushButton*>("testStopAutoCount");
+    auto* list = input.findChild<QListWidget*>("testStopAutoList");
+    if (!mode || !button || !list) return false;
+    mode->setCurrentIndex(2);
+    // 2 group states x 2 entity states x 3 isolation states x 3 sources.
+    for (bool groupVisible : {false, true}) {
+        if (!doc.Run(document::SetGroupVisibilityCommand(group.id, groupVisible)).committed) return false;
+        for (bool visible : {false, true}) {
+            if (!doc.Run(document::SetVisibilityCommand({face}, visible ? domain::Visibility::Visible
+                : domain::Visibility::Hidden)).committed) return false;
+            for (int isolate : {0,1,2}) {
+                view.ClearIsolation();
+                if (isolate) {
+                    view.SetSelection(isolate == 1 ? parts : faces);
+                    view.IsolateSelection();
+                }
+                for (const auto src : {wire,part,face}) {
+                    const V2ContactStopInput::Sources sources{{src,{},{}}};
+                    input.SetDisplaySources(sources);
+                    const auto resolved = input.Resolve(sources);
+                    if (!resolved.HasValue()) return false;
+                    input.RememberPreviewTargets(resolved.Value());
+                    const int p = groupVisible && isolate != 2 && src != part;
+                    const int f = visible && isolate != 1 && src != face;
+                    const auto summary = QStringLiteral("候補 %1件（面 %2・部品 %3）").arg(p+f).arg(f).arg(p);
+                    if (!Explain("元面・非表示・局所表示を除外し、部品を1件で表示",
+                        button->isVisible() && button->text().startsWith(summary) && button->isEnabled() == (p+f>0)
+                        && list->count() == p+f && int(resolved.Value().size()) == p+f
+                        && input.PreviewTargetsMatch(sources))) return false;
+                    if (p+f && !button->isChecked()) button->click();
+                    for (int i = 0; i < p+f; ++i) {
+                        const auto& target = resolved.Value()[i];
+                        if (!list->isVisible() || target.face || (target.owner == part ? !p : !f)
+                            || !list->item(i)->text().endsWith(QString::fromStdString(doc.FindEntity(target.owner)->displayName)))
+                            return false;
+                    }
+                }
+            }
+        }
+    }
+    view.ClearIsolation();
+    const V2ContactStopInput::Sources sources{{wire,{},{}}};
+    input.SetDisplaySources(sources);
+    input.RememberPreviewTargets(input.Resolve(sources).Value());
+    view.SetSelection(parts);
+    view.IsolateSelection();
+    if (!Explain("局所表示後は前の2件のまま確定できない", !input.PreviewTargetsMatch(sources))) return false;
+    mode->setCurrentIndex(1);
+    view.ClearIsolation();
+    if (!Explain("指定へ戻すと自動の件数も一覧も消える", !button->isVisible() && !list->isVisible())) return false;
+    input.hide();
+    window.RunCommand("selection.activate");
+    view.SetSelection(faces);
+    view.IsolateSelection();
+    window.RunCommand("part.thicken");
+    auto* stop = window.findChild<QComboBox*>("thickenContactStop");
+    auto* summary = window.findChild<QPushButton*>("thickenContactStopAutoCount");
+    if (!stop || !summary) return false;
+    stop->setCurrentIndex(2);
+    if (!Explain("局所表示で元面だけなら厚みの候補は0件",
+        summary->isVisible() && summary->text().startsWith(QStringLiteral("候補 0件"))
+        && view.ToolPreviewFaceCount() > 0)) return false;
+    const auto before = doc.Revision();
+    view.ClearIsolation();
+    (void)window.ThickenDock().ClickConfirm();
+    QApplication::processEvents();
+    return Explain("局所表示の解除直後に確定しても厚みの古い下見を使わない",
+        doc.Revision() == before && CountParts(window) == 1
+        && summary->text().startsWith(QStringLiteral("候補 1件（面 0・部品 1）")));
+}
+
 [[nodiscard]] bool CaseContactExtrudeAdoptsPartImmediately(V2MainWindow& window)
 {
     using modeling::ExtrudeBooleanMode;
@@ -695,6 +799,9 @@ namespace {
     if (!viewport.AcceptElementPick(selected)) return false;
     viewport.CancelReferencePick();
     stop->setCurrentIndex(2);
+    const auto* summary = window.findChild<QPushButton*>("extrudeContactStopAutoCount");
+    if (!Explain("押し出しの自動候補は6面の立体を1件と数える", summary && summary->isVisible()
+        && summary->text().startsWith(QStringLiteral("候補 1件（面 0・部品 1）")))) return false;
     if (!Explain("自動へ切り替えると指定したフェイスの色が消える",
         !viewport.FaceRoleColorOf(selected.entityId, 1))) return false;
     const auto revision = window.Session().GetDocument().Revision();
@@ -709,6 +816,15 @@ namespace {
         window.Session().GetDocument().Revision() == revision && CountParts(window) == 1)) return false;
     window.ExtrudeDock().TypeDistanceMm(-4.0);
     if (!Explain("下見中は部品を増やさない", CountParts(window) == 1)) return false;
+    viewport.SetSelection(app::SelectAllOfKind(window.Session().GetDocument().Snapshot(), domain::EntityKind::Wire));
+    viewport.IsolateSelection();
+    window.ConfirmExtrude();
+    if (!Explain("局所表示変更直後の押し出しは前の候補で確定しない",
+        CountParts(window) == 1 && summary->text().startsWith(QStringLiteral("候補 0件")))) return false;
+    viewport.ClearIsolation();
+    QApplication::processEvents();
+    if (!Explain("局所表示を解除すると自動候補が元に戻る",
+        summary->text().startsWith(QStringLiteral("候補 1件")))) return false;
     window.ConfirmExtrude();
     const auto retained = window.BooleanTargetShapeFor(cut, target);
     if (!Explain("既存部品の形を再構築せず、確定した立体を描画",
@@ -726,6 +842,7 @@ namespace {
 std::vector<SelfTestCase> ExtrudePromiseCases()
 {
     return {
+        {"HP-STOP-36 自動候補数・一覧・表示切替と元面除外", CaseAutomaticContactList},
         {"面の押し引きをやめても文書が変わらない",
             CaseFacePushPullCancelLeavesDocumentUntouched},
         {"押し出しは1回の取り消しで完全に戻る", CaseExtrudeIsOneUndoStep},

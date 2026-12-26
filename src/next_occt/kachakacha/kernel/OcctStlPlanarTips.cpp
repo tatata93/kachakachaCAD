@@ -83,6 +83,22 @@ bool IsSimplePlane(const TopoDS_Face& face)
     return !wire.More();
 }
 
+// The cap mesher can omit one endpoint of a short segment while the
+// neighbouring prism sides keep both. The threshold only identifies
+// candidates for re-triangulation. It never joins or moves any vertex.
+bool ShortPolygon(const std::vector<TopoDS_Edge>& edges, double deflection)
+{
+    bool shortEdge = false;
+    for (const auto& edge : edges) {
+        if (BRep_Tool::Degenerated(edge) || BRepAdaptor_Curve(edge).GetType() != GeomAbs_Line)
+            return false;
+        const auto a = TopExp::FirstVertex(edge), b = TopExp::LastVertex(edge);
+        if (a.IsNull() || b.IsNull()) return false;
+        if (BRep_Tool::Pnt(a).Distance(BRep_Tool::Pnt(b)) < deflection) shortEdge = true;
+    }
+    return shortEdge;
+}
+
 class AlignedTipContext : public BRepMesh_Context {
 public:
     explicit AlignedTipContext(double deflection) : deflection_(deflection) {}
@@ -102,6 +118,14 @@ public:
 
     const ShapeSet& AlignedFaces() const { return alignedFaces_; }
 
+    bool NeedsCap(const TopoDS_Face& face) const
+    {
+        if (!polygonSizes_.Contains(face)) return true;
+        TopLoc_Location location;
+        const auto mesh = BRep_Tool::Triangulation(face, location);
+        return mesh.IsNull() || mesh->NbNodes() < polygonSizes_.FindFromKey(face);
+    }
+
 private:
     void AlignFace(const TopoDS_Face& face, const ShapeSet& edgeIds)
     {
@@ -109,6 +133,12 @@ private:
         std::vector<TopoDS_Edge> edges;
         for (BRepTools_WireExplorer edge(wire, face); edge.More(); edge.Next())
             edges.push_back(edge.Current());
+
+        if (ShortPolygon(edges, deflection_)) {
+            alignedFaces_.Add(face);
+            polygonSizes_.Add(face, static_cast<int>(edges.size()));
+            return;
+        }
 
         for (std::size_t i = 0; i < edges.size(); ++i) {
             const auto first = TopoDS::Edge(edges[i].Reversed());
@@ -218,6 +248,7 @@ private:
 
     double deflection_;
     ShapeSet alignedFaces_;
+    NCollection_IndexedDataMap<TopoDS_Shape, int, TopTools_ShapeMapHasher> polygonSizes_;
 };
 
 std::vector<gp_Pnt> AdjacentEdgeSamples(const TopoDS_Edge& edge, const TopoDS_Face& cap,
@@ -342,6 +373,7 @@ TopoDS_Shape TessellateStlPlanarTips(const TopoDS_Shape& source, double deflecti
         std::vector<std::pair<TopoDS_Face, occ::handle<Poly_Triangulation>>> replacements;
         for (int i = 1; i <= caps.Extent(); ++i) {
             const auto cap = TopoDS::Face(caps(i).Oriented(TopAbs_FORWARD));
+            if (!context->NeedsCap(cap)) continue;
             auto triangles = TriangulateCap(cap, edgeFaces, refined);
             if (!triangles.IsNull()) replacements.emplace_back(cap, triangles);
         }

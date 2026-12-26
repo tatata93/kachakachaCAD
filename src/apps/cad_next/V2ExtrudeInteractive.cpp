@@ -16,6 +16,7 @@
 
 #include "V2ExtrudeDialog.h"
 #include "V2ExtrudeDock.h"
+#include "V2MaterialPreview.h"
 #include "V2ContactStopInput.h"
 #include "V2StockPanel.h"
 #include "V2ExtrudeInputDistance.h"
@@ -337,7 +338,7 @@ std::vector<std::vector<Vector3>> V2MainWindow::ExtrudePreviewLoops(double dista
     return loops;
 }
 
-//! 下見に敷くうすい面(§8)。**ソリッドを作るときだけ。**
+//! ソリッドの下見。両端面と側面を同じ深度で描く。
 //! ワイヤーしか作らないのに面が見えると、作られないものが見えることになる。
 std::vector<std::vector<Vector3>> V2MainWindow::ExtrudePreviewFaces(double distanceMm) const
 {
@@ -351,14 +352,20 @@ std::vector<std::vector<Vector3>> V2MainWindow::ExtrudePreviewFaces(double dista
         ? std::vector<std::vector<Vector3>>{extrudeOutline_}
         : extrudeOutlines_;
     std::vector<std::vector<Vector3>> faces;
+    v2preview::Paths starts, ends;
     std::size_t at = 0;
     for (std::size_t index = 0; index < outlines.size(); ++index) {
         if (at + 1 >= loops.size() || loops[at].empty() || loops[at + 1].empty()) {
             break;
         }
         const Vector3 offset = loops[at + 1].front() - loops[at].front();
-        const auto swept = kachakacha::v2::app::ExtrudeSweptFaces(loops[at], offset);
-        faces.insert(faces.end(), swept.begin(), swept.end());
+        auto swept = kachakacha::v2::app::ExtrudeSweptFaces(loops[at], offset);
+        if (!swept.empty()) {
+            starts.push_back(loops[at]);
+            ends.push_back(std::move(swept.back()));
+            swept.pop_back();
+            for (auto& side : swept) faces.push_back(std::move(side));
+        }
         // 次の輪郭の元の線まで進む(元・先の 2 本のあとは、2 点だけの側面の線)。
         // 輪郭の折れ線は 1 本の曲線でも 17 点あるので、側面の線と取り違えない。
         at += 2;
@@ -366,6 +373,8 @@ std::vector<std::vector<Vector3>> V2MainWindow::ExtrudePreviewFaces(double dista
             ++at;
         }
     }
+    v2preview::AppendCaps(starts, faces);
+    v2preview::AppendCaps(ends, faces);
     return faces;
 }
 

@@ -7,6 +7,7 @@
 #include "V2SelfTest.h"
 
 #include "V2ExtrudeDock.h"
+#include "V2MaterialPreview.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 
@@ -22,6 +23,8 @@
 #include <QPointF>
 #include <QApplication>
 #include <QEvent>
+#include <QImage>
+#include <QPainter>
 #include <QMouseEvent>
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/modeling/ToolController.h"
@@ -424,9 +427,50 @@ static bool CaseEscapeRetainsExtrudeSettings(V2MainWindow& window)
         CountOfKind(window, kachakacha::v2::domain::EntityKind::Part) == 1);
 }
 
+static bool CaseOpaqueMaterialPreview(V2MainWindow&)
+{
+    using namespace v2preview;
+    // Concave profile with a counter and an island. Its rear edge must
+    // disappear over stock without obscuring either empty region.
+    const Paths loops{
+        {{-8,-7,0},{8,-7,0},{8,2,0},{4,2,0},{4,7,0},{-8,7,0},{-8,-7,0}},
+        {{-3,-3,0},{3,-3,0},{3,3,0},{-3,3,0},{-3,-3,0}},
+        {{-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0},{-1,-1,0}}
+    };
+    Paths faces;
+    AppendCaps(loops, faces);
+    for (int k = 0; k < 20; ++k) {
+        const double sign = k % 2 ? -1. : 1.;
+        const auto forward = geometry::Normalized(Point{.03 * (k - 10), .1 * (k % 3), sign});
+        const auto map = geometry::MakeOrthographicMapping({}, forward, {0,1,0},
+            22. + k % 5, 320, 280);
+        const Paths edges{{Point{-7,0,0} + forward, Point{-4,0,0} + forward}};
+        const auto render = [&](QRgb background, const Paths& lines) {
+            QImage image(320, 280, QImage::Format_ARGB32);
+            image.fill(background);
+            QPainter painter(&image);
+            DrawMaterial(painter, map, forward, lines, faces);
+            painter.end();
+            return image;
+        };
+        const auto dark = render(qRgb(0,0,0), edges);
+        const auto light = render(qRgb(255,255,255), {});
+        const auto solid = [&](Point point) {
+            const auto p = map.Project(point);
+            return p && dark.pixel(int(p->x), int(p->y)) == light.pixel(int(p->x), int(p->y));
+        };
+        if (!Explain("下見の手前は不透明で、窓穴と切欠きは背景を残す",
+            solid({-5,0,0}) && solid({0,0,0}) && !solid({2,0,0}) && !solid({6,4,0}))) return false;
+        if (!Explain("手前の面を通して裏側の線を描かない",
+            dark == render(qRgb(0,0,0), {}))) return false;
+    }
+    return true;
+}
+
 std::vector<SelfTestCase> PartPanelCases()
 {
     return {
+        {"HP-PA-10 不透明な下見の穴・切欠き・裏側の線を正逆20視点で検査", CaseOpaqueMaterialPreview},
         {"HP-PA-09 solid face terminal offset undo save",CaseSolidFaceTerminalOffset},
         {"HP-PA-08 direct surface stop and negative offset survive save", CaseExtrudeDirectStopOffset},
         {"HP-PA-07 Esc retains extrude settings and next profile can commit", CaseEscapeRetainsExtrudeSettings},

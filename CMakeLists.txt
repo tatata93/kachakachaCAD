@@ -1394,6 +1394,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2HoverEditTool.cpp
         src/apps/cad_next/V2LoopFacesDock.cpp
         src/apps/cad_next/V2ToolPreviewFaces.cpp
+        src/apps/cad_next/V2MaterialPreview.cpp
         src/apps/cad_next/V2GpuRenderer.cpp
         src/apps/cad_next/V2GpuImages.cpp
           src/apps/cad_next/V2NativeCanvas.cpp

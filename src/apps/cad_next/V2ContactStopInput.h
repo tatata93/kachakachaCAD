@@ -7,8 +7,11 @@
 #include <utility>
 
 class QComboBox;
+class QListWidget;
+class QPushButton;
 class V2MainWindow;
 class V2RoleInput;
+class V2Viewport;
 
 class V2ContactStopInput final : public QWidget {
 public:
@@ -30,6 +33,7 @@ public:
     [[nodiscard]] kachakacha::v2::base::Diagnostic NameDiagnosticStops(
         kachakacha::v2::base::Diagnostic diagnostic) const;
     void RememberPreviewTargets(const Targets& targets);
+    static void VisibilityChanged(V2Viewport& viewport);
     [[nodiscard]] bool PreviewTargetsMatch(const Sources& sources) const;
     [[nodiscard]] kachakacha::v2::base::EntityId AddFixedPart(
         kachakacha::v2::modeling::KernelShapeHandle handle, const char* name);
@@ -39,6 +43,8 @@ private:
     void AcceptPick(const std::optional<kachakacha::v2::app::PickCandidate>& pick);
     void Refresh();
     void RefreshFaceRoles();
+    void UpdateAutomaticList(const Targets& targets);
+    void ClearAutomaticList();
     void Changed();
     [[nodiscard]] kachakacha::v2::modeling::KernelShapeHandle Shape(
         kachakacha::v2::base::EntityId id) const;
@@ -46,6 +52,10 @@ private:
     V2MainWindow& window_;
     QComboBox* mode_ = nullptr;
     V2RoleInput* role_ = nullptr;
+    QPushButton* summary_ = nullptr;
+    QListWidget* candidates_ = nullptr;
+    Sources automaticSources_;
+    bool watchingVisibility_ = false;
     std::vector<Reference> picks_;
     std::vector<std::pair<kachakacha::v2::base::EntityId, std::optional<std::size_t>>> displaySources_;
     Targets previewTargets_;

@@ -1,4 +1,5 @@
 #include "V2Viewport.h"
+#include "V2ContactStopInput.h"
 #include "V2RenderSelection.h"
 #include "V2QuickDisplayControls.h"
 #include "kachakacha/app/GroupTree.h"
@@ -66,6 +67,7 @@ void V2Viewport::IncludeInIsolation(const std::vector<base::EntityId>& entities)
 }
 
 void V2Viewport::ApplyVisibilityFilter() {
+    V2ContactStopInput::VisibilityChanged(*this);
     if(!PlaneWireDisplayActive(*this)&&!sectionView_&&!IsolationActive()&&!display_.selectionOnly){session_->SetSnapEntityFilter({});return;}
     QPointer<V2Viewport> alive(this);
     std::unordered_set<base::EntityId> blocked,section;

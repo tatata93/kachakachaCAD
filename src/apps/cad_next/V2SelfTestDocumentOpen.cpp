@@ -138,6 +138,50 @@ bool Cancel(V2MainWindow& w){return ExerciseStop(w,0);}
 bool Crash(V2MainWindow& w){return ExerciseStop(w,1);}
 bool Failure(V2MainWindow& w){return ExerciseStop(w,2);}
 bool Unsupported(V2MainWindow& w){return ExerciseStop(w,3);}
+bool PortableTitles(V2MainWindow& w)
+{
+    QTemporaryDir folder;
+    if (!folder.isValid() || !w.ApplyManualState(QStringLiteral("select"))) return false;
+    auto original = V2DocumentOpen::FileForSave(w);
+    original.metadata.author = "author";
+    original.metadata.description = "description";
+    original.sideEntries.push_back({"extras/a.txt", "do not change"});
+    struct TitleCase { QString title; bool replace; };
+    const TitleCase inputs[] = {
+        {"", true}, {"C:/old/file.kcd2", true}, {"d:\\nested\\name.kcd2", true},
+        {"//server/share/file.KCD2", true}, {"\\\\server\\share\\file.kcd2", true},
+        {"/tmp/sub/file.kcd2", true}, {"C:/日本語/外板.kcd2", true},
+        {"E:\\a b/c d.KcD2", true}, {"\\\\?\\C:\\old\\body.kcd2", true},
+        {"\\\\?\\UNC\\server\\folder\\name.kcd2", true}, {"/drawing.kcd2", true},
+        {"組立 1/80", false}, {"A/B.kcd2", false}, {"original.kcd2", false},
+        {"車体内側", false}, {"C:/chapter 1", false}, {"https://test.invalid/a.kcd2", false},
+        {"file.kcd2 (試作)", false}, {"A:part.kcd2", false}, {" /text.kcd2", false},
+        {"Section / 表題", false}, {"\\notes\\plan", false}
+    };
+    int n = 0;
+    for (const auto& input : inputs) {
+        original.metadata.title = input.title.toStdString();
+        const auto source = folder.filePath(QStringLiteral("in%1.kcd2").arg(++n));
+        const auto name = QStringLiteral("図面 %1.kcd2").arg(n);
+        const auto path = folder.filePath(name);
+        if (!Write(source, original) || !w.OpenDocumentFile(source)) return false;
+        const auto before = io::ReadWholeFile(source.toStdString());
+        w.SetPathChooser([path](bool) { return path; });
+        w.RunCommand("file.save_as");
+        w.SetPathChooser([](bool) { return QString(); });
+        const auto after = io::ReadWholeFile(source.toStdString());
+        const auto copy = io::ReadWholeFile(path.toStdString());
+        if (!before.HasValue() || !after.HasValue() || before.Value() != after.Value() || !copy.HasValue()) return false;
+        const auto saved = io::LoadDocument(copy.Value());
+        auto expected = original;
+        if (input.replace) expected.metadata.title = name.toStdString();
+        if (!Explain("Save As writes a portable default and preserves custom titles, content and extras",
+            saved.HasValue() && io::WriteDocumentJson(saved.Value()) == io::WriteDocumentJson(expected)
+            && saved.Value().sideEntries.size() == 1 && saved.Value().sideEntries.front().data == "do not change"))
+            return false;
+    }
+    return true;
+}
 bool Metadata(V2MainWindow& w) {
     QTemporaryDir temp;if(!temp.isValid()||!w.ApplyManualState(QStringLiteral("select")))return false;
     auto file=V2DocumentOpen::FileForSave(w);file.metadata={"saved title","saved author","saved description"};
@@ -800,6 +844,7 @@ std::vector<SelfTestCase> DocumentOpenCases(){std::vector<SelfTestCase> cases{
     {"HP-OPEN-02 crashed rebuild preserves document path and permits retry",Crash},
     {"HP-OPEN-03 invalid rebuilt geometry preserves original document",Failure},
     {"HP-OPEN-04 prepared open preserves metadata and unknown archive entries",Metadata},
+    {"HP-OPEN-PORTABLE Save As omits folders from default titles across platforms",PortableTitles},
     {"HP-OPEN-05 unsupported warped history preserves the old document",Unsupported},
     {"HP-OPEN-06 saved native cache, invalidation and corruption recovery",Cache},
     {"HP-OPEN-07 hidden native shapes mesh on first visibility",HiddenMesh},

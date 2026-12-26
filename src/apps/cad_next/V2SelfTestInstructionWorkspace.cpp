@@ -109,6 +109,36 @@ bool InstructionWorkspaceWorkflow(V2MainWindow& window)
     V2InstructionMode::SetPathChooser(window,[](bool){return QString();});window.SetMode(app::UiMode::Part);
     return Explain("instruction workflow does not modify CAD",window.Session().GetDocument().Revision()==revision);
 }
+namespace {
+bool CheckKindFilters(V2MainWindow& window, QListWidget* list)
+{
+    auto* search = Visible<QLineEdit>(window, "instructionPartSearch");
+    if (!search || list->count() != 130) return false;
+    const auto name = list->item(0)->text().section(QStringLiteral("］"), 1);
+    if (name != "Line" && name != "Circle") return false;
+    struct Filter { QString text; int visible; };
+    const Filter filters[] = {
+        {"［立体］", 64}, {"［面］", 64}, {"［ワイヤー］", 2}, {"［", 130},
+        {"立体", 64}, {"面", 64}, {"ワイヤー", 2}, {"［立体］" + name, 64},
+        {"［面］" + name, 64}, {"［ワイヤー］" + name, 1}, {"［ワイヤー］LINE", 1},
+        {"［ワイヤー］circle", 1}, {name, 129}, {name.toUpper(), 129},
+        {"］" + name, 129}, {"［面］なし", 0}, {"［立体］なし", 0},
+        {"［ワイヤー］なし", 0}, {"］", 130}, {"", 130}
+    };
+    for (const auto& filter : filters) {
+        search->setText(filter.text);
+        int shown = 0;
+        for (int i = 0; i < list->count(); ++i) {
+            const auto* item = list->item(i);
+            shown += !item->isHidden();
+            if (item->text() != item->toolTip() || item->checkState() != (i < 128 ? Qt::Checked : Qt::Unchecked))
+                return false;
+        }
+        if (!Explain("kind and name searches keep original check states", shown == filter.visible)) return false;
+    }
+    return true;
+}
+}
 bool InstructionCaptureWorkflow(V2MainWindow& window)
 {
     window.SetMode(app::UiMode::Part);window.RunCommand("file.new");
@@ -144,10 +174,12 @@ bool InstructionCaptureWorkflow(V2MainWindow& window)
     std::vector<V2Viewport::ShapeView> many;
     modeling::MeshTriangle triangle;triangle.points={geometry::Vector3{0,0,0},geometry::Vector3{1,0,0},geometry::Vector3{0,1,0}};
     const auto entity=window.Session().Scene().curves.front().entityId;
-    for(int i=0;i<128;++i){V2Viewport::ShapeView shape;shape.entityId=entity;shape.mesh.triangles.push_back(triangle);many.push_back(shape);}
+    for(int i=0;i<128;++i){V2Viewport::ShapeView shape;shape.entityId=entity;shape.surface=i%2!=0;shape.mesh.triangles.push_back(triangle);many.push_back(shape);}
     window.Viewport().SetShapeViews(std::move(many));mode->Capture();list=Visible<QListWidget>(window,"instructionModelParts");
-    if(!Explain("128 surfaces plus wires can enter candidate selection",list&&list->count()==130))return false;
+    if(!Explain("mixed same-name shapes and wires can be distinguished",list&&CheckKindFilters(window,list)))return false;
     mode->AcceptParts();
+    for (const auto& asset : mode->Snapshot()["assets"].toArray())
+        if (asset.toObject()["name"].toString().startsWith(QStringLiteral("［"))) return false;
     if(!Explain("candidate count does not prevent selecting 128 surfaces",mode->Snapshot()["pages"].toArray()[0].toObject()["parts"].toArray().size()==128))return false;
     if(!mode->Save(cleanup.path)||!mode->Load(cleanup.path))return false;window.Viewport().SetShapeViews({});
     window.ApplyTheme(UiTheme::Windows95);

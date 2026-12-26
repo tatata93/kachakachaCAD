@@ -44,6 +44,21 @@ using NativeTransfers = std::map<std::string, std::string>;
 using ShapeResult = base::Result<modeling::KernelShapeHandle>;
 using RestoreResult = base::Result<bool>;
 
+// Older saves copied the entire destination path into an empty title.
+// Recognize either separator even when a drawing moved between platforms.
+std::string DrawingTitle(const std::string& stored, const QString& destination)
+{
+    if (destination.isEmpty()) return stored;
+    const auto normalized = [](QString path) { return path.replace('\\', '/'); };
+    if (!stored.empty()) {
+        const auto title = normalized(QString::fromStdString(stored));
+        const bool drive = title.size() >= 3 && title.front().isLetter() && title.mid(1, 2) == ":/";
+        if ((!drive && !title.startsWith('/')) || !title.endsWith(".kcd2", Qt::CaseInsensitive))
+            return stored;
+    }
+    return normalized(destination).section('/', -1).toStdString();
+}
+
 constexpr char kDocumentGridKey[] = "kachakacha.grid";
 thread_local std::function<void()> foregroundRestoreObserver;
 
@@ -303,7 +318,7 @@ std::string V2DocumentOpen::NativeArchivePath(const QString& path)
 kachakacha::v2::io::DocumentFile V2DocumentOpen::FileForSave(V2MainWindow& window, const QString& titleIfEmpty) {
     const auto* state=State(window,false);auto file=state?state->extras_:kachakacha::v2::io::DocumentFile{};
     file.snapshot=window.session_->GetDocument().Snapshot();
-    if (file.metadata.title.empty()) file.metadata.title = titleIfEmpty.toStdString();
+    file.metadata.title = DrawingTitle(file.metadata.title, titleIfEmpty);
     const auto choice = window.CurrentGridChoice();
     const auto defaultPlane = app::OriginPlaneId(file.snapshot, modeling::StandardPlaneKind::XY);
     const bool onTop = DocumentGridOnTop(window);

@@ -81,6 +81,8 @@ private:
     std::vector<InstructionPage> scenes_;
     std::vector<InstructionSheet> sheets_;
     InstructionPage source_;
+    // Original drawing edges while the model picker previews a simplified illustration.
+    std::vector<decltype(InstructionAsset::mesh.edges)> pickerEdges_;
     int current_=0;
     int currentSheet_=0;
     bool layoutEditing_=false;

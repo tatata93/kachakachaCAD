@@ -9,6 +9,8 @@
 #include <QWidget>
 #include "V2SelfTest.h"
 #include "V2InstructionMode.h"
+#include "V2InstructionContours.h"
+#include <QCheckBox>
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include <QApplication>
@@ -47,7 +49,44 @@ bool HiddenLines(){
     asset->mesh.edges={{{-.5,0,2},{.5,0,2}}};const auto shown=view.Render({300,300});
     return Explain("front edge remains",qGray(shown.pixel(150,150))<200);
 }
+bool IllustrationEdges()
+{
+    using namespace kachakacha::v2;
+    using geometry::Vector3;
+    using modeling::MeshTriangle;
+    for (double angle : {0., 1., 2.99, 3., 3.01, 15., 90., 180.}) {
+        const double r = angle * std::acos(-1.) / 180.;
+        for (double length : {.1, 1., 23.5}) {
+            modeling::ShapeMesh mesh;
+            const Vector3 a{0,0,0}, b{length,0,0}, c{0,length,0};
+            const Vector3 d{0,-length*std::cos(r),length*std::sin(r)};
+            mesh.triangles = {MeshTriangle{{a,b,c}}, MeshTriangle{{b,a,d}}};
+            // Both directions, an open edge, a polyline and an independent wire.
+            mesh.edges = {{a,b},{b,a},{b,c},{a,b,c},{a,{length,0,1.e-9}}};
+            const auto original = mesh.edges;
+            const auto kept = instruction_detail::VisibleCreases(mesh);
+            const auto first = original.begin() + (angle < 3. ? 2 : 0);
+            if (!Explain("preserve crease threshold, open rim and nearby wire",
+                         kept == instruction_detail::Edges(first, original.end()) && mesh.edges == original))
+                return false;
+            mesh.triangles.push_back(MeshTriangle{{a,b,{1,1,1}}});
+            if (!Explain("branch is never hidden", instruction_detail::VisibleCreases(mesh) == original)) return false;
+            mesh.triangles.clear();
+            if (!Explain("wire-only model is unchanged", instruction_detail::VisibleCreases(mesh) == original)) return false;
+        }
+    }
+    return true;
+}
+
+template<class T>
+T* VisiblePicker(V2MainWindow& window, const char* name)
+{
+    for (auto* item : window.findChildren<T*>(name)) if (item->isVisible()) return item;
+    return nullptr;
+}
+
 bool Instructions(V2MainWindow& window){
+    if (!IllustrationEdges()) return false;
     if(!HiddenLines())return false;
     if(!MakeCurvedGuideSurface(window))return false;window.resize(1400,900);QTemporaryDir folder;
     const auto modelPath=folder.filePath("source.kcd2");window.SetPathChooser([modelPath](bool){return modelPath;});window.RunCommand("file.save_as");window.SetPathChooser([](bool){return QString();});
@@ -55,11 +94,24 @@ bool Instructions(V2MainWindow& window){
     const auto revision=window.Session().GetDocument().Revision();window.SetMode(app::UiMode::Instructions);QApplication::processEvents();
     V2InstructionMode* mode=nullptr;for(auto* child:window.centralWidget()->children())if(auto* m=dynamic_cast<V2InstructionMode*>(child))mode=m;
     if(!Explain("instruction workspace replaces viewport",mode&&mode->isVisible()&&!window.Viewport().isVisible()))return false;
-    window.RunCommand("instructions.capture");auto* list=window.findChild<QListWidget*>("instructionModelParts");
+    window.RunCommand("instructions.capture");
+    auto* seams = VisiblePicker<QCheckBox>(window, "instructionHideShallowSeams");
+    if (!Explain("seams are initially visible", seams && seams->isVisible() && !seams->isChecked())) return false;
+    seams->click();
+    window.SetMode(app::UiMode::Part);
+    window.SetMode(app::UiMode::Instructions);
+    QApplication::processEvents();
+    seams = VisiblePicker<QCheckBox>(window, "instructionHideShallowSeams");
+    if (!Explain("retain seam choice for the same picker", seams && seams->isChecked())) return false;
+    seams->click();
+    auto* list = VisiblePicker<QListWidget>(window, "instructionModelParts");
     if(!Explain("model then part selection",list&&list->count()>0&&mode->Snapshot()["pages"].toArray()[0].toObject()["parts"].toArray().isEmpty()))return false;
     for(int i=0;i<list->count();++i)list->item(i)->setCheckState(Qt::Unchecked);mode->AcceptParts();
     if(!Explain("empty selection refused",mode->Snapshot()["pages"].toArray()[0].toObject()["parts"].toArray().isEmpty()))return false;
-    if(!Explain("choose another model file",mode->ReadModel(modelPath)))return false;list=window.findChild<QListWidget*>("instructionModelParts");
+    if(!Explain("choose another model file",mode->ReadModel(modelPath)))return false;
+    list = VisiblePicker<QListWidget>(window, "instructionModelParts");
+    seams = VisiblePicker<QCheckBox>(window, "instructionHideShallowSeams");
+    if (!Explain("fresh import restores the full drawing", list && seams && !seams->isChecked())) return false;
     list->item(0)->setCheckState(Qt::Checked);mode->AcceptParts();QApplication::processEvents();
     if(!Explain("only chosen part added",mode->Snapshot()["pages"].toArray()[0].toObject()["parts"].toArray().size()==1))return false;
     auto* view=dynamic_cast<V2InstructionScene*>(mode->findChild<QWidget*>("instructionCanvas3d"));if(!view)return false;

@@ -51,6 +51,18 @@ bool InstructionBrowserWorkflow(V2MainWindow& w)
     QEventLoop loop;QTimer::singleShot(150,&loop,&QEventLoop::quit);loop.exec();
     if(!Explain("visible scenes have generated thumbnails",!list->item(0)->icon().isNull()&&!list->item(1)->icon().isNull()))return false;
     auto* place=Shown<QPushButton>(w,"instructionBrowserPlace");if(!place)return false;place->click();
+    auto* source = Shown<QComboBox>(w, "instructionSceneSource");
+    if (!source) return false;
+    source->setFocus();
+    for (int row : {1, 0}) {
+        QKeyEvent step(QEvent::KeyPress, row ? Qt::Key_Down : Qt::Key_Up, Qt::NoModifier);
+        QApplication::sendEvent(source, &step);
+        QApplication::processEvents();
+        if (!Explain("scene source retains keyboard input and matches browser",
+                     Shown<QComboBox>(w, "instructionSceneSource") == source
+                     && source->currentIndex() == row && list->currentRow() == row
+                     && mode->Snapshot()["current"] == row && PaperItems(*mode).isEmpty())) return false;
+    }
     auto* paper=dynamic_cast<V2InstructionSheetView*>(w.findChild<QWidget*>("instructionPaperCanvas"));if(!paper)return false;
     ClickBrowser(paper,paper->ToScreen({20,20}));
     if(!Explain("left scene places a 3D reference on paper",PaperItems(*mode).size()==1&&PaperItems(*mode)[0].toObject()["sceneId"]==first))return false;

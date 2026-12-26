@@ -85,7 +85,20 @@ void V2InstructionMode::ChooseBrowserScene(int index,bool place)
     if(!place&&layoutEditing_&&activeTool_!="place_scene"){
         if(!CommitSelectedText())return;current_=index;RefreshSceneBrowser();return;
     }
-    if(layoutEditing_&&activeTool_=="place_scene"&&pendingItem_.sceneId==scenes_[index].id)return;
+    if(layoutEditing_ && activeTool_=="place_scene") {
+        if (pendingItem_.sceneId == scenes_[index].id) return;
+        // Keep the focused combo alive across consecutive arrow keys. Rebuilding
+        // the settings panel on every step used to stop navigation after one row.
+        current_ = index;
+        pendingItem_.sceneId = scenes_[index].id;
+        if (auto* box = settings_ ? settings_->findChild<QComboBox*>("instructionSceneSource") : nullptr) {
+            const QSignalBlocker blocked(box);
+            box->setCurrentIndex(index);
+        }
+        sheetView_->SetTool(activeTool_, pendingItem_);
+        RefreshSceneBrowser();
+        return;
+    }
     CancelInput();current_=index;Command("instructions.place_scene");
 }
 void V2InstructionMode::SyncBrowserVisibility(bool active)

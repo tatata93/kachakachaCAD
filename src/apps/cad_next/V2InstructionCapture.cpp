@@ -2,6 +2,8 @@
 #include <QUuid>
 #include <QWidget>
 #include "V2InstructionMode.h"
+#include "V2InstructionContours.h"
+#include <QCheckBox>
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "V2OperationPanelHost.h"
@@ -51,6 +53,7 @@ bool V2InstructionMode::Collect(V2MainWindow& model){
         kachakacha::v2::modeling::RefreshBounds(asset->mesh);candidate.parts.push_back({QUuid::createUuid(),asset,{}, {},!hasFaces});
     }
     if(candidate.parts.empty()){if(hint_)hint_->setText(QStringLiteral("モデルに表示可能な部品・面がありません。"));return false;}
+    pickerEdges_.clear();
     source_=std::move(candidate);sourceChecks_.clear();for(const auto& part:source_.parts)sourceChecks_.push_back(part.visible);sourceRow_=-1;choosing_=true;view_->SetPage(&source_);view_->SetTool("pick");view_->Fit();ShowModelPicker();return true;
 }
 void V2InstructionMode::Capture(){Collect(window_);}
@@ -64,6 +67,28 @@ void V2InstructionMode::ShowModelPicker(){
     hint_=new QLabel(QStringLiteral("使用する部品にチェックを入れ、3Dで確認して「この場面に配置」。一覧の行を押すと対応部品を強調します。"),panel);hint_->setWordWrap(true);layout->addWidget(hint_);
     auto* search=new QLineEdit(panel);search->setObjectName("instructionPartSearch");search->setPlaceholderText(QStringLiteral("部品名で絞り込み"));layout->addWidget(search);
     auto* count=new QLabel(panel);count->setObjectName("instructionPartCount");layout->addWidget(count);
+    if (std::any_of(source_.parts.begin(), source_.parts.end(), [](const auto& part) {
+        return !part.asset->mesh.triangles.empty() && !part.asset->mesh.edges.empty();
+    })) {
+        auto* seams = new QCheckBox(QStringLiteral("3°未満の面の境目を省く"), panel);
+        seams->setObjectName("instructionHideShallowSeams");
+        seams->setToolTip(QStringLiteral("今回取り込む図だけに適用します。浅い折り線を示すときはオフにしてください。"));
+        seams->setChecked(!pickerEdges_.empty());
+        layout->addWidget(seams);
+        connect(seams, &QCheckBox::toggled, this, [this, panel](bool hide) {
+            if (!choosing_ || settings_ != panel || hide == !pickerEdges_.empty()) return;
+            if (hide) pickerEdges_.resize(source_.parts.size());
+            for (std::size_t i = 0; i < source_.parts.size(); ++i) {
+                auto& asset = *source_.parts[i].asset;
+                if (asset.mesh.triangles.empty()) continue;
+                if (hide) pickerEdges_[i] = instruction_detail::VisibleCreases(asset.mesh);
+                asset.mesh.edges.swap(pickerEdges_[i]);
+                asset.encoded = {};
+            }
+            if (!hide) pickerEdges_.clear();
+            view_->Refresh();
+        });
+    }
     auto* list=new QListWidget(panel);partList_=list;list->setObjectName("instructionModelParts");layout->addWidget(list,1);
     for(std::size_t i=0;i<source_.parts.size();++i){auto* item=new QListWidgetItem(source_.parts[i].asset->name,list);item->setFlags(item->flags()|Qt::ItemIsUserCheckable);item->setCheckState(sourceChecks_[i]?Qt::Checked:Qt::Unchecked);}
     list->setCurrentRow(sourceRow_);
@@ -82,7 +107,7 @@ void V2InstructionMode::ShowModelPicker(){
     auto* all=new QPushButton(QStringLiteral("モデル全体を3D表示"),panel);layout->addWidget(all);
     connect(all,&QPushButton::clicked,this,[this]{for(auto& p:source_.parts)p.visible=true;view_->Refresh();});
     auto* accept=new QPushButton(QStringLiteral("この場面に配置"),panel);accept->setObjectName("instructionAcceptParts");layout->addWidget(accept);connect(accept,&QPushButton::clicked,this,[this]{AcceptParts();});
-    auto* cancel=new QPushButton(QStringLiteral("取消"),panel);layout->addWidget(cancel);connect(cancel,&QPushButton::clicked,this,[this]{ShowPage(current_);});
+    auto* cancel=new QPushButton(QStringLiteral("取消"),panel);layout->addWidget(cancel);connect(cancel,&QPushButton::clicked,this,[this]{pickerEdges_.clear();ShowPage(current_);});
     window_.OperationHost().ShowTemporaryPage(panel,QStringLiteral("説明書 — 使用する部品を選択"));
     RefreshSceneBrowser();
 }
@@ -95,6 +120,7 @@ void V2InstructionMode::AcceptParts(){
     const auto count=[&](const InstructionPart& p){if(!seen.contains(p.asset->id)){seen.insert(p.asset->id);triangles+=p.asset->mesh.triangles.size();}};
     for(const auto& page:scenes_)for(const auto& p:page.parts)count(p);for(const auto& p:chosen)count(p);
     if(triangles>500000){hint_->setText(QStringLiteral("説明書全体の表示形状が50万三角形を超えます。説明書を分けてください。"));return;}
+    pickerEdges_.clear();
     before_=Snapshot();auto& page=scenes_[current_];page.parts.insert(page.parts.end(),chosen.begin(),chosen.end());
     ShowPage(current_);view_->SetSelected(int(page.parts.size()-chosen.size()));ShowSettings();view_->Fit();Remember();
 }

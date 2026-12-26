@@ -7,6 +7,8 @@
 #include "V2GeometryJob.h"
 #include "V2EntityTree.h"
 #include "V2ParameterDock.h"
+#include "V2InstructionSheet.h"
+#include <QInputMethodEvent>
 #include "V2DocumentTiming.h"
 #include "kachakacha/app/Ribbon.h"
 #include "kachakacha/app/GuideTableBuild.h"
@@ -770,6 +772,21 @@ struct Replay {
         if(op=="viewport_gesture")return ViewportGesture(step);
         if(op=="output_orbit")return OutputOrbit(step);
         if(op=="file_dialog")return FileDialog(step);
+        if(op=="instruction_position") {
+            auto* sheet=dynamic_cast<V2InstructionSheetView*>(w.findChild<QWidget*>("instructionPaperCanvas"));
+            if(!sheet || !sheet->isVisible() || !step["xMm"].isDouble() || !step["yMm"].isDouble()) return false;
+            return Mouse(*sheet,sheet->ToScreen({step["xMm"].toDouble(),step["yMm"].toDouble()}));
+        }
+        if(op=="instruction_text") {
+            auto* input=dynamic_cast<QPlainTextEdit*>(Field({{"widget","instructionText"}}));
+            if(!input || !input->isVisible() || !input->isEnabled() || input->isReadOnly()) return false;
+            input->setFocus();
+            input->selectAll();
+            QInputMethodEvent ime;
+            ime.setCommitString(step["value"].toString());
+            QApplication::sendEvent(input,&ime);
+            return input->toPlainText()==step["value"].toString();
+        }
         if(op=="viewport_click"){
             auto& view=w.Viewport();
             return Mouse(view,{view.width()*step["x"].toDouble(),view.height()*step["y"].toDouble()});

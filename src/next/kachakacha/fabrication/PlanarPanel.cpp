@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
+#include <utility>
 
 namespace kachakacha::v2::fabrication {
 namespace {
@@ -14,6 +16,50 @@ using base::Result;
 using geometry::CurveSegment;
 using geometry::Point2;
 using geometry::Vector3;
+
+// Keep every shared station, even if both sides of a junction happen to be
+// collinear. Numbering, correspondence and fold geometry stay on the source panel.
+using Station = std::pair<double, double>;
+[[nodiscard]] std::set<Station> CuttingJunctions(const PatternPanel& panel)
+{
+    std::set<Station> seen, keep;
+    const auto record = [&](const std::vector<Point2>& loop) {
+        for (const auto& p : loop) {
+            if (!std::isfinite(p.u) || !std::isfinite(p.v)) continue;
+            if (!seen.emplace(p.u, p.v).second) keep.emplace(p.u, p.v);
+        }
+    };
+    record(panel.outline);
+    for (const auto& opening : panel.openings) record(opening);
+    for (const auto& fold : panel.folds) record(fold.path);
+    for (const auto& cut : panel.reliefCuts) record(cut);
+    for (const auto& mate : panel.mates) record(mate.path);
+    return keep;
+}
+
+// Test all stations against the same initial line. Testing only consecutive
+// triples would let a long, gently curving edge accumulate a change of heading.
+[[nodiscard]] std::size_t StraightEnd(const std::vector<Point2>& loop, std::size_t first,
+    const std::set<Station>& junctions)
+{
+    auto end = first + 1;
+    const double du = loop[end].u - loop[first].u, dv = loop[end].v - loop[first].v;
+    const double length = std::hypot(du, dv);
+    if (!(length > 0) || !std::isfinite(length)) return end;
+    // Roundoff on developed coordinates only, independent of drawing snap and join settings.
+    constexpr double roundoffMm = 1.e-12;
+    while (end < loop.size()) {
+        const auto& current = loop[end];
+        // Include the implicit closing edge without moving the loop's first station.
+        const auto& next = end + 1 == loop.size() ? loop.front() : loop[end + 1];
+        if (junctions.contains({current.u, current.v})) break;
+        const double advance = du * (next.u - current.u) + dv * (next.v - current.v);
+        const double cross = du * (next.v - loop[first].v) - dv * (next.u - loop[first].u);
+        if (!(advance > 0 && std::abs(cross) <= roundoffMm * length)) break;
+        ++end;
+    }
+    return end;
+}
 
 //! 線をぜんぶ点にする。平らかどうかも、2Dへ落とすのもこの点で決める。
 [[nodiscard]] std::vector<Vector3> SampleAll(const std::vector<CurveSegment>& curves,
@@ -147,23 +193,20 @@ Result<std::vector<exporters::PatternCurve>> PlacePanelCurves(const PatternPanel
             point.u * sine + point.v * cosine + placement.translationMm.v, 0.0};
     };
     std::vector<exporters::PatternCurve> curves;
+    const auto junctions = CuttingJunctions(panel);
     const auto addLoop = [&](const std::vector<Point2>& loop, exporters::PatternLine layer) {
-        for (std::size_t index = 0; index + 1 < loop.size(); ++index) {
-            const auto line = CurveSegment::MakeLine(place(loop[index]),
-                place(loop[index + 1]));
+        if (loop.size() < 2) return;
+        const std::size_t limit = loop.size() == 2 ? 1 : loop.size();
+        for (std::size_t index = 0; index < limit;) {
+            const auto end = StraightEnd(loop, index, junctions);
+            const auto& next = end == loop.size() ? loop.front() : loop[end];
+            const auto line = CurveSegment::MakeLine(place(loop[index]), place(next));
+            index = end;
             if (!line.HasValue()) {
                 continue; // 長さ0の辺は捨てる。切る線にならない。
             }
             curves.push_back(exporters::PatternCurve{layer, line.Value(), false,
                 panel.panelId});
-        }
-        // 閉じる。閉じないと切り抜けない。
-        if (loop.size() >= 3) {
-            const auto line = CurveSegment::MakeLine(place(loop.back()), place(loop.front()));
-            if (line.HasValue()) {
-                curves.push_back(exporters::PatternCurve{layer, line.Value(), false,
-                    panel.panelId});
-            }
         }
     };
     addLoop(panel.outline, exporters::PatternLine::Outline);

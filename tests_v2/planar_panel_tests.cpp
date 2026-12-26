@@ -2,6 +2,7 @@
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/fabrication/PlanarPanel.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
@@ -406,6 +407,88 @@ KACHA_V2_TEST(planar_panel, 平面から外れた折り線は断る)
     request.foldIsMountain.push_back(true);
     const auto refused = BuildPlanarPanel(request, kTolerance);
     Require(!refused.HasValue(), "断る");
+}
+
+KACHA_V2_TEST(planar_panel, 展開腰板の標本は四辺に戻し加工位置と窓を守る)
+{
+    using kachakacha::v2::exporters::PatternLine;
+    using kachakacha::v2::fabrication::FoldSense;
+    using kachakacha::v2::geometry::Point2;
+    for (int divisions : {8, 24, 64, 96, 192}) {
+        for (int mode = 0; mode < 4; ++mode) {
+            PatternPanel panel;
+            panel.panelId = "腰板";
+            const double width = 24.0 + (divisions - 96) / 16.0;
+            const double height = 11.7;
+            const auto makeLoop = [&](double u, double v, double w, double h) {
+                std::vector<Point2> points;
+                for (int i = 0; i <= divisions; ++i) points.push_back({u + w * i / divisions, v});
+                for (int i = divisions; i >= 0; --i) points.push_back({u + w * i / divisions, v + h});
+                return points;
+            };
+            panel.outline = makeLoop(0, 0, width, height);
+            if (mode > 0) {
+                panel.openings.push_back(makeLoop(1, 2, 5, 4));
+                panel.openings.front().push_back({1, 4}); // 内周の最後から始点へ続く直線
+            }
+            if (mode > 1) {
+                panel.openings.push_back(makeLoop(10, 2, 4, 4));
+                panel.folds.push_back({"山", {{width / 2, 0}, {width / 2, 1}}, FoldSense::Mountain});
+                panel.mates.push_back({"A", {{width / 4, 0}, {width / 2, 0}}});
+                panel.reliefCuts.push_back({{width * .75, height}, {width * .75, 10}});
+            }
+            if (mode == 3) {
+                std::reverse(panel.outline.begin(), panel.outline.end());
+                panel.outline.push_back(panel.outline.front());
+            }
+            PatternPlacement placement;
+            placement.rotationRad = .39 * mode;
+            placement.translationMm = {8., 30.};
+            const auto result = PlacePanelCurves(panel, placement);
+            Require(result.HasValue(), "配置できる");
+            std::size_t outer = 0, inner = 0, folds = 0, cuts = 0;
+            double perimeter = 0;
+            const auto start = result.Value().front().segment.StartPoint();
+            Vector3 last = start;
+            for (const auto& curve : result.Value()) {
+                const auto a = curve.segment.StartPoint(), b = curve.segment.EndPoint();
+                if (curve.layer == PatternLine::Fold) {
+                    ++folds;
+                    Require(curve.mountainFold && curve.label == "山", "折りの意味を保持");
+                } else if (curve.layer == PatternLine::Cut) {
+                    ++cuts;
+                } else if (curve.layer == PatternLine::Opening) {
+                    ++inner;
+                } else if (curve.layer == PatternLine::Outline) {
+                    RequireNear((a - last).Length(), 0, 1.e-11, "途切れない");
+                    last = b;
+                    perimeter += (b - a).Length();
+                    ++outer;
+                }
+            }
+            Require(outer == (mode > 1 ? 7u : 4u), "外周は四辺と加工境界だけ");
+            Require(inner == 4 * panel.openings.size(), "窓の枚数と角");
+            Require(folds == panel.folds.size() && cuts == panel.reliefCuts.size(), "別層の線を保つ");
+            RequireNear((last - start).Length(), 0, 1.e-11, "元の始点で閉じる");
+            RequireNear(perimeter, 2 * (width + height), 1.e-10, "原寸の周長");
+            Require(panel.outline.size() == std::size_t(2 * divisions + 2 + (mode == 3)), "展開元を不変に保つ");
+        }
+    }
+}
+
+KACHA_V2_TEST(planar_panel, 微小な曲がりと折返しと枝の根元を省かない)
+{
+    PatternPanel panel;
+    panel.panelId = "切欠き";
+    panel.outline = {{0,0},{1,0},{2,0},{3,1.e-8},{4,0},{5,0},{4.5,0},{5,1},{0,1}};
+    panel.openings.push_back({{1,0},{1.5,.5},{.5,.5}});
+    const auto result = PlacePanelCurves(panel, PatternPlacement{});
+    Require(result.HasValue() && result.Value().size() == panel.outline.size() + 3, "角と接続点");
+    for (std::size_t i = 0; i < panel.outline.size(); ++i) {
+        const auto point = result.Value()[i].segment.StartPoint();
+        RequireNear(point.x, panel.outline[i].u, 1.e-14, "始点のX");
+        RequireNear(point.y, panel.outline[i].v, 1.e-14, "始点のY");
+    }
 }
 
 KACHA_V2_TEST_MAIN("planar_panel_tests")

@@ -79,6 +79,18 @@ void SurfaceRaster::Paint(const std::array<Vertex, 3>& v, std::uint32_t rgb)
     const int y0 = static_cast<int>(std::clamp(std::floor(std::min({v[0].y,v[1].y,v[2].y})), 0.0, double(height_-1)));
     const int y1 = static_cast<int>(std::clamp(std::ceil(std::max({v[0].y,v[1].y,v[2].y})), 0.0, double(height_-1)));
     const auto light = StandardLightDirection();
+    const auto colorOf = [&](const geometry::Vector3& normal) {
+        const double shade = .45 + .55*LambertShade(normal, light);
+        const auto channel = [&](int shift) {
+            return static_cast<std::uint32_t>(std::clamp(double((rgb >> shift)&255)*shade, 0.0, 255.0)) << shift;
+        };
+        return 0xff000000u | channel(16) | channel(8) | channel(0);
+    };
+    // 正射影の平らな端面では補間しても同じ法線。最初に見える画素で一度だけ評価する。
+    // 曲面の頂点法線と透視補間は、従来どおり各画素で評価する。
+    const bool flat = v[0].inverseW == 1.0 && v[1].inverseW == 1.0 && v[2].inverseW == 1.0
+        && v[0].normal == v[1].normal && v[0].normal == v[2].normal;
+    std::uint32_t flatColor = 0;
     for (int y = y0; y <= y1; ++y) {
         for (int x = x0; x <= x1; ++x) {
             const double a = ((v[1].y-v[2].y)*(x+.5-v[2].x)+(v[2].x-v[1].x)*(y+.5-v[2].y))/determinant;
@@ -88,12 +100,13 @@ void SurfaceRaster::Paint(const std::array<Vertex, 3>& v, std::uint32_t rgb)
             const auto index = static_cast<std::size_t>(y)*width_+x;
             const double depth = a*v[0].z + b*v[1].z + c*v[2].z;
             if (depth >= depths_[index]) { continue; }
-            const auto normal = v[0].normal*(a*v[0].inverseW) + v[1].normal*(b*v[1].inverseW) + v[2].normal*(c*v[2].inverseW);
-            const double shade = .45 + .55*LambertShade(normal, light);
-            const auto channel = [&](int shift) {
-                return static_cast<std::uint32_t>(std::clamp(double((rgb >> shift)&255)*shade, 0.0, 255.0)) << shift;
-            };
-            pixels_[index] = 0xff000000u | channel(16) | channel(8) | channel(0);
+            if (flat) {
+                if (!flatColor) flatColor = colorOf(v[0].normal);
+                pixels_[index] = flatColor;
+            } else {
+                pixels_[index] = colorOf(v[0].normal*(a*v[0].inverseW)
+                    + v[1].normal*(b*v[1].inverseW) + v[2].normal*(c*v[2].inverseW));
+            }
             depths_[index] = depth;
         }
     }

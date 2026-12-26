@@ -299,6 +299,31 @@ KACHA_V2_TEST(shading, smooth_raster_is_opaque_without_triangle_seams)
     }
 }
 
+KACHA_V2_TEST(shading, flat_preview_matches_interpolated_normals_at_twenty_views)
+{
+    // Positive multiples of the same normal force interpolation without
+    // changing its direction. Compare even at the silhouette and on overlaps.
+    for (int i = 0; i < 20; ++i) {
+        const Vector3 forward{.13*(i%5-2), .09*(i/5-1), i%2 ? 1. : -1.};
+        const auto mapping = kachakacha::v2::geometry::MakeOrthographicMapping(
+            {5,5,0}, forward, {0,1,0}, 7.5 + .5*i, 128, 96);
+        SurfaceRaster flat(128,96), interpolated(128,96);
+        for (double z : {0., 2.}) {
+            const auto rgb = z == 0. ? 0x53cbd4u : 0x91bed9u;
+            for (auto triangle : FlatSquare(z).triangles) {
+                triangle.vertexNormals = {};
+                flat.Draw(triangle, mapping, forward, false, rgb);
+                triangle.vertexNormals[0] = triangle.normal * .5;
+                triangle.vertexNormals[1] = triangle.normal * 2.;
+                interpolated.Draw(triangle, mapping, forward, false, rgb);
+            }
+        }
+        Require(flat.Pixels()[48*128+64] != 0, "centre covered");
+        Require(flat.Pixels() == interpolated.Pixels(), "same front colour and edge coverage");
+        Require(flat.Depths() == interpolated.Depths(), "same per-pixel depth");
+    }
+}
+
 KACHA_V2_TEST(shading, raster_depth_is_independent_of_shape_order)
 {
     const auto mapping = kachakacha::v2::geometry::MakeOrthographicMapping({5,5,0}, {0,0,-1}, {0,1,0}, 12, 80,80);

@@ -284,6 +284,42 @@ KACHA_V2_TEST(kernel_boolean, disconnected_addition_is_refused_without_leaking_o
     kernel::ReleaseShape(retry.Value().handle);kernel::ReleaseShape(a);kernel::ReleaseShape(apart);kernel::ReleaseShape(overlap);
 }
 
+KACHA_V2_TEST(kernel_boolean, touching_and_separated_cutters_allow_a_real_cut_in_either_order)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto stock = Box(0,0,10,10,0,10);
+    const auto cutter = Box(2,2,6,7,-1,12);
+    Require(stock.Valid() && cutter.Valid(), "stock and cutter built");
+    // Six faces, three edges and one corner, each touching or separated.
+    for (const double gap : {0.0, 0.015}) {
+        const double lo = -2-gap, hi = 10+gap;
+        const gp_Pnt starts[] = {{lo,2,3},{hi,3,4},{5,lo,4},{4,hi,5},{6,6,lo},{7,3,hi},
+                                {lo,hi,2},{4,lo,hi},{hi,5,lo},{hi,hi,hi}};
+        for (const auto& p : starts) {
+            const auto tool = Box(p.X(),p.Y(),p.X()+2,p.Y()+2,p.Z(),2);
+            Require(tool.Valid(), "control cutter built");
+            const auto baseline = kernel::CachedShapeCount();
+            const auto single = BuildBoolean(BooleanOperation::Difference,stock,tool,1e-6);
+            Require(!single.HasValue() && FirstCode(single.Diagnostics()) == kernel::kBooleanNoChange,
+                "touch or gap is not a failed cut: "+single.FirstSummaryJa());
+            if (gap == 0)
+                Require(single.FirstSummaryJa().find("体積が変わらない") != std::string::npos,
+                    "boundary contact alone does not prove separated bounds");
+            for (const bool reverse : {false,true}) {
+                const auto cut = kernel::BuildBooleans(BooleanOperation::Difference,stock,
+                    reverse ? std::vector{tool,cutter} : std::vector{cutter,tool},1e-6);
+                Require(cut.HasValue(),cut.FirstSummaryJa());
+                RequireNear(cut.Value().volumeMm3,800,1e-6,"only the through hole removes material");
+                kernel::ReleaseShape(cut.Value().handle);
+            }
+            Require(kernel::CachedShapeCount() == baseline,"no preview shapes retained");
+            kernel::ReleaseShape(tool);
+        }
+    }
+    kernel::ReleaseShape(stock);
+    kernel::ReleaseShape(cutter);
+}
+
 KACHA_V2_TEST(kernel_boolean, redundant_cut_and_common_tools_do_not_cancel_a_useful_batch)
 {
     using namespace kachakacha::v2;
@@ -417,6 +453,18 @@ void DenseCommonDisagreement(bool reverse)
     const auto result=BuildBoolean(BooleanOperation::Intersection,reverse?right:left,reverse?left:right,1e-6);
     Require(!result.HasValue()&&FirstCode(result.Diagnostics())==kernel::kBooleanFailed,
         "contradictory empty native result must not be described as disjoint: "+result.FirstSummaryJa());
+    const auto stock=reverse?right:left,tool=reverse?left:right;
+    const auto apart=Box(100,100,110,110,100,10);
+    Require(apart.Valid(),"separate cutter built");
+    const auto baseline=kernel::CachedShapeCount();
+    const auto cut=BuildBoolean(BooleanOperation::Difference,stock,tool,1e-6);
+    Require(!cut.HasValue()&&FirstCode(cut.Diagnostics())==kernel::kBooleanFailed,
+        "overlapping solids cannot be dismissed as an unchanged cut: "+cut.FirstSummaryJa());
+    const auto batch=kernel::BuildBooleans(BooleanOperation::Difference,stock,{apart,tool},1e-6);
+    Require(!batch.HasValue()&&FirstCode(batch.Diagnostics())==kernel::kBooleanFailed,
+        "a contradictory tool must stop a batch: "+batch.FirstSummaryJa());
+    Require(kernel::CachedShapeCount()==baseline,"contradictory cuts leave no cached result");
+    kernel::ReleaseShape(apart);
     RequireEqual(kernel::CaptureOutputShape(left).Value(),beforeLeft.Value(),"left source bytes preserved");
     RequireEqual(kernel::CaptureOutputShape(right).Value(),beforeRight.Value(),"right source bytes preserved");
     kernel::ReleaseShape(left);kernel::ReleaseShape(right);

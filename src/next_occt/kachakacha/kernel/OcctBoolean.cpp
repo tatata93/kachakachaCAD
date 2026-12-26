@@ -69,17 +69,21 @@ gp_Pnt VolumeReference(const TopoDS_Shape& shape)
 // an assertion that no overlap exists when no witness was found. In particular,
 // nearly coincident curved solids can produce distinct images of their common
 // cell and an empty native Common without an error flag.
-bool HasOverlapWitness(const TopoDS_Shape& first,const TopoDS_Shape& second,double toleranceMm)
+enum class OverlapEvidence { DisjointBounds, Inconclusive, InteriorPoint };
+
+OverlapEvidence CheckOverlap(const TopoDS_Shape& first,const TopoDS_Shape& second,double toleranceMm)
 {
     Bnd_Box a,b;BRepBndLib::Add(first,a,false);BRepBndLib::Add(second,b,false);
-    if(a.IsOut(b))return false;
+    const double tolerance=std::max(toleranceMm,1e-7);
+    a.Enlarge(tolerance);b.Enlarge(tolerance);
+    if(a.IsOut(b))return OverlapEvidence::DisjointBounds;
     const auto left=BRepBuilderAPI_Copy(first,true,false).Shape();
     const auto right=BRepBuilderAPI_Copy(second,true,false).Shape();
-    const double tolerance=std::max(toleranceMm,1e-7);
     std::size_t remaining=512;
     for(const bool reverse:{false,true}) {
         const auto& source=reverse?right:left;
         const auto& other=reverse?left:right;
+        const auto& otherBounds=reverse?a:b;
         BRepClass3d_SolidClassifier sourceClassifier(source),otherClassifier(other);
         NCollection_IndexedMap<TopoDS_Shape,TopTools_ShapeMapHasher> edges;
         TopExp::MapShapes(source,TopAbs_EDGE,edges);
@@ -90,17 +94,18 @@ bool HasOverlapWitness(const TopoDS_Shape& first,const TopoDS_Shape& second,doub
             const double lo=curve.FirstParameter(),hi=curve.LastParameter();
             if(!std::isfinite(lo)||!std::isfinite(hi))continue;
             for(const double fraction:{.25,.5,.75}) {
-                if(remaining==0)return false;
+                if(remaining==0)return OverlapEvidence::Inconclusive;
                 --remaining;
                 const auto point=curve.Value(std::lerp(lo,hi,fraction));
-                sourceClassifier.Perform(point,tolerance);
-                if(sourceClassifier.State()!=TopAbs_ON)continue;
+                if(otherBounds.IsOut(point))continue;
                 otherClassifier.Perform(point,tolerance);
-                if(otherClassifier.State()==TopAbs_IN)return true;
+                if(otherClassifier.State()!=TopAbs_IN)continue;
+                sourceClassifier.Perform(point,tolerance);
+                if(sourceClassifier.State()==TopAbs_ON)return OverlapEvidence::InteriorPoint;
             }
         }
     }
-    return false;
+    return OverlapEvidence::Inconclusive;
 }
 
 bool PreservesCurvedTrim(const TopoDS_Shape& raw, const TopoDS_Shape& simplified)
@@ -205,13 +210,17 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
 }
 
 //! 何も変わらなかったときの一言。演算ごとに理由が違う(「触れていない」と一律に言わない)。
-[[nodiscard]] base::Diagnostic NoChange(BooleanOperation operation)
+[[nodiscard]] base::Diagnostic NoChange(BooleanOperation operation, bool disjointBounds = false)
 {
     if (operation == BooleanOperation::Union) {
         return MakeError(kBooleanNoChange, "相手は土台の中に収まっているので、足しても何も変わりません。",
             "土台からはみ出るように置いてから、もう一度ためしてください。");
     }
     if (operation == BooleanOperation::Difference) {
+        if (!disjointBounds)
+            return MakeError(kBooleanNoChange,
+                "引いても土台の体積が変わらないため、変更しませんでした。",
+                "相手が土台の表面に触れるだけの位置になっていないか確認してください。");
         return MakeError(kBooleanNoChange, "2つの部品は重なっていないので、引いても何も変わりません。",
             "重なるように置いてから、もう一度ためしてください。");
     }
@@ -303,7 +312,8 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
                 "接合部の隙間・重なり・自己交差を確認してください。"));
         }
         if (after <= 0.0) {
-            if(operation==BooleanOperation::Intersection&&HasOverlapWitness(base,other,toleranceMm))
+            if(operation==BooleanOperation::Intersection
+                &&CheckOverlap(base,other,toleranceMm)==OverlapEvidence::InteriorPoint)
                 return Out::Failure(MakeError(kBooleanFailed,
                     "重なりの検査と演算結果が一致しないため、変更しませんでした。",
                     "入力部品は保持しています。重なりがないと断定できないため、空の結果を採用しません。"));
@@ -314,6 +324,15 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
             return Out::Failure(DisconnectedAddition());
         const double scale = before > 0.0 ? before : 1.0;
         if (std::abs(after - before) / scale <= 1.0e-9) {
+            if (operation == BooleanOperation::Difference) {
+                // A batch skips NoChange tools. A contradictory cut must abort the batch.
+                const auto evidence = CheckOverlap(base, other, toleranceMm);
+                if (evidence == OverlapEvidence::InteriorPoint)
+                    return Out::Failure(MakeError(kBooleanFailed,
+                        "部品の重なりを検出しましたが、引いても土台の体積が減らないため、変更しませんでした。",
+                        "入力部品は保持しています。切りたい範囲を貫く別の立体を作り、引く相手に指定してください。"));
+                return Out::Failure(NoChange(operation, evidence == OverlapEvidence::DisjointBounds));
+            }
             // 何も変わらないのに「足しました」と言うのが V1 の悪癖だった。
             return Out::Failure(NoChange(operation));
         }

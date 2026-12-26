@@ -43,6 +43,9 @@ using Station = std::pair<double, double>;
     const std::set<Station>& junctions)
 {
     auto end = first + 1;
+    // The closing edge starts at the final stored point. Its end is the first
+    // point of the loop, represented by the sentinel, never by loop[size()].
+    if (end == loop.size()) return end;
     const double du = loop[end].u - loop[first].u, dv = loop[end].v - loop[first].v;
     const double length = std::hypot(du, dv);
     if (!(length > 0) || !std::isfinite(length)) return end;

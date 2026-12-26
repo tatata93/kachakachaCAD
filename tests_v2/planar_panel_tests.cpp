@@ -491,4 +491,34 @@ KACHA_V2_TEST(planar_panel, 微小な曲がりと折返しと枝の根元を省�
     }
 }
 
+KACHA_V2_TEST(planar_panel, 最終の単独辺は先頭で閉じる)
+{
+    using kachakacha::v2::geometry::Point2;
+    const std::vector<std::vector<Point2>> loops{
+        {{0,0},{10,0},{3,6}},
+        {{0,0},{10,0},{10,7},{0,7}},
+        {{0,0},{10,0},{10,7},{3,3},{0,7}},
+        {{0,0},{10,0},{10,7},{3,7},{3,3},{0,3}},
+        {{0,0},{10,0},{10,7},{7,7},{5,3},{3,7},{0,7}}
+    };
+    for (const auto& loop : loops) {
+        for (int mode = 0; mode < 4; ++mode) {
+            PatternPanel panel;
+            panel.panelId = "単独最終辺";
+            panel.outline = loop;
+            if (mode & 1) std::reverse(panel.outline.begin(), panel.outline.end());
+            if (mode & 2) std::rotate(panel.outline.begin(), panel.outline.begin() + 1, panel.outline.end());
+            const auto result = PlacePanelCurves(panel, PatternPlacement{});
+            Require(result.HasValue() && result.Value().size() == loop.size(), "最終辺まで一度ずつ");
+            for (std::size_t i = 0; i < loop.size(); ++i) {
+                const auto& segment = result.Value()[i].segment;
+                const auto& a = panel.outline[i];
+                const auto& b = panel.outline[(i+1) % loop.size()];
+                RequireNear((segment.StartPoint() - Vector3{a.u,a.v,0}).Length(), 0, 1.e-14, "始点");
+                RequireNear((segment.EndPoint() - Vector3{b.u,b.v,0}).Length(), 0, 1.e-14, "終点");
+            }
+        }
+    }
+}
+
 KACHA_V2_TEST_MAIN("planar_panel_tests")

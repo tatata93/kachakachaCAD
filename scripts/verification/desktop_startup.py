@@ -42,7 +42,7 @@ def launch(exe, output, name, settings, document=None, expected_open=None):
         raise SystemExit('No visible, exposed, rendered Windows CAD window: ' + name)
     if expected_open is not None:
         if proof.get('initial_open') != expected_open:
-            raise SystemExit('Wrong initial document result: ' + name)
+            raise SystemExit('Wrong initial document result: ' + name + ' ' + json.dumps(proof, ensure_ascii=True))
         if not proof.get('visible_before_open') or not proof.get('exposed_before_open'):
             raise SystemExit('Document load started before presenting the desktop window: ' + name)
         if expected_open == 'opened' and document.name not in proof.get('title', ''):
@@ -57,7 +57,7 @@ def document_cases(output):
     fixtures.mkdir(parents=True, exist_ok=True)
     sample = Path(__file__).resolve().parents[2] / 'samples' / 'v2-sample.kcd2'
     ordinary = fixtures / 'ordinary.kcd2'
-    unicode_path = fixtures / '日本語と空白のある図面.kcd2'
+    unicode_path = fixtures / '日本語 図面 é К 🚃.kcd2'
     shutil.copyfile(sample, ordinary)
     shutil.copyfile(sample, unicode_path)
     broken = fixtures / 'broken.kcd2'
@@ -77,7 +77,7 @@ def document_cases(output):
 
 
 def snapshot_open(exe, output, document, expected_code):
-    image = (output / 'diagnostic-snapshot.png').resolve()
+    image = (output / '日本語 画像 é К 🚃.png').resolve()
     image.unlink(missing_ok=True)
     before = content_digest(document)
     env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
@@ -111,7 +111,7 @@ def main():
             for scale in ('1', '1.25', '1.5', '2'):
                 launch(exe, args.output, 'open-' + name + '-' + scale,
                        {'QT_QPA_PLATFORM': 'windows', 'QT_SCALE_FACTOR': scale}, document, expected)
-            if name in ('ordinary', 'missing'):
+            if name in ('ordinary', 'unicode-space', 'missing'):
                 snapshot_open(exe, args.output, document, 0 if expected == 'opened' else 5)
     else:
         for inherited in ('windows', 'offscreen'):

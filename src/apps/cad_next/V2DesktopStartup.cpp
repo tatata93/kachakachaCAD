@@ -15,8 +15,10 @@
 #include <QStringList>
 #include <QTimer>
 #include <QWindow>
+#include <memory>
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <shellapi.h>
 #include <cstdio>
 #include <io.h>
 #include <fcntl.h>
@@ -41,6 +43,26 @@ void RestoreDiagnosticStream(DWORD kind, FILE* output)
 }
 }
 #endif
+
+std::optional<QStringList> DesktopLaunchArguments(int argc, char** argv)
+{
+    QStringList arguments;
+#ifdef Q_OS_WIN
+    (void)argc;
+    (void)argv;
+    int count = 0;
+    // CRT narrow argv has already lost characters outside the system code page.
+    std::unique_ptr<LPWSTR, decltype(&LocalFree)> wide(
+        CommandLineToArgvW(GetCommandLineW(), &count), &LocalFree);
+    if (!wide) return std::nullopt;
+    for (int index = 1; index < count; ++index)
+        arguments << QString::fromWCharArray(wide.get()[index]);
+#else
+    for (int index = 1; index < argc; ++index)
+        arguments << QString::fromLocal8Bit(argv[index]);
+#endif
+    return arguments;
+}
 
 void PrepareDesktopLaunch(const QStringList& arguments)
 {

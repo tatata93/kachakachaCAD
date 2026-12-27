@@ -83,10 +83,9 @@ namespace {
 
 int main(int argc, char** argv)
 {
-    QStringList arguments;
-    for (int index = 1; index < argc; ++index) {
-        arguments << QString::fromLocal8Bit(argv[index]);
-    }
+    const auto parsedArguments = DesktopLaunchArguments(argc, argv);
+    if (!parsedArguments) return 4;
+    const QStringList& arguments = *parsedArguments;
 
     PrepareDesktopLaunch(arguments);
     if (arguments.contains(QStringLiteral("--version"))) {

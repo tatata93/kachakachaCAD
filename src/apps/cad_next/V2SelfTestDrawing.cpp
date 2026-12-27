@@ -6,6 +6,7 @@
 //! ここでは「棚を通って道具の振る舞いと文書が変わるか」を見る。
 
 #include "V2SelfTest.h"
+#include "V2SelfTestMeasureLayout.h"
 
 #include "V2DisplayDock.h"
 #include "V2CornerDock.h"
@@ -1244,6 +1245,7 @@ std::vector<SelfTestCase> DrawingCases()
         {"HP-CORNER-ENTRY whole wire from a real viewport edge pick", &CaseCornerToolFirstEdgePick},
         {"HP-ME-03 測定を先に選んで線と位置を拾う", &CaseMeasureToolFirst},
         {"HP-ME-04 ordinary selection measures lines and arbitrary endpoints", &CaseAutomaticSelectionMeasurements},
+        {"HP-ME-05 measurement labels keep navigator and dock values readable", &CaseMeasureLabelLayout},
         {"HP-ME-01 測定の3モードと寸法を残す", &CaseMeasureModesPickPointsAndKeepDimension},
         {"HP-ME-02 面積は帯の測定から閉じた線の全体を測り厳密と言い寸法には残さない",
             &CaseAreaMeasureFromRibbon},

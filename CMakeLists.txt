@@ -1444,6 +1444,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2MainWindowTypes.h
         src/apps/cad_next/V2SelfTestDimension.cpp
         src/apps/cad_next/V2SelfTestDrawing.cpp
+        src/apps/cad_next/V2SelfTestMeasureLayout.cpp
         src/apps/cad_next/V2SelfTestEdit.cpp
         src/apps/cad_next/V2SelfTestDrawingSelection.cpp
         src/apps/cad_next/V2ExportCommands.cpp
@@ -1488,6 +1489,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2DimensionUi.cpp
         src/apps/cad_next/V2DimensionDraw.cpp
         src/apps/cad_next/V2MeasureOverlay.cpp
+        src/apps/cad_next/V2MeasureOverlayLayout.cpp
         src/apps/cad_next/V2SelectionMeasurement.cpp
         src/apps/cad_next/V2MeasureDock.cpp
         src/apps/cad_next/V2MeasureDock.h

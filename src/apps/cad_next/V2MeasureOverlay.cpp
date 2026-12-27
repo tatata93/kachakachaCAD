@@ -1,4 +1,5 @@
 #include "V2Viewport.h"
+#include "V2MeasureOverlayLayout.h"
 #include "V2ToolSelection.h"
 #include <QColor>
 #include <QFontMetrics>
@@ -7,9 +8,10 @@
 #include <QStringList>
 #include <QPen>
 #include <QPointF>
+#include <QRegion>
 #include <QRectF>
 #include <QString>
-#include <algorithm>
+#include <utility>
 
 void V2Viewport::SetMeasureOverlay(kachakacha::v2::app::MeasureOverlay overlay)
 {
@@ -28,6 +30,9 @@ void V2Viewport::DrawMeasureOverlay(QPainter& painter) const
         return;
     }
     painter.save();
+    const auto nav = ViewGadgets();
+    const QRectF reserved(nav.xPx, nav.yPx, nav.widthPx, nav.heightPx);
+    painter.setClipRegion(QRegion(rect()).subtracted(QRegion(reserved.toAlignedRect())), Qt::IntersectClip);
     painter.setPen(QPen(palette_.selected, 2.0));
     painter.setBrush(palette_.background);
     std::optional<QPointF> anchor;
@@ -72,29 +77,15 @@ void V2Viewport::DrawMeasureOverlay(QPainter& painter) const
         painter.setPen(QPen(palette_.selected, 2.0));
     }
     const int lineHeight = metrics.height() + 4;
-    const int available = std::max(1, (height() - 110) / lineHeight - 1);
-    const int count = std::min(available, static_cast<int>(measureOverlay_.rows.size()));
-    QStringList lines;
-    for (int index = 0; index < count; ++index) {
-        const auto& row = measureOverlay_.rows[static_cast<std::size_t>(index)];
-        lines.push_back(QString::fromStdString(row.labelJa + "  " + row.valueJa));
-    }
-    const int remaining = static_cast<int>(measureOverlay_.rows.size()) - count;
-    if (remaining > 0 && !measureOverlay_.automatic) lines.push_back(QString::fromUtf8("ほか %1 項目は右ペイン").arg(remaining));
+    const auto label = V2LayoutMeasureLabel(measureOverlay_, metrics, size(), reserved, anchor);
+    const auto& lines = label.lines;
     if (lines.empty()) { painter.restore(); return; }
-    int textWidth = 0;
-    for (const auto& text : lines) textWidth = std::max(textWidth, metrics.horizontalAdvance(text));
-    const int boxWidth = std::min(std::max(80, std::min(560, width() - 24)), textWidth + 20);
-    const int boxHeight = static_cast<int>(lines.size()) * lineHeight + 12;
-    const double x = std::clamp(anchor ? anchor->x() + 24.0 : 16.0,
-        12.0, static_cast<double>(std::max(12, width() - boxWidth - 12)));
-    const double y = std::clamp(anchor ? anchor->y() + 24.0 : 80.0,
-        70.0, static_cast<double>(std::max(70, height() - boxHeight - 12)));
-    const QRectF box(x, y, boxWidth, boxHeight);
+    const QRectF box = label.box;
+    const auto x = box.x(), y = box.y(), boxWidth = box.width();
     if (anchor) painter.drawLine(*anchor, box.topLeft());
     painter.setPen(QPen(palette_.text, 1.0));
     painter.drawRect(box);
-    painter.setClipRect(box.adjusted(5, 3, -5, -3));
+    painter.setClipRect(box.adjusted(5, 3, -5, -3), Qt::IntersectClip);
     for (int index = 0; index < lines.size(); ++index) {
         const auto text = metrics.elidedText(lines[index], Qt::ElideRight, boxWidth - 16);
         painter.drawText(QPointF(x + 8, y + 6 + metrics.ascent() + index * lineHeight), text);

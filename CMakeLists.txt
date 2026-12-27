@@ -834,6 +834,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctDirectionalThicken.cpp
     src/next_occt/kachakacha/kernel/OcctOppositeSkinFit.cpp
     src/next_occt/kachakacha/kernel/OcctFoldedBandThicken.cpp
+    src/next_occt/kachakacha/kernel/OcctRuledBand.cpp
     src/next_occt/kachakacha/kernel/OcctFoldedBandOffset.cpp
     src/next_occt/kachakacha/kernel/OcctPlanarSheetThicken.cpp
     src/next_occt/kachakacha/kernel/OcctRevolvedThicken.cpp
@@ -1148,6 +1149,7 @@ kachakacha_add_v2_test(sub_document_tests tests_v2/sub_document_tests.cpp)
     target_compile_definitions(kachakacha_v2_kernel_thicken_quality_tests PRIVATE
         KACHACAD_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests_v2/fixtures")
     kachakacha_add_v2_kernel_test(kernel_warped_thicken_tests tests_v2/kernel_warped_thicken_tests.cpp)
+    kachakacha_add_v2_kernel_test(kernel_ruled_band_tests tests_v2/kernel_ruled_band_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_loft_envelope_tests tests_v2/kernel_loft_envelope_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_edge_finish_tests tests_v2/kernel_edge_finish_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_shell_split_tests tests_v2/kernel_shell_split_tests.cpp)

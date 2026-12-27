@@ -81,19 +81,20 @@ std::optional<base::Diagnostic> AppendStoppedPart(Parts& parts, const TopoDS_Sha
 
 PartsResult BuildThicknessParts(modeling::KernelShapeHandle source, double thickness,
     fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, domain::ThickenSideMethod sideMethod)
 {
 #ifdef KACHACAD_V2_WITH_OCCT
     if (targets.empty()) {
-        const auto nominal = ThickenSurface(source, thickness, placement, tolerance, correctOpposite);
+        const auto nominal = ThickenSurface(source, thickness, placement, tolerance, correctOpposite, sideMethod);
         if (!nominal.HasValue()) return PartsResult::Failure(nominal.Diagnostics());
         return PartsResult::Success({{nominal.Value()}}, nominal.Diagnostics());
     }
     try {
         std::string correction;
         auto stopped = detail::BuildStoppedThicknessShape(source, thickness, placement, targets,
-            tolerance, correctOpposite, separate, correction);
-        if (!stopped.HasValue() && !correctOpposite && placement != fabrication::ThicknessPlacement::Centered) {
+            tolerance, correctOpposite, separate, correction, sideMethod);
+        if (!stopped.HasValue() && sideMethod == domain::ThickenSideMethod::Legacy
+            && !correctOpposite && placement != fabrication::ThicknessPlacement::Centered) {
             if (auto nearPlane = detail::TryNearPlanarThicknessContact(source, thickness, placement, targets, tolerance,
                     separate, stopped.FirstDiagnostic().entityIds))
                 stopped = base::Result<detail::StoppedShape>::Success(std::move(*nearPlane));
@@ -129,19 +130,19 @@ PartsResult BuildThicknessParts(modeling::KernelShapeHandle source, double thick
 
 base::Result<ThickenedSolid> ThickenUntilContact(modeling::KernelShapeHandle source, double thickness,
     fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, domain::ThickenSideMethod sideMethod)
 {
     using Result = base::Result<ThickenedSolid>;
-    const auto parts = BuildThicknessParts(source, thickness, placement, targets, tolerance, correctOpposite, false);
+    const auto parts = BuildThicknessParts(source, thickness, placement, targets, tolerance, correctOpposite, false, sideMethod);
     if (!parts.HasValue()) return Result::Failure(parts.Diagnostics());
     return Result::Success(parts.Value().parts.front(), parts.Diagnostics());
 }
 
 PartsResult ThickenPartsUntilContact(modeling::KernelShapeHandle source, double thickness,
     fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, domain::ThickenSideMethod sideMethod)
 {
-    return BuildThicknessParts(source, thickness, placement, targets, tolerance, correctOpposite, true);
+    return BuildThicknessParts(source, thickness, placement, targets, tolerance, correctOpposite, true, sideMethod);
 }
 
 #ifdef KACHACAD_V2_WITH_OCCT

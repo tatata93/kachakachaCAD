@@ -273,7 +273,8 @@ auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
     auto cached = cache.Find(request);
     auto result = cached ? std::move(*cached) : V2Calculation::Call(&window,
         "厚みの接触停止を計算しています…", kernel::ThickenPartsUntilContact,
-        source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite);
+        source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite,
+        domain::ThickenSideMethod::Legacy);
     if (!cached) cache.Remember(std::move(request), result);
     if (result.HasValue()) return result;
     auto diagnostics = result.Diagnostics();

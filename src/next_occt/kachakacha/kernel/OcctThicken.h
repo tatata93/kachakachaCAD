@@ -14,6 +14,7 @@
 //! OCCT が投げる例外はここで受けて Diagnostic へ直す。外へ漏らさない。
 
 #include "kachakacha/base/Diagnostic.h"
+#include "kachakacha/domain/ThickenSideMethod.h"
 #include "kachakacha/fabrication/FabricationSettings.h"
 #include "kachakacha/geometry/GeometryTolerance.h"
 #include "kachakacha/geometry/Vector3.h"
@@ -53,7 +54,8 @@ struct ThickenedSolid {
 [[nodiscard]] base::Result<ThickenedSolid> ThickenSurface(
     modeling::KernelShapeHandle sourceShape, double thicknessMm,
     fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite = false);
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite = false,
+    domain::ThickenSideMethod sideMethod = domain::ThickenSideMethod::Legacy);
 
 //! 1枚の平らな面から、相手の平面まで立体にする。
 //! 曲面の一様法線オフセットでは平面到達を保証できないため、その入力は理由付きで断る。

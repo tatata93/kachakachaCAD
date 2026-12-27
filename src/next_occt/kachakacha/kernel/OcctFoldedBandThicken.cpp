@@ -114,7 +114,7 @@ Out TrimmedBandSolid(const TopoDS_Face& face,const occ::handle<Geom_BSplineSurfa
 }
 std::optional<base::Result<TopoDS_Shape>> ThickenFoldedBand(
     const TopoDS_Shape& shape,double thickness,fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance)
+    const geometry::GeometryTolerance& tolerance, domain::ThickenSideMethod sideMethod)
 {
     TopExp_Explorer faces(shape,TopAbs_FACE);if(!faces.More())return std::nullopt;
     const auto face=TopoDS::Face(faces.Current());faces.Next();if(faces.More())return std::nullopt;
@@ -182,6 +182,9 @@ std::optional<base::Result<TopoDS_Shape>> ThickenFoldedBand(
     std::vector<Vector3> al,bl,ah,bh;
     for(int i=0;i<n;++i){al.push_back(a[i]+offset[i]*low);bl.push_back(b[i]+offset[i]*low);
         ah.push_back(a[i]+offset[i]*(low+thickness));bh.push_back(b[i]+offset[i]*(low+thickness));}
+    if (sideMethod == domain::ThickenSideMethod::RuledV1) {
+        return RuledBandSolid(face, *surface, trimmed, normals, al, bl, ah, bh, tolerance);
+    }
     if(trimmed)return TrimmedBandSolid(face,surface,a,b,normals,al,bl,ah,bh,tolerance);
     BRepBuilderAPI_Sewing sewing(std::max(1e-7,tolerance.modelLinearMm));
     for(int i=0;i+1<n;++i) {

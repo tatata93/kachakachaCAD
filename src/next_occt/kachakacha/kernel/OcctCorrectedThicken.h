@@ -36,7 +36,8 @@ std::optional<ThickenedSolid> DirectionalCorrectedThicken(modeling::KernelShapeH
 // The sweep is populated only when the returned solid is the translated source.
 base::Result<ThickenedSolid> ThickenSurfaceWithCorrectionSweep(modeling::KernelShapeHandle source,
     double thickness, fabrication::ThicknessPlacement placement, const geometry::GeometryTolerance& tolerance,
-    bool correctOpposite, std::optional<geometry::Vector3>& sweep, CorrectedFitBoundary* fit = nullptr);
+    bool correctOpposite, std::optional<geometry::Vector3>& sweep, CorrectedFitBoundary* fit = nullptr,
+    domain::ThickenSideMethod sideMethod = domain::ThickenSideMethod::Legacy);
 
 // One-sided correction for a bounded trimmed spline using a fitted opposite face.
 std::optional<ThickenedSolid> FitTrimmedCorrectedThicken(modeling::KernelShapeHandle source,

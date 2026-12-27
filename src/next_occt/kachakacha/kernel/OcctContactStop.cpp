@@ -1196,7 +1196,7 @@ base::Result<StoppedShape> StopAtPartialCurvedStart(const detail::ThicknessStart
     const detail::CorrectedFitBoundary& fit, const std::optional<geometry::Vector3>& correctionSweep,
     bool corrected, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
-    std::string& correctionReport)
+    std::string& correctionReport, domain::ThickenSideMethod sideMethod)
 {
     using Result = base::Result<StoppedShape>;
     const auto refused = [&] {
@@ -1231,7 +1231,7 @@ base::Result<StoppedShape> StopAtPartialCurvedStart(const detail::ThicknessStart
             material = *wall;
         } else {
             const ShapeGuard input{StoreShape(face)};
-            const auto built = ThickenSurface(input.handle, thickness, placement, tolerance);
+            const auto built = ThickenSurface(input.handle, thickness, placement, tolerance, false, sideMethod);
             if (!built.HasValue()) return refused();
             const ShapeGuard stock{built.Value().handle};
             if (!LookupShape(stock.handle, material)) return refused();
@@ -1259,7 +1259,7 @@ base::Result<StoppedShape> StopAtPartialCurvedStart(const detail::ThicknessStart
 base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHandle,
     const TopoDS_Shape& source, double thickness, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance, bool correct,
-    bool oneSided, bool separate, std::string& correctionReport)
+    bool oneSided, bool separate, std::string& correctionReport, domain::ThickenSideMethod sideMethod)
 {
     using Result = base::Result<StoppedShape>;
     auto coverage = detail::FindThicknessStartCoverage(source, placement, targets, tolerance.modelLinearMm);
@@ -1280,14 +1280,14 @@ base::Result<StoppedShape> StopOneThickness(modeling::KernelShapeHandle sourceHa
     const bool checkOccupiedFit = correct && (!coverage.remaining.IsNull()
         || (oneSided && (targets.size() == 1 ? !targets.front().face : separate)));
     const auto nominal = detail::ThickenSurfaceWithCorrectionSweep(
-        sourceHandle,thickness,placement,tolerance,correct,correctionSweep,checkOccupiedFit ? &fit : nullptr);
+        sourceHandle,thickness,placement,tolerance,correct,correctionSweep,checkOccupiedFit ? &fit : nullptr, sideMethod);
     if (!nominal.HasValue()) return Result::Failure(nominal.Diagnostics());
     const ShapeGuard owned{nominal.Value().handle};
     correctionReport += CorrectionBeforeContact(nominal.Value(), placement);
     if (!coverage.remaining.IsNull() && (coverage.selectedEntrance || !fit.source.IsNull())) {
         std::string partialReport;
         auto partial = StopAtPartialCurvedStart(coverage, fit, correctionSweep, nominal.Value().corrected,
-            thickness, placement, targets, tolerance, partialReport);
+            thickness, placement, targets, tolerance, partialReport, sideMethod);
         if (partial.HasValue() || coverage.selectedEntrance) {
             correctionReport += partialReport;
             return partial;
@@ -1458,7 +1458,7 @@ base::Result<ExtrudeBuildResult> StopExtrusionAtContacts(const ExtrudeBuildResul
 #ifdef KACHACAD_V2_WITH_OCCT
 base::Result<detail::StoppedShape> detail::BuildStoppedThicknessShape(modeling::KernelShapeHandle sourceHandle,
     double thickness, fabrication::ThicknessPlacement placement, const std::vector<ContactStopTarget>& targets,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, std::string& correctionReport)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, bool separate, std::string& correctionReport, domain::ThickenSideMethod sideMethod)
 {
     using Result = base::Result<StoppedShape>;
     TopoDS_Shape source;
@@ -1466,12 +1466,12 @@ base::Result<detail::StoppedShape> detail::BuildStoppedThicknessShape(modeling::
     const bool centered = placement == fabrication::ThicknessPlacement::Centered;
     auto first = StopOneThickness(sourceHandle, source, centered ? thickness / 2 : thickness,
         centered ? fabrication::ThicknessPlacement::Outside : placement, targets, tolerance, correctOpposite,
-        !centered, separate && !centered, correctionReport);
+        !centered, separate && !centered, correctionReport, sideMethod);
     if (!first.HasValue() || !centered) return first;
 
     auto result = first.Value();
     const auto second = StopOneThickness(sourceHandle, source, thickness / 2,
-        fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, false, false, correctionReport);
+        fabrication::ThicknessPlacement::Inside, targets, tolerance, correctOpposite, false, false, correctionReport, sideMethod);
     if (!second.HasValue()) return Result::Failure(second.Diagnostics());
     auto other = second.Value();
     if (result.shape.IsNull()) std::swap(result, other);

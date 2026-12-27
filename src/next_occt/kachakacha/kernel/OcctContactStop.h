@@ -23,7 +23,7 @@ struct ContactStopTarget {
 [[nodiscard]] base::Result<ThickenedSolid> ThickenUntilContact(
     modeling::KernelShapeHandle source, double thicknessMm, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
-    bool correctOpposite);
+    bool correctOpposite, domain::ThickenSideMethod sideMethod = domain::ThickenSideMethod::Legacy);
 
 struct ContactThicknessBuild {
     std::vector<ThickenedSolid> parts;
@@ -48,6 +48,6 @@ struct DirectedThickness {
 [[nodiscard]] base::Result<ContactThicknessBuild> ThickenPartsUntilContact(
     modeling::KernelShapeHandle source, double thicknessMm, fabrication::ThicknessPlacement placement,
     const std::vector<ContactStopTarget>& targets, const geometry::GeometryTolerance& tolerance,
-    bool correctOpposite);
+    bool correctOpposite, domain::ThickenSideMethod sideMethod = domain::ThickenSideMethod::Legacy);
 
 } // namespace kachakacha::v2::kernel

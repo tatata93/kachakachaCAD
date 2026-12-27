@@ -53,7 +53,7 @@
 #include <Standard_Failure.hxx>
 #include <TopAbs_ShapeEnum.hxx>
 #include <TopExp_Explorer.hxx>
-#include <TopTools_ListOfShape.hxx>
+#include <NCollection_List.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
@@ -329,7 +329,7 @@ std::optional<ThickenedSolid> MaterialThickness(const TopoDS_Shape& source,doubl
 
 Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
     double thicknessMm, fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance)
+    const geometry::GeometryTolerance& tolerance, domain::ThickenSideMethod sideMethod)
 {
     using Out = Result<ThickenedSolid>;
     // OCCT's simple offset adds side-surface pcurves to shared source edges.
@@ -361,7 +361,12 @@ Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
         // A preliminary differential check is optional; the authoritative
         // construction and validity checks below retain their existing refusal.
     }
-    auto folded=detail::ThickenFoldedBand(face,thicknessMm,placement,tolerance);
+    auto folded=detail::ThickenFoldedBand(face,thicknessMm,placement,tolerance,sideMethod);
+    if (!folded && sideMethod == domain::ThickenSideMethod::RuledV1) {
+        return Out::Failure(MakeError(kThickenFailed,
+            "側面を直線で結ぶには、平面が折れ目でつながる帯を選んでください。",
+            "この面では折れ帯の両岸を特定できません。従来の厚みも選択できます。"));
+    }
     if(!folded){
         const auto planar=detail::ThickenPlanarSheet(face,thicknessMm,placement,tolerance);
         if(planar&&planar->HasValue())folded=planar;
@@ -433,7 +438,7 @@ Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
             if(count++==0)united=wall.Value();
             else {
                 BRepAlgoAPI_Fuse fuse;fuse.SetNonDestructive(true);
-                TopTools_ListOfShape args,tools;args.Append(united);tools.Append(wall.Value());
+                NCollection_List<TopoDS_Shape> args,tools;args.Append(united);tools.Append(wall.Value());
                 fuse.SetArguments(args);fuse.SetTools(tools);fuse.Build();
                 if(!fuse.IsDone()||fuse.HasErrors()){united.Nullify();break;}
                 united=fuse.Shape();
@@ -479,7 +484,7 @@ Result<ThickenedSolid> BuildExactThickness(TopoDS_Shape face,
 Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::KernelShapeHandle sourceShape,
     double thicknessMm, fabrication::ThicknessPlacement placement,
     const geometry::GeometryTolerance& tolerance, bool correctOpposite, std::optional<geometry::Vector3>& sweep,
-    CorrectedFitBoundary* fit)
+    CorrectedFitBoundary* fit, domain::ThickenSideMethod sideMethod)
 {
     using Out = Result<ThickenedSolid>;
     sweep.reset();
@@ -497,7 +502,21 @@ Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::Kerne
     // A folded source has no single inside even before normal offsetting.
     // Adjusting its opposite skin cannot regularize the retained source.
     if (auto error = SourceFoldFailure(face)) return Out::Failure(std::move(*error));
-    auto exact = BuildExactThickness(face,thicknessMm,placement,tolerance);
+    if (sideMethod != domain::ThickenSideMethod::Legacy) {
+        if (sideMethod != domain::ThickenSideMethod::RuledV1 || correctOpposite
+            || (placement != fabrication::ThicknessPlacement::Outside
+                && placement != fabrication::ThicknessPlacement::Centered
+                && placement != fabrication::ThicknessPlacement::Inside)) {
+            return Out::Failure(MakeError(kThickenFailed, "厚みの側面方式と作り方を確認してください。"));
+        }
+        // 形状が異なる方式への自動再試行は、保存後の再現性を失わせる。
+        try {
+            return BuildExactThickness(face, thicknessMm, placement, tolerance, sideMethod);
+        } catch (const Standard_Failure&) {
+            return Out::Failure(MakeError(kThickenFailed, "折れ帯の境界を閉じられませんでした。"));
+        }
+    }
+    auto exact = BuildExactThickness(face,thicknessMm,placement,tolerance,sideMethod);
     if (exact.HasValue()) {
         // OCCT can report a valid solid even though the one-sided normals at
         // an internal C0 knot separate on the opposite skin. Keep the strict
@@ -539,10 +558,11 @@ Result<ThickenedSolid> detail::ThickenSurfaceWithCorrectionSweep(modeling::Kerne
 
 Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle sourceShape,
     double thicknessMm, fabrication::ThicknessPlacement placement,
-    const geometry::GeometryTolerance& tolerance, bool correctOpposite)
+    const geometry::GeometryTolerance& tolerance, bool correctOpposite, domain::ThickenSideMethod sideMethod)
 {
     std::optional<geometry::Vector3> sweep;
-    return detail::ThickenSurfaceWithCorrectionSweep(sourceShape,thicknessMm,placement,tolerance,correctOpposite,sweep);
+    return detail::ThickenSurfaceWithCorrectionSweep(sourceShape,thicknessMm,placement,tolerance,
+        correctOpposite,sweep,nullptr,sideMethod);
 }
 
 base::Result<detail::ThickenInspection> detail::InspectThickenAppearance(
@@ -729,7 +749,7 @@ Result<ThickenedSolid> ThickenSurfaceToPlane(modeling::KernelShapeHandle sourceS
             return Out::Failure(MakeError(kThickenTrimFailed,
                 "相手の平面で切るための領域を作れませんでした。", {}));
         }
-        TopTools_ListOfShape arguments,tools;arguments.Append(prism.Shape());tools.Append(halfSpace.Solid());
+        NCollection_List<TopoDS_Shape> arguments,tools;arguments.Append(prism.Shape());tools.Append(halfSpace.Solid());
         BRepAlgoAPI_Common common;common.SetArguments(arguments);common.SetTools(tools);common.SetNonDestructive(true);
         common.Build();
         if (!common.IsDone()) {
@@ -767,7 +787,7 @@ Result<ThickenedSolid> ThickenSurfaceToPlane(modeling::KernelShapeHandle sourceS
 #else
 
 Result<ThickenedSolid> ThickenSurface(modeling::KernelShapeHandle,
-    double, fabrication::ThicknessPlacement, const geometry::GeometryTolerance&, bool)
+    double, fabrication::ThicknessPlacement, const geometry::GeometryTolerance&, bool, domain::ThickenSideMethod)
 {
     return Result<ThickenedSolid>::Failure(MakeError(kThickenFailed,
         "面に厚みを付けられませんでした。",

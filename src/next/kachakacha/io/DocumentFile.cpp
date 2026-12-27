@@ -178,7 +178,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     return JsonValue::Object(std::move(object));
 }
 
-[[nodiscard]] JsonValue WriteDefinition(const Feature& feature, bool explicitSideMethods)
+[[nodiscard]] JsonValue WriteDefinition(const Feature& feature, int schema)
 {
     JsonObject definition;
     if (const auto* createdPoint = std::get_if<CreatePointDefinition>(&feature.definition)) {
@@ -324,6 +324,8 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     } else if (const auto* boolean =
                    std::get_if<domain::BooleanDefinition>(&feature.definition)) {
         definition["mode"] = JsonValue::Number(static_cast<double>(boolean->mode));
+        if (schema == kCutMethodSchema)
+            definition["cutMethod"] = JsonValue::String(NameOf(kCutMethods, boolean->cutMethod));
         definition["fragmentIndex"] = JsonValue::Number(static_cast<double>(boolean->fragmentIndex));
         definition["contactSide"] = JsonValue::Number(boolean->contactSide);
         JsonArray removals;
@@ -389,7 +391,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
         }
     } else if (const auto* thicken =
                    std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition)) {
-        if (explicitSideMethods) {
+        if (schema >= kSideMethodSchema) {
             definition["sideMethod"] = JsonValue::String(NameOf(kSideMethods, thicken->sideMethod));
         }
         if (thicken->targetOffsetMm != 0.0) definition["targetOffsetMm"] = JsonValue::Number(thicken->targetOffsetMm);
@@ -531,7 +533,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     return JsonValue::Object(std::move(object));
 }
 
-[[nodiscard]] JsonValue WriteFeature(const Feature& feature, bool explicitSideMethods)
+[[nodiscard]] JsonValue WriteFeature(const Feature& feature, int schema)
 {
     JsonObject object;
     object["id"] = WriteId(feature.id);
@@ -539,7 +541,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     object["displayName"] = JsonValue::String(feature.displayName);
     object["enabled"] = JsonValue::Bool(feature.enabled);
     object["revision"] = JsonValue::Number(static_cast<double>(feature.revision));
-    object["definition"] = WriteDefinition(feature, explicitSideMethods);
+    object["definition"] = WriteDefinition(feature, schema);
     JsonArray outputs;
     for (const FeatureOutput& output : feature.outputs) {
         JsonObject item;
@@ -584,8 +586,9 @@ std::string WriteDocumentJson(const DocumentFile& file)
     const DocumentSnapshot& snapshot = file.snapshot;
     JsonObject root;
     root["format"] = JsonValue::String(kFormatName);
-    const bool explicitSideMethods = NeedsSideMethods(snapshot.features);
-    root["schemaVersion"] = JsonValue::Number(explicitSideMethods ? kSideMethodSchema : kLegacySchema);
+    const int schema = NeedsCutMethods(snapshot.features) ? kCutMethodSchema
+        : (NeedsSideMethods(snapshot.features) ? kSideMethodSchema : kLegacySchema);
+    root["schemaVersion"] = JsonValue::Number(schema);
     root["documentId"] = WriteId(snapshot.id);
     root["revision"] = JsonValue::Number(static_cast<double>(snapshot.revision));
 
@@ -635,7 +638,7 @@ std::string WriteDocumentJson(const DocumentFile& file)
 
     JsonArray features;
     for (const Feature& feature : snapshot.features) {
-        features.push_back(WriteFeature(feature, explicitSideMethods));
+        features.push_back(WriteFeature(feature, schema));
     }
     root["features"] = JsonValue::Array(std::move(features));
 

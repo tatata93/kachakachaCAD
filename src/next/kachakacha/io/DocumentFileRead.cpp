@@ -853,7 +853,29 @@ void ReadDefinition(Loader& loader, Feature& feature, const JsonValue& definitio
     }
 }
 
-// 版3の混在文書で1個だけ方式欄が欠けても、旧方式に戻してしまわない。
+void ReadCutMethod(Loader& loader, Feature& feature, const JsonValue& definition,
+    const std::string& where, bool explicitCuts)
+{
+    const auto* field = definition.Find("cutMethod");
+    if (!explicitCuts || feature.type != FeatureType::Boolean) {
+        if (field) loader.Fail(kBadValue, "この文書の版または操作には切削方式を指定できません。", where);
+        return;
+    }
+    auto* cut = std::get_if<domain::BooleanDefinition>(&feature.definition);
+    if (!cut || !field || field->Type() != JsonType::String) {
+        loader.Fail(kBadValue, "切削方式を読み取れません。", where + ".cutMethod");
+        return;
+    }
+    cut->cutMethod = loader.ParseEnum(kCutMethods, field->AsString(),
+        where + ".cutMethod", domain::CutMethod::Legacy);
+    if (cut->cutMethod == domain::CutMethod::RuledV1 &&
+        (loader.Number(definition, "mode", where) != 1
+        || loader.Number(definition, "fragmentIndex", where) != -1
+        || loader.Number(definition, "contactSide", where) != 0))
+        loader.Fail(kBadValue, "この切削方式は部品を引く操作でのみ使えます。", where);
+}
+
+// 版3以降の混在文書で1個だけ方式欄が欠けても、旧方式に戻してしまわない。
 void ReadSideMethod(Loader& loader, Feature& feature, const JsonValue& definition,
     const std::string& where, bool explicitMethods)
 {
@@ -903,10 +925,11 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
         return Result<DocumentFile>::Failure(loader.Take());
     }
     const double schemaVersion = loader.Number(root, "schemaVersion", "$");
-    const bool explicitMethods = schemaVersion == kSideMethodSchema;
+    const bool explicitCuts = schemaVersion == kCutMethodSchema;
+    const bool explicitMethods = schemaVersion == kSideMethodSchema || explicitCuts;
     if (schemaVersion != kLegacySchema && !explicitMethods) {
         loader.Fail(kNotOurFile, "対応していない版の文書です。",
-            "schemaVersion=" + std::to_string(schemaVersion) + " (対応する版は2と3です)");
+            "schemaVersion=" + std::to_string(schemaVersion) + " (対応する版は2、3、4です)");
         return Result<DocumentFile>::Failure(loader.Take());
     }
 
@@ -1091,6 +1114,7 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
             if (const JsonValue* definition = loader.ObjectAt(item, "definition", where)) {
                 ReadDefinition(loader, feature, *definition, where + ".definition");
                 ReadSideMethod(loader, feature, *definition, where + ".definition", explicitMethods);
+                ReadCutMethod(loader, feature, *definition, where + ".definition", explicitCuts);
             }
 
             std::set<std::string> keys;
@@ -1133,7 +1157,10 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
         }
     }
 
-    if (explicitMethods && !NeedsSideMethods(snapshot.features)) {
+    if (explicitCuts && !NeedsCutMethods(snapshot.features)) {
+        loader.Fail(kNotOurFile, "版4の切削履歴がありません。", "$.schemaVersion");
+    }
+    if (schemaVersion == kSideMethodSchema && !NeedsSideMethods(snapshot.features)) {
         loader.Fail(kNotOurFile, "版3の厚みの履歴がありません。", "$.schemaVersion");
     }
     // 残した参照寸法。古い文書には無いので、無ければ空のままにする。

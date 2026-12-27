@@ -30,6 +30,15 @@ using geometry::QuantityKind;
 inline constexpr const char* kFormatName = "kachakachaCAD";
 inline constexpr int kLegacySchema = 2;
 inline constexpr int kSideMethodSchema = 3;
+inline constexpr int kCutMethodSchema = 4;
+
+[[nodiscard]] inline bool NeedsCutMethods(const std::vector<domain::Feature>& features)
+{
+    return std::any_of(features.begin(), features.end(), [](const domain::Feature& feature) {
+        const auto* cut = std::get_if<domain::BooleanDefinition>(&feature.definition);
+        return cut && cut->cutMethod != domain::CutMethod::Legacy;
+    });
+}
 
 // 表示状態や再構築順ではなく、今回保存する履歴全体を調べる。
 [[nodiscard]] inline bool NeedsSideMethods(const std::vector<domain::Feature>& features)
@@ -55,6 +64,10 @@ struct NamedEnum {
     const char* name;
 };
 
+inline constexpr NamedEnum<domain::CutMethod> kCutMethods[]{
+    {domain::CutMethod::Legacy, "legacy"},
+    {domain::CutMethod::RuledV1, "ruled_v1"},
+};
 inline constexpr NamedEnum<domain::ThickenSideMethod> kSideMethods[]{
     {domain::ThickenSideMethod::Legacy, "legacy"},
     {domain::ThickenSideMethod::RuledV1, "ruled_v1"},

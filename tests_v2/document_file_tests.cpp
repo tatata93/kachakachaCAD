@@ -1049,6 +1049,62 @@ KACHA_V2_TEST(documentFile, band_methods_follow_extraction_copy_import_and_undo)
     VerifyBandFile(test.file, true);
 }
 
+KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_or_disabled)
+{
+    using namespace kachakacha::v2;
+    using Cut = domain::BooleanDefinition;
+    using Method = domain::CutMethod;
+    for (auto side : {Side::Legacy, Side::RuledV1}) {
+        for (bool enabled : {true, false}) for (bool hidden : {true, false}) {
+            for (int extra : {0, 1, 2}) {
+                BandFile test;
+                const auto a = test.Add(side), b = test.Add(Side::Legacy);
+                const auto c = test.Add(Side::Legacy);
+                const auto add = [&](Method method) {
+                    auto& snapshot = test.file.snapshot;
+                    test.Add(Side::Legacy, 0, enabled, hidden ? Visibility::Hidden : Visibility::Visible);
+                    auto& f = snapshot.features.back();
+                    f.type = FeatureType::Boolean;
+                    Cut cut;
+                    cut.mode = 1;
+                    cut.targets = {a};
+                    cut.tools = {b, c};
+                    cut.cutMethod = method;
+                    f.inputEntityIds = {a, b, c};
+                    f.definition = cut;
+                };
+                if (extra == 1) add(Method::Legacy);
+                add(Method::RuledV1);
+                if (extra == 2) add(Method::Legacy);
+                const auto json = WriteDocumentJson(test.file);
+                Require(json.find("\"schemaVersion\": 4") != std::string::npos, "schema 4 for verified cuts");
+                const auto archive = SaveDocument(test.file);
+                Require(archive.HasValue(), "mixed cut history saved");
+                const auto read = LoadDocument(archive.Value());
+                Require(read.HasValue(), read.FirstSummaryJa());
+                RequireEqual(WriteDocumentJson(read.Value()), json, "method, orders and visibility survive");
+                auto& snapshot = test.file.snapshot;
+                for (auto& f : snapshot.features)
+                    if (auto* cut = std::get_if<Cut>(&f.definition)) cut->cutMethod = Method::Legacy;
+                VerifyBandFile(test.file, side == Side::RuledV1);
+                if (extra || !enabled || hidden) continue;
+                const std::string key = "\"cutMethod\": \"ruled_v1\"";
+                RequireRejects(Replace(json, key, "\"cutMethod\": \"unknown\""), "KCD2-D003",
+                    "new method must not be guessed");
+                RequireRejects(Replace(json, key, "\"cutMethod\": 0"), "KCD2-D002", "wrong type");
+                RequireRejects(Replace(json, key, "\"removed\": true"), "KCD2-D002", "missing marker");
+                RequireRejects(Replace(json, "\"mode\": 1", "\"mode\": 1.5"), "KCD2-D002", "fractional mode");
+                RequireRejects(Replace(json, "\"schemaVersion\": 4", "\"schemaVersion\": 3"), "KCD2-D002",
+                    "no silent downgrade");
+                RequireRejects(Replace(json, key, "\"cutMethod\": \"legacy\""), "KCD2-D001",
+                    "missing versioned cut");
+                std::get<Cut>(snapshot.features.back().definition).cutMethod = static_cast<Method>(77);
+                Require(!SaveDocument(test.file).HasValue(), "reject unknown method on save");
+            }
+        }
+    }
+}
+
 KACHA_V2_TEST(documentFile, reject_ambiguous_or_unsupported_band_history)
 {
     BandFile test;
@@ -1058,7 +1114,7 @@ KACHA_V2_TEST(documentFile, reject_ambiguous_or_unsupported_band_history)
     const auto json = WriteDocumentJson(test.file);
     RequireRejects(Replace(json, "\"schemaVersion\": 3", "\"schemaVersion\": 2"), "KCD2-D002",
         "method in a legacy file");
-    RequireRejects(Replace(json, "\"schemaVersion\": 3", "\"schemaVersion\": 4"), "KCD2-D001",
+    RequireRejects(Replace(json, "\"schemaVersion\": 3", "\"schemaVersion\": 5"), "KCD2-D001",
         "future schema");
     for (const auto* mode : {"legacy", "ruled_v1"}) {
         const auto token = std::string("\"sideMethod\": \"") + mode + "\"";

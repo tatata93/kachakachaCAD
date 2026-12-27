@@ -20,8 +20,14 @@ constexpr const char* kNoDocument = "KCD2-D005";
 
 Result<std::string> SaveDocument(const DocumentFile& file)
 {
-    if (detail::NeedsSideMethods(file.snapshot.features)) {
+    const bool cuts = detail::NeedsCutMethods(file.snapshot.features);
+    if (cuts || detail::NeedsSideMethods(file.snapshot.features)) {
         for (const auto& feature : file.snapshot.features) {
+            if (cuts && (feature.type == domain::FeatureType::Boolean)
+                    != std::holds_alternative<domain::BooleanDefinition>(feature.definition)) {
+                return Result<std::string>::Failure(MakeError(kBadShape,
+                    "足し引きの履歴と定義が一致しません。", feature.displayName));
+            }
             const bool thicken = feature.type == domain::FeatureType::ThickenSurface;
             if (thicken != std::holds_alternative<domain::ThickenSurfaceDefinition>(feature.definition)) {
                 return Result<std::string>::Failure(MakeError(kBadShape,

@@ -470,7 +470,7 @@ void V2MainWindow::RefreshBooleanAll()
     } else {
         hint = QString::fromStdString(BooleanHintJa(booleanInput_));
         if (!BooleanReady(booleanInput_))
-            hint += QStringLiteral("。3Dビューか左一覧で土台を1個、相手を1個以上選んでください。");
+            hint += QStringLiteral("。3Dビューか左一覧で部品を2つ以上選んでください（土台1つ、相手1つ以上）。");
     }
     SetStatus(QStringLiteral("%1: %2").arg(QString::fromUtf8(label.data(), label.size()), hint));
 }

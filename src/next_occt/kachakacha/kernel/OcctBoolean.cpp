@@ -1,4 +1,5 @@
 #include "kachakacha/kernel/OcctBoolean.h"
+#include "kachakacha/kernel/OcctRuledCut.h"
 
 #include <cmath>
 #include <algorithm>
@@ -268,8 +269,8 @@ Result<std::vector<KernelShapeHandle>> BooleanSolidComponents(KernelShapeHandle 
     }
 }
 
-Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
-    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm)
+static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
+    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm, bool* recovery)
 {
     using Out = Result<BooleanBuildResult>;
     TopoDS_Shape base;
@@ -292,12 +293,12 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
                 "入力部品の閉じ方と法線を確認してください。"));
         }
         std::string stoppedAt;
-        const TopoDS_Shape made = RunOperation(operation, base, other, stoppedAt);
+        auto made = RunOperation(operation, base, other, stoppedAt);
         if (!stoppedAt.empty() || made.IsNull()) {
             return Out::Failure(MakeError(kBooleanFailed, "足し引きを行えませんでした。",
                 stoppedAt.empty() ? std::string("形が出来ませんでした。") : stoppedAt));
         }
-        const double after = VolumeOf(made,reference);
+        double after = VolumeOf(made,reference);
         const double volumeTolerance = std::max(std::pow(std::max(toleranceMm, 1e-6), 3.0),
             std::max(before, added) * 1e-7);
         if (!std::isfinite(after) || after < -volumeTolerance
@@ -323,28 +324,37 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
         if(operation==BooleanOperation::Union&&!ConnectedUnion(made))
             return Out::Failure(DisconnectedAddition());
         const double scale = before > 0.0 ? before : 1.0;
-        if (std::abs(after - before) / scale <= 1.0e-9) {
-            if (operation == BooleanOperation::Difference) {
-                // A batch skips NoChange tools. A contradictory cut must abort the batch.
-                const auto evidence = CheckOverlap(base, other, toleranceMm);
-                if (evidence == OverlapEvidence::InteriorPoint)
+        const bool unchanged = std::abs(after - before) / scale <= 1.0e-9;
+        if (operation != BooleanOperation::Difference && unchanged)
+            return Out::Failure(NoChange(operation));
+        // A near-unchanged cut may be a real shallow pocket. Check the actual
+        // remainder before considering a retry. A batch skips NoChange tools,
+        // so a contradictory cut must fail unless the retry is verified.
+        if (operation == BooleanOperation::Difference && (unchanged || before - after <= volumeTolerance)) {
+            if (!unchanged && after > before)
+                return Out::Failure(MakeError(kBooleanFailed,
+                    "引いた結果の体積が増えたため、変更しませんでした。",
+                    "入力部品は保持しています。切りたい範囲を貫く別の立体を作り、引く相手に指定してください。"));
+            const auto evidence = unchanged ? CheckOverlap(base, other, toleranceMm)
+                                            : CheckOverlap(other, made, toleranceMm);
+            if (evidence == OverlapEvidence::InteriorPoint) {
+                const auto retry = recovery
+                    ? detail::RetryRuledCut(base, other, before, added, volumeTolerance, toleranceMm)
+                    : TopoDS_Shape{};
+                const double measured = retry.IsNull() ? 0.0 : VolumeOf(retry, reference);
+                if (!(std::isfinite(measured) && measured > 0 && before - measured > volumeTolerance
+                    && before - measured <= added + volumeTolerance)
+                    || CheckOverlap(other, retry, toleranceMm) == OverlapEvidence::InteriorPoint)
                     return Out::Failure(MakeError(kBooleanFailed,
-                        "部品の重なりを検出しましたが、引いても土台の体積が減らないため、変更しませんでした。",
+                        unchanged ? "部品の重なりを検出しましたが、引いても土台の体積が減らないため、変更しませんでした。"
+                                  : "引いた後も工具と材料の重なりを検出したため、変更しませんでした。",
                         "入力部品は保持しています。切りたい範囲を貫く別の立体を作り、引く相手に指定してください。"));
+                made = retry;
+                after = measured;
+                if (recovery) *recovery = true;
+            } else if (unchanged) {
                 return Out::Failure(NoChange(operation, evidence == OverlapEvidence::DisjointBounds));
             }
-            // 何も変わらないのに「足しました」と言うのが V1 の悪癖だった。
-            return Out::Failure(NoChange(operation));
-        }
-        // A cut can split some faces and change the integrated volume slightly
-        // while leaving the cutter inside the stock. Inspect the actual result,
-        // not the inputs: a genuine shallow pocket also has a small volume.
-        if (operation == BooleanOperation::Difference && before - after <= volumeTolerance
-            && (after > before || CheckOverlap(other, made, toleranceMm) == OverlapEvidence::InteriorPoint)) {
-            return Out::Failure(MakeError(kBooleanFailed,
-                after > before ? "引いた結果の体積が増えたため、変更しませんでした。"
-                               : "引いた後も工具と材料の重なりを検出したため、変更しませんでした。",
-                "入力部品は保持しています。切りたい範囲を貫く別の立体を作り、引く相手に指定してください。"));
         }
         BooleanBuildResult built;
         built.handle = StoreShape(made);
@@ -371,18 +381,25 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
     }
 }
 
-Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
-    KernelShapeHandle first, const std::vector<KernelShapeHandle>& tools, double toleranceMm)
+Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
+    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm)
+{
+    return BuildSingle(operation, first, second, toleranceMm, nullptr);
+}
+
+static Result<BooleanBuildResult> BuildBatch(BooleanOperation operation,
+    KernelShapeHandle first, const std::vector<KernelShapeHandle>& tools, double toleranceMm,
+    bool* recovery)
 {
     using Out = Result<BooleanBuildResult>;
     if (tools.empty()) return Out::Failure(MakeError(kBooleanTargetMissing, "相手の部品がありません。", {}));
-    if (tools.size() == 1) return BuildBoolean(operation, first, tools.front(), toleranceMm);
+    if (tools.size() == 1) return BuildSingle(operation, first, tools.front(), toleranceMm, recovery);
     if (operation != BooleanOperation::Union) {
         auto current = first;
         double before = -1;
         BooleanBuildResult result;
         for (const auto tool : tools) {
-            const auto next = BuildBoolean(operation, current, tool, toleranceMm);
+            const auto next = BuildSingle(operation, current, tool, toleranceMm, recovery);
             if (!next.HasValue()) {
                 if(next.Diagnostics().size()==1&&next.Diagnostics().front().code==kBooleanNoChange)continue;
                 if(current.value!=first.value)ReleaseShape(current);
@@ -444,6 +461,11 @@ Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
     }
 }
 
+Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
+    KernelShapeHandle first, const std::vector<KernelShapeHandle>& tools, double toleranceMm)
+{
+    return BuildBatch(operation, first, tools, toleranceMm, nullptr);
+}
 #else
 
 Result<std::vector<KernelShapeHandle>> BooleanSolidComponents(KernelShapeHandle)
@@ -470,5 +492,19 @@ Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
 }
 
 #endif // KACHACAD_V2_WITH_OCCT
+
+Result<BooleanBuildResult> detail::BuildPanelCuts(KernelShapeHandle stock,
+    const std::vector<KernelShapeHandle>& tools, double toleranceMm, bool& usedRecovery)
+{
+    usedRecovery = false;
+#ifdef KACHACAD_V2_WITH_OCCT
+    bool used = false;
+    auto result = BuildBatch(BooleanOperation::Difference, stock, tools, toleranceMm, &used);
+    usedRecovery = result.HasValue() && used;
+    return result;
+#else
+    return BuildBooleans(BooleanOperation::Difference, stock, tools, toleranceMm);
+#endif
+}
 
 } // namespace kachakacha::v2::kernel

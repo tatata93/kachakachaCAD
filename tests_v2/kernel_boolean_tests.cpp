@@ -10,6 +10,20 @@
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctThicken.h"
+#include "kachakacha/kernel/OcctRuledCut.h"
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepBuilderAPI_Sewing.hxx>
+#include <BRepCheck_Analyzer.hxx>
+#include <BRepGProp.hxx>
+#include <BRepLib.hxx>
+#include <GProp_GProps.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierSurface.hxx>
+#include <NCollection_Array1.hxx>
+#include <NCollection_Array2.hxx>
+#include <TopoDS_Face.hxx>
+#include <TopoDS_Shell.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
 #include <gp_Ax1.hxx>
@@ -282,6 +296,80 @@ KACHA_V2_TEST(kernel_boolean, disconnected_addition_is_refused_without_leaking_o
     const auto retry=BuildBoolean(BooleanOperation::Union,a,overlap,1e-6);
     Require(retry.HasValue(),retry.FirstSummaryJa());
     kernel::ReleaseShape(retry.Value().handle);kernel::ReleaseShape(a);kernel::ReleaseShape(apart);kernel::ReleaseShape(overlap);
+}
+
+namespace {
+// The upper edge has 64 alternating shallow ramps. Its average height over
+// each full interval is 1 mm. No private model or stored tessellation needed.
+TopoDS_Solid TestPanel(bool folded, double from, double to, double bottom)
+{
+    BRepBuilderAPI_Sewing sew(1.e-7);
+    const int n = folded ? 2 : 65;
+    const double lo = folded ? -1 : 0, hi = folded ? 5 : 4;
+    auto point = [&](int i, int corner) {
+        const double t = double(i - 1) / (n - 1);
+        const double top = folded ? bottom + 2 : (i % 2 ? .96 : 1.04);
+        return gp_Pnt(from + (to - from) * t, corner == 0 || corner == 3 ? lo : hi,
+            corner < 2 ? bottom : top);
+    };
+    for (int k = 0; k < 6; ++k) {
+        const int m = k < 4 ? n : 2;
+        NCollection_Array2<gp_Pnt> poles(1, m, 1, 2);
+        for (int i = 1; i <= m; ++i) {
+            if (k < 4) {
+                poles(i, 1) = point(i, k);
+                poles(i, 2) = point(i, (k + 1) % 4);
+            } else {
+                poles(i, 1) = point(k == 4 ? 1 : n, i - 1);
+                poles(i, 2) = point(k == 4 ? 1 : n, 4 - i);
+            }
+        }
+        if (m == 2) {
+            sew.Add(BRepBuilderAPI_MakeFace(new Geom_BezierSurface(poles), 1.e-7).Face());
+        } else {
+            NCollection_Array1<double> u(1, m), v(1, 2);
+            NCollection_Array1<int> mu(1, m), mv(1, 2);
+            for (int i = 1; i <= m; ++i) {
+                u(i) = double(i - 1) / (m - 1);
+                mu(i) = i == 1 || i == m ? 2 : 1;
+            }
+            v(1) = 0; v(2) = 1; mv(1) = mv(2) = 2;
+            sew.Add(BRepBuilderAPI_MakeFace(new Geom_BSplineSurface(poles, u, v, mu, mv, 1, 1), 1.e-7).Face());
+        }
+    }
+    sew.Perform();
+    auto solid = BRepBuilderAPI_MakeSolid(TopoDS::Shell(sew.SewedShape())).Solid();
+    Require(BRepLib::OrientClosedSolid(solid) && BRepCheck_Analyzer(solid).IsValid(), "panel closed");
+    return solid;
+}
+}
+
+KACHA_V2_TEST(kernel_boolean, ruled_panel_retry_conserves_volume_and_refuses_disjoint_tools)
+{
+    using kachakacha::v2::kernel::detail::RetryRuledCut;
+    const auto band = TestPanel(false, 0, 8, 0);
+    for (double height : {.10, .30, .50, .65, .85}) {
+        for (bool left : {true, false}) {
+            const auto other = TestPanel(true, left ? -2 : 4, left ? 4 : 10, height);
+            for (bool reverse : {true, false}) {
+                const auto& stock = reverse ? other : band;
+                const auto& tool = reverse ? band : other;
+                const double before = reverse ? 72 : 32;
+                const auto result = RetryRuledCut(stock, tool, before, reverse ? 32 : 72, 1.e-6, 1.e-6);
+                Require(!result.IsNull(), "two adjoining bands cut successfully");
+                GProp_GProps volume;
+                BRepGProp::VolumeProperties(result, volume, 1.e-8, true);
+                RequireNear(volume.Mass(), before - 16 * (1 - height), 1.e-6, "intersection of 32 ramps");
+                const gp_Pnt sample(left ? 1.94 : 5.94, 2, .92);
+                Require(BRepClass3d_SolidClassifier(stock, sample, 1.e-6).State() == TopAbs_IN
+                    && BRepClass3d_SolidClassifier(tool, sample, 1.e-6).State() == TopAbs_IN
+                    && BRepClass3d_SolidClassifier(result, sample, 1.e-6).State() == TopAbs_OUT,
+                    "removed material absent, both original panels intact");
+            }
+        }
+    }
+    const auto apart = TestPanel(true, 10, 16, .3);
+    Require(RetryRuledCut(band, apart, 32, 72, 1.e-6, 1.e-6).IsNull(), "no fictitious cut");
 }
 
 KACHA_V2_TEST(kernel_boolean, small_real_pockets_survive_residual_material_checks)

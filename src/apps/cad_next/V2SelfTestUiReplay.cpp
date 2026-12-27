@@ -615,13 +615,29 @@ struct Replay {
         const bool inspectionImage=command=="thicken.inspection_image";
         if (!exportConfirm && !inspectionImage && command!="file.open" && command!="file.save_as" && command!="file.save") return false;
         const bool cancel=step["cancel"].toBool();
+        const auto stepDialog = step["stepDialog"].toString();
+        if (!stepDialog.isEmpty() && (!exportConfirm ||
+            (stepDialog != "reference" && stepDialog != "normal" && stepDialog != "blocked"))) return false;
         bool handled=false;
+        bool opened=false;
         QTimer watch;
         watch.setInterval(5);
         QObject::connect(&watch,&QTimer::timeout,&w,[&] {
             auto* dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
             if (!dialog) return;
+            opened=true;
             watch.stop();
+            if (!stepDialog.isEmpty()) {
+                const auto* name = dialog->findChild<QLineEdit*>("fileNameEdit");
+                const bool reference = stepDialog == "reference";
+                if (stepDialog == "blocked" || !name ||
+                    dialog->windowTitle().contains(QStringLiteral("工作不可")) != reference ||
+                    dialog->selectedNameFilter().contains(QStringLiteral("参考専用")) != reference ||
+                    name->text().contains(QStringLiteral("参考専用_工作不可.step")) != reference) {
+                    dialog->reject();
+                    return;
+                }
+            }
             if (!cancel) {
                 auto* name=dialog->findChild<QLineEdit*>("fileNameEdit");
                 auto* buttons=dialog->findChild<QDialogButtonBox*>();
@@ -638,7 +654,13 @@ struct Replay {
         watch.start();
         if (!exportConfirm && !inspectionImage) return MenuCommand(w,command) && handled;
         auto* button=w.findChild<QPushButton*>(inspectionImage ? "thickenSaveInspectionImage" : "outputConfirm");
-        return button&&button->isVisible()&&Mouse(*button,button->rect().center())&&handled;
+        if (!button || !button->isVisible() || !Mouse(*button,button->rect().center())) return false;
+        if (stepDialog == "blocked") {
+            const auto* status = w.findChild<QLabel*>("outputStatus");
+            return !opened && status && status->isVisible() && !button->isEnabled() &&
+                status->text().contains(QStringLiteral("保存しません"));
+        }
+        return handled;
     }
 
     bool OutputOrbit(const QJsonObject& step)

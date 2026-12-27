@@ -183,10 +183,33 @@ void V2OutputTool::RefreshPreview() {
     save_->setText(merge?QStringLiteral("別名で組み合わせて保存…"):format==3?QStringLiteral("同一KCDへコピーを作成"):QStringLiteral("保存先を選んで出力…"));
     status_->setText(merge?(mergeTarget_->Ready()?QStringLiteral("%1へ%2個を追加して新規保存します。").arg(mergeTarget_->Description()).arg(prepared_.size()):QStringLiteral("組み合わせる既存KCD2を選んでください。")):QStringLiteral("%1個の出力形状。%2").arg(prepared_.size()).arg(notes));
 }
-void V2OutputTool::Run(){const int format=format_->currentIndex();if(format==3){if(SaveTo(QString()))close();return;}
-    const QString extension=format==0?QStringLiteral("stl"):format==1?QStringLiteral("step"):
-        format==PartStlArchiveFormat?QStringLiteral("zip"):QStringLiteral("kcd2");
-    QFileDialog dialog(this,QStringLiteral("出力先"));dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setNameFilter(QStringLiteral("出力 (*.%1)").arg(extension));dialog.setDefaultSuffix(extension);
-    if(dialog.exec()!=QDialog::Accepted || dialog.selectedFiles().isEmpty())return;
-    if(SaveTo(dialog.selectedFiles().front()))close();}
+QString V2OutputTool::ChooseDestination(const QString& extension, bool referenceOnly)
+{
+    QFileDialog dialog(this, referenceOnly ? QStringLiteral("参考専用のSTEPを保存（工作不可）")
+                                           : QStringLiteral("出力先"));
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilter(referenceOnly ? QStringLiteral("参考専用・工作不可 (*.step)")
+                                       : QStringLiteral("出力 (*.%1)").arg(extension));
+    dialog.setDefaultSuffix(extension);
+    if (referenceOnly) dialog.selectFile(QStringLiteral("参考専用_工作不可.step"));
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty()) return {};
+    return dialog.selectedFiles().front();
+}
+
+void V2OutputTool::Run()
+{
+    const int format = format_->currentIndex();
+    if (format == 1) {
+        // Pick a filename once, after we know whether this STEP is reference-only.
+        if (SaveOutput({}, true)) close();
+        return;
+    }
+    if (format == 3) {
+        if (SaveTo({})) close();
+        return;
+    }
+    const auto extension = format == 0 ? QStringLiteral("stl")
+        : format == PartStlArchiveFormat ? QStringLiteral("zip") : QStringLiteral("kcd2");
+    const auto path = ChooseDestination(extension, false);
+    if (!path.isEmpty() && SaveTo(path)) close();
+}

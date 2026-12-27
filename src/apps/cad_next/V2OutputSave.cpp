@@ -105,12 +105,18 @@ bool V2OutputTool::CopyIntoDocument() {
     window_.AdoptCurrentDocument();if(nativeOutput)window_.RebuildKernelShapes();window_.RefreshShapeViews();window_.SetStatus(QStringLiteral("選んだ形状の独立コピーを作成しました。元の対象は残しています。"));return true;
 }
 bool V2OutputTool::SaveTo(const QString& path) {
+    return SaveOutput(path, false);
+}
+bool V2OutputTool::SaveOutput(QString path, bool chooseStepPath) {
+    if (chooseStepPath && format_->currentIndex() != 1) return false;
     if(window_.session_->GetDocument().Revision()!=revision_ || window_.session_->GetDocument().Snapshot().id!=documentId_){SetProblem(QStringLiteral("文書が変更されています。対象を取り込み直してプレビューを確認してください。"));return false;}
     RefreshPreview();if(!save_->isEnabled())return false;
-    if(format_->currentIndex()!=3){
+    const auto validDestination = [&] {
         if(path.isEmpty())return false;
         if(!window_.documentPath_.isEmpty() && QFileInfo(path).absoluteFilePath().compare(QFileInfo(window_.documentPath_).absoluteFilePath(),Qt::CaseInsensitive)==0){SetProblem(QStringLiteral("現在開いているKCDを出力先に上書きできません。別名にしてください。"));return false;}
-    }
+        return true;
+    };
+    if (!chooseStepPath && format_->currentIndex()!=3 && !validDestination()) return false;
     if(!EnsurePrepared())return false;
     if(format_->currentIndex()==3)return CopyIntoDocument();
     if(format_->currentIndex()==4)return MergeIntoNewDocument(path);
@@ -137,6 +143,17 @@ bool V2OutputTool::SaveTo(const QString& path) {
         [](const auto& values){return kachakacha::v2::kernel::OutputStep(values);},shapes);
         if(!content.HasValue()){SetProblem(QString::fromStdString(content.FirstSummaryJa()+"\n"+content.FirstDetailsJa()));return false;}
         bytes=content.Value();warnings=content.Diagnostics();}
+    const bool referenceOnly = std::any_of(warnings.begin(), warnings.end(),
+        [](const auto& diagnostic) { return diagnostic.code == "EXP-W003"; });
+    if (chooseStepPath) {
+        path = ChooseDestination(QStringLiteral("step"), referenceOnly);
+        if (!validDestination()) return false;
+    }
+    if (window_.session_->GetDocument().Revision() != revision_ ||
+        window_.session_->GetDocument().Snapshot().id != documentId_) {
+        SetProblem(QStringLiteral("文書が変更されました。対象を取り込み直してください。"));
+        return false;
+    }
     const auto written=io::WriteFileAtomically(V2DocumentOpen::NativeArchivePath(path),bytes);
     if(!written.HasValue()){SetProblem(QString::fromStdString(written.FirstMessageJa()));return false;}
     auto message = QStringLiteral("プレビューした%1個の形状を%2へ出力しました。").arg(prepared_.size()).arg(path);
@@ -144,6 +161,7 @@ bool V2OutputTool::SaveTo(const QString& path) {
         window_.ReportDiagnostics(warnings);
         message.prepend(QString::fromStdString(warnings.front().summaryJa) + QStringLiteral(" "));
     }
+    if (referenceOnly) message.prepend(QStringLiteral("【参考専用・工作不可】"));
     window_.SetStatus(message);return true;
 }
 bool V2OutputTool::MergeIntoNewDocument(const QString& path) {

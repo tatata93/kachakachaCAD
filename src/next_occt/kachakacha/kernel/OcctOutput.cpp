@@ -42,6 +42,9 @@
 #include <Precision.hxx>
 #include <STEPControl_Writer.hxx>
 #include <STEPControl_Reader.hxx>
+#include <HeaderSection_FileDescription.hxx>
+#include <TCollection_HAsciiString.hxx>
+#include <string_view>
 #include <StepData_Protocol.hxx>
 #include <StepData_StepModel.hxx>
 #include <StepData_StepWriter.hxx>
@@ -840,6 +843,31 @@ Result<CurveSegment> OutputEdge(KernelShapeHandle handle,const Vector3& point) {
 #ifdef KACHACAD_V2_WITH_OCCT
 namespace {
 enum class StepUse { File, RebuildProbe };
+
+// Only edit the header of our own OCCT output. Rewriting the model after
+// validation would round coordinates in the already checked DATA section.
+bool MarkReferenceStep(std::string& content)
+{
+    constexpr std::string_view prefix = "FILE_DESCRIPTION((";
+    constexpr std::string_view warning = "REFERENCE ONLY - DO NOT MANUFACTURE (EXP-W003)";
+    const auto header = content.find("HEADER;");
+    const auto description = content.find(prefix, header);
+    const auto end = content.find("ENDSEC;", header);
+    if (header == std::string::npos || end == std::string::npos || description >= end)
+        return false;
+    content.insert(description + prefix.size(), "'" + std::string(warning) + "',\n  ");
+
+    STEPControl_Reader reader;
+    std::istringstream marked(content);
+    if (reader.ReadStream("reference.step", marked) != IFSelect_RetDone || reader.StepModel().IsNull())
+        return false;
+    const auto field = occ::down_cast<HeaderSection_FileDescription>(
+        reader.StepModel()->HeaderEntity(STANDARD_TYPE(HeaderSection_FileDescription)));
+    if (field.IsNull() || field->NbDescription() < 1) return false;
+    const auto first = field->DescriptionValue(1);
+    return !first.IsNull() && warning == first->ToCString();
+}
+
 Result<std::string> StepCandidate(const std::vector<KernelShapeHandle>& handles, StepUse use) {
     std::string stage="元の形の検証";
     try {
@@ -908,6 +936,9 @@ Result<std::string> StepCandidate(const std::vector<KernelShapeHandle>& handles,
             stage = "STEP再読込後の辺と面の照合";
             if (auto problem = detail::StepTrimProblem(readback.solids)) {
                 if (problem->IsError()) return Result<std::string>::Failure(std::move(*problem));
+                if (problem->code == "EXP-W003" && !MarkReferenceStep(*content))
+                    return Result<std::string>::Failure(base::MakeError("EXP-P003",
+                        "参考専用の表示をSTEPに記録できないため保存しませんでした。"));
                 // A repeated export must never turn a warning into a clean cache hit.
                 return Result<std::string>::Success(std::move(*content), {std::move(*problem)});
             }

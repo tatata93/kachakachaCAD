@@ -60,6 +60,8 @@ private:
     bool PreparePreview();
     bool CopyIntoDocument();
     bool MergeIntoNewDocument(const QString& path);
+    QString ChooseDestination(const QString& extension, bool referenceOnly);
+    bool SaveOutput(QString path, bool chooseStepPath);
     void Run();
     void SetProblem(const QString& problem);
     V2MainWindow& window_;

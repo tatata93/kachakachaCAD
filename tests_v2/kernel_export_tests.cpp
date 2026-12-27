@@ -1056,6 +1056,19 @@ TopoDS_Shape CylinderTrimExcursion(int i)
 KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_readback)
 {
     namespace kernel = kachakacha::v2::kernel;
+    const auto verifyReference = [](const std::string& bytes, int count) {
+        const std::string marker = "REFERENCE ONLY - DO NOT MANUFACTURE (EXP-W003)";
+        const auto first = bytes.find(marker);
+        Require(first < bytes.find("ENDSEC;") && first > bytes.find("FILE_DESCRIPTION((")
+            && bytes.find(marker, first + 1) == std::string::npos, "one reference warning in the STEP header");
+        STEPControl_Reader reader;
+        std::istringstream input(bytes);
+        Require(reader.ReadStream("reference.step", input) == IFSelect_RetDone && reader.TransferRoots(),
+            "a standalone marked STEP can be opened");
+        int actual = 0;
+        for (TopExp_Explorer e(reader.OneShape(), TopAbs_SOLID); e.More(); e.Next()) ++actual;
+        Require(actual == count, "the warning covers the entire selection without dropping a solid");
+    };
     // Exercise each of the 24 face/edge occurrences. The 3D edge, endpoints,
     // volume and locus of the pcurve stay fixed, only its speed changes.
     for (int i = 0; i < 24; ++i) {
@@ -1064,6 +1077,7 @@ KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_read
         const auto good = kernel::StoreShape(shape);
         const auto baseline = kernel::OutputStep({good});
         Require(baseline.HasValue() && baseline.Diagnostics().empty(), "undisturbed spline box exports cleanly");
+        Require(baseline.Value().find("EXP-W003") == std::string::npos, "a normal STEP stays unmarked");
         auto changed = BRepBuilderAPI_Copy(shape, true, false).Shape();
         TopExp_Explorer faces(changed, TopAbs_FACE);
         for (int n = 0; n < i%6; ++n) faces.Next();
@@ -1096,11 +1110,18 @@ KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_read
             && raised.FirstDetailsJa().find("許容差")!=std::string::npos
             && repeated.HasValue() && repeated.FirstCode()=="EXP-W003"
             && repeated.FirstDetailsJa()==raised.FirstDetailsJa(), "repeated export retains trim warning");
+        verifyReference(raised.Value(), 1);
+        verifyReference(repeated.Value().content, 1);
+        const auto combined = i%2 ? kernel::OutputStep({reference, good}) : kernel::OutputStep({good, reference});
+        Require(combined.HasValue() && combined.FirstCode()=="EXP-W003", "one warning marks a mixed selection");
+        verifyReference(combined.Value(), 2);
         const auto mixed = i%2 ? kernel::OutputStep({reference, bad}) : kernel::OutputStep({bad, reference});
         Require(!mixed.HasValue() && mixed.FirstCode()=="EXP-P003", "a warning cannot hide a rejected trim");
         kernel::ReleaseShape(reference);
         RequireEqual(kernel::CaptureOutputShape(bad).Value(), before.Value(), "source remains unchanged");
-        Require(kernel::OutputStep({good}).HasValue(), "a failed export does not poison a valid one");
+        const auto clean = kernel::OutputStep({good});
+        Require(clean.HasValue() && clean.Diagnostics().empty() && clean.Value().find("EXP-W003")==std::string::npos,
+            "a failed or reference export does not poison a valid one");
         kernel::ReleaseShape(bad);
         kernel::ReleaseShape(good);
     }

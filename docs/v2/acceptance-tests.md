@@ -602,6 +602,14 @@ DocumentCommandを返すことを検査する。menu/toolbar/shortcutが同じco
 
 open shell、zero volume、self-intersection、厚み未指定FabricationModelを拒否し、0byteファイルを残さない。
 
+STEPの参考出力は通常の工作用出力と区別する。追加の境界検査で EXP-W003 が出た場合、
+保存先の画面で「参考専用・工作不可」と分かる名前を提案する。名前を変更しても、
+STEP の FILE_DESCRIPTION の先頭に「REFERENCE ONLY - DO NOT MANUFACTURE (EXP-W003)」が残ること。
+警告を記録・確認できない場合や、選択中に EXP-P003 の立体が1つでもある場合は保存しない。
+警告と正常な部品の混在、並べ替え、再出力、取消、続けて正常品だけを出す場合も検査する。
+UI再生の file_dialog では stepDialog に reference、normal、blocked を指定して
+保存先の表示と提案名、または保存先を開く前の拒否を検証できる。
+
 ### AT-EXP-012 SVG/DXF曲線
 
 Line/Arc/Bezier/B-splineの型紙を出し、対応するnative curveまたは指定偏差付きsplineとして再読込できる。

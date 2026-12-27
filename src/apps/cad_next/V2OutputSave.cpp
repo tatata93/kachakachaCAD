@@ -33,7 +33,7 @@ std::string PartStlFilename(const std::string& displayName, std::size_t number)
     return QStringLiteral("%1_%2.stl").arg(qulonglong(number), 4, 10, u'0').arg(label).toStdString();
 }
 
-base::Result<std::string> BuildPartStlArchive(const std::vector<V2OutputAsset>& parts)
+base::Result<std::string> BuildPartStlArchive(const std::vector<V2OutputAsset>& parts, double deflection)
 {
     using Out = base::Result<std::string>;
     const io::ZipLimits limits;
@@ -44,7 +44,7 @@ base::Result<std::string> BuildPartStlArchive(const std::vector<V2OutputAsset>& 
     entries.reserve(parts.size());
     std::uint64_t totalBytes = 0;
     for (const auto& part : parts) {
-        const auto stl = kernel::BuildBinaryStl(part.shape, 0.01);
+        const auto stl = kernel::BuildBinaryStl(part.shape, deflection);
         if (!stl.HasValue()) {
             auto error = stl.FirstDiagnostic();
             error.detailsJa = part.entity.displayName + "\n" + error.detailsJa;
@@ -118,7 +118,7 @@ bool V2OutputTool::SaveTo(const QString& path) {
     std::vector<base::Diagnostic> warnings;
     if (format_->currentIndex() == PartStlArchiveFormat) {
         const auto archive = V2Calculation::Call(nullptr, "部品ごとのSTLを生成して検査しています…",
-            BuildPartStlArchive, prepared_);
+            BuildPartStlArchive, prepared_, stlDeflection_->currentData().toDouble());
         if (!archive.HasValue()) {
             SetProblem(QString::fromStdString(archive.FirstSummaryJa() + "\n" + archive.FirstDetailsJa()));
             return false;
@@ -132,7 +132,8 @@ bool V2OutputTool::SaveTo(const QString& path) {
     }else {std::vector<modeling::KernelShapeHandle> shapes;std::vector<V2OutputAsset> curveOwners;
         for(const auto& asset:prepared_){if(!asset.curves.empty()){const auto shape=kernel::OutputCurveShape(asset.curves);if(!shape.HasValue()){SetProblem(QString::fromStdString(shape.FirstSummaryJa()));return false;}shapes.push_back(shape.Value());V2OutputAsset owner;owner.OwnShape(shape.Value());curveOwners.push_back(std::move(owner));}else shapes.push_back(asset.shape);}
         const auto content=format_->currentIndex()==0?V2Calculation::Call(nullptr, "STLを生成して検査しています…",
-        [](const auto&... values) { return kachakacha::v2::kernel::OutputStl(values...); }, shapes,0.01):V2Calculation::Call(nullptr,"STEPを生成して検査しています…",
+        [](const auto&... values) { return kachakacha::v2::kernel::OutputStl(values...); },
+        shapes, stlDeflection_->currentData().toDouble()):V2Calculation::Call(nullptr,"STEPを生成して検査しています…",
         [](const auto& values){return kachakacha::v2::kernel::OutputStep(values);},shapes);
         if(!content.HasValue()){SetProblem(QString::fromStdString(content.FirstSummaryJa()+"\n"+content.FirstDetailsJa()));return false;}
         bytes=content.Value();warnings=content.Diagnostics();}

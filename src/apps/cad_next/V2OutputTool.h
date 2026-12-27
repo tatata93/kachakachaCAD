@@ -70,6 +70,7 @@ private:
     std::uint64_t revision_=0;
     kachakacha::v2::base::DocumentId documentId_;
     QComboBox* format_=nullptr;
+    QComboBox* stlDeflection_=nullptr;
     QComboBox* placement_=nullptr;
     QListWidget* targets_=nullptr;
     QLabel* status_=nullptr;

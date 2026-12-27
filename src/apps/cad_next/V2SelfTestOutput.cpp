@@ -276,6 +276,18 @@ bool PartStlArchive(V2MainWindow& window)
     const auto revision = document.Revision();
     auto* output = V2OutputTool::Open(window, 0);
     if (!output) return false;
+    auto* quality = output->findChild<QComboBox*>("outputStlDeflection");
+    if (!quality || quality->isHidden() || quality->count() != 3
+        || quality->currentData().toDouble() != 0.01) return false;
+    for (const auto value : {0.001, 0.0001, 0.01}) {
+        quality->setCurrentIndex(quality->findData(value));
+        for (const int format : {1, 2, 3, 4, V2OutputTool::PartStlArchiveFormat, 0}) {
+            output->ChooseFormat(format);
+            if (quality->isHidden() != (format >= 1 && format <= 4)
+                || quality->currentData().toDouble() != value || document.Revision() != revision)
+                return false;
+        }
+    }
     std::vector<std::string> separateStls;
     for (const auto& id : {made.part, made.visiblePart}) {
         const auto path = folder.filePath(QStringLiteral("single-%1.stl").arg(separateStls.size()));

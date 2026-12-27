@@ -60,7 +60,23 @@ void V2OutputTool::BuildUi(int format) {
     targets_=new QListWidget(this);targets_->setObjectName("outputTargets");targets_->setMaximumHeight(145);settings->addWidget(targets_);
     format_=new QComboBox(this);format_->setObjectName("outputFormat");format_->addItems({QStringLiteral("STL（面の近似三角形）"),QStringLiteral("STEP（立体・面・線）"),QStringLiteral("別KCD2（現在形状の独立コピー）"),QStringLiteral("同一KCD（現在形状の独立コピー）"),QStringLiteral("別のKCD2とまとめて新規保存")});
     format_->insertItem(PartStlArchiveFormat, QStringLiteral("部品ごとのSTL（ZIP）"));
-    format_->setCurrentIndex(format<0?2:format);settings->addWidget(format_);BuildPlacement(settings);
+    format_->setCurrentIndex(format<0?2:format);settings->addWidget(format_);
+    stlDeflection_ = new QComboBox(this);
+    stlDeflection_->setObjectName("outputStlDeflection");
+    stlDeflection_->setAccessibleName(QStringLiteral("STLの分割の細かさ"));
+    stlDeflection_->addItem(QStringLiteral("STL分割　標準（0.01 mm）"), 0.01);
+    stlDeflection_->addItem(QStringLiteral("STL分割　細かい（0.001 mm）"), 0.001);
+    stlDeflection_->addItem(QStringLiteral("STL分割　最も細かい（0.0001 mm）"), 0.0001);
+    stlDeflection_->setToolTip(QStringLiteral(
+        "曲面を三角形に分けるときのたわみの目安です。細かくすると出力時間と容量が増えます。"
+        "元の形状と画面の下見は変わりません。"));
+    settings->addWidget(stlDeflection_);
+    const auto showStl = [this](int index) {
+        stlDeflection_->setVisible(index == 0 || index == PartStlArchiveFormat);
+    };
+    showStl(format_->currentIndex());
+    QObject::connect(format_, &QComboBox::currentIndexChanged, this, showStl);
+    BuildPlacement(settings);
     mergeTarget_=new V2OutputMergeTarget(this,[this]{
         return window_.pathChooser_?window_.pathChooser_(false):QFileDialog::getOpenFileName(this,QStringLiteral("組み合わせる既存ファイル"),QString(),QStringLiteral("KCD2 (*.kcd2)"));
     },[this]{RefreshPreview();});settings->addWidget(mergeTarget_);mergeTarget_->setVisible(format_->currentIndex()==4);

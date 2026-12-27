@@ -7,6 +7,7 @@
 #include "kachakacha/base/Ids.h"
 #include "kachakacha/domain/Entity.h"
 #include "kachakacha/domain/ImageDefinition.h"
+#include "kachakacha/domain/ThickenSideMethod.h"
 #include "kachakacha/geometry/CurveSegment.h"
 #include "kachakacha/geometry/Expression.h"
 
@@ -289,6 +290,7 @@ struct ThickenSurfaceDefinition {
     std::optional<EntityId> targetPlane;
     double targetOffsetMm = 0.0;
     std::string targetFaceBrep;
+    ThickenSideMethod sideMethod = ThickenSideMethod::Legacy;
 };
 
 //! 部品の配置(P-18)。元の部品の形に剛体の変換を掛けた新しい部品を作る。

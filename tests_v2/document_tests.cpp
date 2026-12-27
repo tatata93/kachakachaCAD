@@ -314,6 +314,68 @@ KACHA_V2_TEST(document, a_feature_can_be_disabled_without_deleting_it)
     Require(document.FindFeature(made.feature.id) != nullptr, "but it still exists");
 }
 
+KACHA_V2_TEST(document, folded_band_side_method_survives_history_and_rejects_invalid_modes)
+{
+    using namespace kachakacha::v2;
+    using Method = domain::ThickenSideMethod;
+    DeterministicIdGenerator ids(119);
+    Document document = NewDocument(ids);
+    Maker maker;
+    auto guide = maker.MakePoint("元面");
+    guide.feature.type = FeatureType::CreateGuideSurface;
+    guide.feature.definition = domain::CreateGuideSurfaceDefinition{};
+    guide.entity.kind = EntityKind::GuideSurface;
+    guide.feature.outputs = {{"surface", guide.entity.id, guide.entity.kind}};
+    Require(document.Run(AddFeatureCommand(guide.feature, {guide.entity}, "面")).committed,
+        "source added");
+    auto part = maker.MakePoint("板", {guide.entity.id});
+    part.feature.type = FeatureType::ThickenSurface;
+    part.entity.kind = EntityKind::Part;
+    part.feature.outputs = {{"solid", part.entity.id, part.entity.kind}};
+    domain::ThickenSurfaceDefinition definition;
+    Require(definition.sideMethod == Method::Legacy, "absent method preserves old geometry");
+    definition.surface = guide.entity.id;
+    definition.thickness = {"0.6", 0.6, geometry::QuantityKind::Length};
+    definition.sideMethod = Method::RuledV1;
+    part.feature.definition = definition;
+    Require(document.Run(AddFeatureCommand(part.feature, {part.entity}, "厚み")).committed,
+        "ruled band added");
+    Require(document.Run(SetFeatureEnabledCommand(part.feature.id, false)).committed,
+        "disable the feature");
+    const auto current = [&] {
+        return std::get<domain::ThickenSurfaceDefinition>(
+            document.FindFeature(part.feature.id)->definition).sideMethod;
+    };
+    Require(current() == Method::RuledV1, "disabling preserves the method");
+    Require(document.Run(RemoveFeatureCommand(part.feature.id, RemovePolicy::RefuseIfUsed,
+        "削除")).committed, "remove the last band");
+    for (int cycle = 0; cycle < 100; ++cycle) {
+        Require(document.Undo() && current() == Method::RuledV1, "restore the exact definition");
+        Require(document.Redo() && !document.FindFeature(part.feature.id), "remove again");
+    }
+    Require(document.Undo(), "restore for validation");
+    const auto revision = document.Revision();
+    for (int placement = 0; placement < 3; ++placement) {
+        for (int invalid = 0; invalid < 7; ++invalid) {
+            auto bad = definition;
+            bad.placement = placement;
+            switch (invalid) {
+            case 0: bad.sideMethod = static_cast<Method>(37); break;
+            case 1: bad.correctOpposite = true; break;
+            case 2: bad.targetPlane = guide.entity.id; break;
+            case 3: bad.targetFaceBrep = "face"; break;
+            case 4: bad.targetOffsetMm = 0.1; break;
+            case 5: bad.placement = -1; break;
+            case 6: bad.placement = 3; break;
+            }
+            const auto result = document.Run(UpdateFeatureDefinitionCommand(
+                part.feature.id, bad, {guide.entity.id}, "入力を検査"));
+            Require(!result.committed && current() == Method::RuledV1
+                && document.Revision() == revision, "invalid input cannot alter disabled history");
+        }
+    }
+}
+
 KACHA_V2_TEST(document, editing_a_definition_keeps_the_output_id)
 {
     DeterministicIdGenerator ids(114);

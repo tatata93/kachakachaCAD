@@ -19,6 +19,20 @@ constexpr const char* kBrokenReference = "DOC-V003";
 constexpr const char* kCycle = "DOC-V004";
 constexpr const char* kOrphanEntity = "DOC-V005";
 constexpr const char* kEmptyId = "DOC-V006";
+constexpr const char* kInvalidThickenMethod = "DOC-V007";
+
+bool ValidSideMethod(const domain::ThickenSurfaceDefinition& definition)
+{
+    switch (definition.sideMethod) {
+    case domain::ThickenSideMethod::Legacy:
+        return true;
+    case domain::ThickenSideMethod::RuledV1:
+        return !definition.correctOpposite && !definition.targetPlane
+            && definition.targetFaceBrep.empty() && definition.targetOffsetMm == 0.0
+            && definition.placement >= 0 && definition.placement <= 2;
+    }
+    return false;
+}
 
 } // namespace
 
@@ -50,6 +64,11 @@ std::vector<Diagnostic> ValidateAndOrder(const DocumentSnapshot& snapshot, std::
     }
 
     for(const auto& feature:snapshot.features) {
+        if (const auto* thicken = std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition);
+            thicken && !ValidSideMethod(*thicken)) {
+            diagnostics.push_back(MakeError(kInvalidThickenMethod,
+                "厚みの側面方式が不明か、作り方と一致しません。", feature.displayName));
+        }
         if(const auto* image=std::get_if<domain::CreateImageDefinition>(&feature.definition);
             image && !domain::ValidImagePlacement(*image))
             diagnostics.push_back(MakeError("IMG-002","画像の寸法・配置が不正です。","画像と基準点、倍率を確認してください。"));

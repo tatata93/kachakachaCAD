@@ -24,6 +24,7 @@
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QObject>
 #include <QMouseEvent>
 #include <QPoint>
 #include <QPointF>
@@ -50,29 +51,9 @@ using geometry::Vector3;
 using base::EntityId;
 using domain::EntityKind;
 
-void Click(QWidget& widget, QPointF at)
-{
-    QMouseEvent move(QEvent::MouseMove, at, widget.mapToGlobal(at.toPoint()), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(&widget, &move);
-    for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
-        QMouseEvent event(type, at, widget.mapToGlobal(at.toPoint()), Qt::LeftButton,
-            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(&widget, &event);
-    }
-    QApplication::processEvents();
-}
-
-bool ClickWorld(V2MainWindow& w, Vector3 point)
-{
-    QApplication::processEvents();
-    auto& viewport = w.Viewport();
-    const auto screen = viewport.Mapping().Project(point);
-    if (!screen) return false;
-    const QPointF at(screen->x, screen->y);
-    if (!viewport.rect().contains(at.toPoint()) || viewport.ViewButtonAt(at)) return false;
-    Click(viewport, at);
-    return true;
-}
+using facefixture::Click;
+using facefixture::ClickWorld;
+using facefixture::DrawOnGrid;
 
 bool StartFaceTool(V2MainWindow& w)
 {
@@ -181,30 +162,6 @@ bool SourceOutlineDuringPointRequest(V2MainWindow& w)
     return Explain("resuming a reference request still accepts the actual source endpoint without geometry edits",
         picked&&geometry::Distance(*picked,Vector3{25,20,12})<1e-9
         &&w.Session().GetDocument().Revision()==revision);
-}
-
-bool DrawOnGrid(V2MainWindow& w)
-{
-    auto& v = w.Viewport();
-    if (!Explain("面のグリッド作図が開始する", w.Session().CurrentTool() == modeling::DrawingTool::Line
-            && w.Session().DrawingPlaneOnly() && v.DisplaySettingsNow().gridVisible
-            && !v.ReferencePickPending())) return false;
-    const auto grid = w.Session().Scene().grid;
-    // Keep the grid exercise away from the guide's upper boundary: native edge
-    // snaps intentionally outrank a grid point within the same pick radius.
-    const auto a = grid.origin - grid.vDirection * grid.majorSpacingMm;
-    const auto b = a + grid.uDirection * grid.majorSpacingMm;
-    const auto before = w.Session().GetDocument().Revision();
-    if (!ClickWorld(w, a) || !ClickWorld(w, b)) return false;
-    if (!Explain("グリッドの交点2つから線ができる", w.Session().GetDocument().Revision() == before + 1)) return false;
-    const auto segment = w.Session().Scene().curves.back().segment;
-    const bool exact = (segment.StartPoint() - a).Length() < 1e-6 && (segment.EndPoint() - b).Length() < 1e-6;
-    w.RunCommand("selection.activate");
-    const auto detail = QStringLiteral("線の端点が表示した格子と一致: actual (%1,%2,%3)-(%4,%5,%6), expected (%7,%8,%9)-(%10,%11,%12)")
-        .arg(segment.StartPoint().x).arg(segment.StartPoint().y).arg(segment.StartPoint().z)
-        .arg(segment.EndPoint().x).arg(segment.EndPoint().y).arg(segment.EndPoint().z)
-        .arg(a.x).arg(a.y).arg(a.z).arg(b.x).arg(b.y).arg(b.z);
-    return Explain(detail.toUtf8().constData(), exact);
 }
 
 bool GuideToolFirst(V2MainWindow& w)
@@ -513,25 +470,49 @@ bool OverlapAndCancel(V2MainWindow& w)
 bool SolidAndContextMenu(V2MainWindow& w)
 {
     Setup(w);
+    QApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
     const auto part = MakeBoxByHand(w, .3, .35, .65, .65);
-    if (part.IsNil()) return false;
+    if (!Explain("矩形を作図し、立体面の土台を押し出す", !part.IsNil())) return false;
     w.RunCommand("selection.activate");
-    Vector3 center;
-    for (const auto& shape : w.Viewport().ShapeViews()) if (shape.entityId == part)
-        center = {(shape.mesh.minimum.x + shape.mesh.maximum.x) * .5,
-            (shape.mesh.minimum.y + shape.mesh.maximum.y) * .5, shape.mesh.maximum.z};
-    if (!ClickWorld(w, center)) return false;
+    QApplication::processEvents();
+    const auto& views = w.Viewport().ShapeViews();
+    const auto box = std::find_if(views.begin(), views.end(), [&](const auto& shape) {
+        return shape.entityId == part && !shape.surface && !shape.mesh.Empty();
+    });
+    if (!Explain("押し出した立体の表示がある", box != views.end())) return false;
+    const Vector3 center{(box->mesh.minimum.x + box->mesh.maximum.x) * .5,
+        (box->mesh.minimum.y + box->mesh.maximum.y) * .5, box->mesh.maximum.z};
+    if (!Explain("上面中央を3Dビュー内で押せる", ClickWorld(w, center))) return false;
     bool activated = false;
-    QTimer::singleShot(0, &w, [&] {
+    // Keep the callback within this menu invocation, even on an early return.
+    QTimer openAction;
+    openAction.setSingleShot(true);
+    QObject::connect(&openAction, &QTimer::timeout, &openAction, [&] {
         auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
         if (!menu) return;
         auto* action = w.ActionFor("workplane.from_face");
-        if (menu->actions().contains(action)) { activated = true; action->trigger(); }
+        if (action && menu->actions().contains(action)) { activated = true; action->trigger(); }
         menu->close();
     });
+    openAction.start(0);
     w.ShowSelectMenu(w.Viewport().mapToGlobal(QPoint(30, 30)));
+    openAction.stop();
     if (!Explain("右クリックの面で作図から開始", activated)) return false;
-    return DrawOnGrid(w) && w.SaveAndReopen("face-grid-solid.kcd2") && w.RebuildProblems().isEmpty();
+    if (!DrawOnGrid(w)) return false;
+    const auto drawn = w.Session().Scene().curves.back();
+    if (!w.SaveAndReopen("face-grid-solid.kcd2")) {
+        Note(w.StatusText().toUtf8().constData());
+        return Explain("立体面上の線を保存して再読込", false);
+    }
+    if (!Explain("立体面の再構築に問題がない", w.RebuildProblems().isEmpty())
+        || !Explain("元の立体を保持", w.Session().GetDocument().FindEntity(part) != nullptr)) return false;
+    const auto& curves = w.Session().Scene().curves;
+    return Explain("再読込後も面上の線のIDと両端を保持",
+        std::any_of(curves.begin(), curves.end(), [&](const auto& curve) {
+            return curve.entityId == drawn.entityId
+                && (curve.segment.StartPoint() - drawn.segment.StartPoint()).Length() < 1e-6
+                && (curve.segment.EndPoint() - drawn.segment.EndPoint()).Length() < 1e-6;
+        }));
 }
 
 bool WorkPlaneFromGuide(V2MainWindow& w)

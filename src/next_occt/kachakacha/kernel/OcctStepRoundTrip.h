@@ -1,5 +1,6 @@
 #pragma once
 #ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/base/Diagnostic.h"
 #include "kachakacha/modeling/GuideSurfaceResult.h"
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Edge.hxx>
@@ -19,7 +20,7 @@ namespace kachakacha::v2::kernel::detail {
 bool ProbeStepForRebuild(const std::vector<modeling::KernelShapeHandle>& handles, double toleranceMm);
 
 // Only the solids actually read from the final STEP are checked here.
-std::optional<std::string> StepTrimProblem(const std::vector<TopoDS_Shape>& solids);
+std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>& solids);
 
 struct StepSourceEdge {
     TopoDS_Edge locatedEdge;

@@ -282,7 +282,7 @@ kachakacha::v2::base::Result<std::string> V2MainWindow::MakeSolidContent(
         if (!built.HasValue()) {
             return Out::Failure(built.Diagnostics());
         }
-        return Out::Success(built.Value().content);
+        return Out::Success(built.Value().content, built.Diagnostics());
     }
     const auto built = V2Calculation::Call(nullptr, "選択した部品のSTLを生成しています…",
         [](const auto&... values) { return kachakacha::v2::kernel::BuildBinaryStlForSelection(values...); }, shapes, tolerance);

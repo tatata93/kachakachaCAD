@@ -3,6 +3,7 @@
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include "kachakacha/kernel/OcctSolidTopology.h"
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRepClass_FaceClassifier.hxx>
@@ -320,19 +321,26 @@ std::optional<MatchedStepEdges> MatchStepEdges(STEPControl_Reader& reader,
 
 }
 
-std::optional<std::string> StepTrimProblem(const std::vector<TopoDS_Shape>& solids)
+std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>& solids)
 {
+    // Keep the existing solid, volume, bounds and boundary checks mandatory.
+    // The additional check targets the trimmed bilinear patches of folded
+    // stock. Other surfaces can acquire a smaller tolerance in the reader;
+    // report that separately, without changing the recorded edge tolerance.
+    double largestExcess = 0.;
+    std::optional<base::Diagnostic> warning;
     for (std::size_t index = 0; index < solids.size(); ++index) {
         const auto& solid = solids[index];
-        // The default analyzer samples a finite set of parameters. A narrow
-        // excursion between those samples can survive transfer undetected.
         if (BRepCheck_Analyzer(solid, true, true, true).IsValid()) continue;
-        std::ostringstream message;
-        message << "再読込した立体 " << index + 1;
         int faceIndex = 0;
+        bool measured = false;
         for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
             const auto face = TopoDS::Face(faces.Current());
             ++faceIndex;
+            const BRepAdaptor_Surface surface(face, false);
+            const bool bilinear = (surface.GetType() == GeomAbs_BSplineSurface ||
+                surface.GetType() == GeomAbs_BezierSurface) &&
+                surface.UDegree() == 1 && surface.VDegree() == 1;
             int edgeIndex = 0;
             for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
                 const auto edge = TopoDS::Edge(edges.Current());
@@ -341,20 +349,33 @@ std::optional<std::string> StepTrimProblem(const std::vector<TopoDS_Shape>& soli
                 BRepLib_CheckCurveOnSurface check(edge, face);
                 check.Perform();
                 const auto tolerance = BRep_Tool::Tolerance(edge);
-                if (check.IsDone() && check.MaxDistance() > tolerance) {
-                    message << " の面 " << faceIndex << "、辺 " << edgeIndex
-                        << std::fixed << std::setprecision(10)
-                        << "\n同じパラメータでの偏差 " << check.MaxDistance()
-                        << " mm\n辺の許容差 " << tolerance << " mm"
-                        << "\n元の図面で切断位置や面の継ぎ目を確認してください。";
-                    return message.str();
-                }
+                if (!check.IsDone() || !std::isfinite(check.MaxDistance()) || !std::isfinite(tolerance))
+                    return base::MakeError("EXP-P003", "STEPの辺と面を照合できないため保存しませんでした。");
+                const double excess = check.MaxDistance() - tolerance;
+                if (excess <= 0.) continue;
+                measured = true;
+                if (!bilinear && excess <= largestExcess) continue;
+                std::ostringstream message;
+                message << "再読込した立体 " << index + 1 << " の面 " << faceIndex << "、辺 " << edgeIndex
+                    << std::fixed << std::setprecision(10)
+                    << "\n同じパラメータでの偏差 " << check.MaxDistance()
+                    << " mm\n辺の許容差 " << tolerance << " mm";
+                if (excess < 1.e-10)
+                    message << "\n超過量 " << std::scientific << std::setprecision(3) << excess << " mm";
+                message << "\n元の図面で切断位置や面の継ぎ目を確認してください。";
+                if (bilinear)
+                    return base::MakeError("EXP-P003",
+                        "STEP再読込後に辺と面が一致しないため、保存しませんでした。", message.str());
+                largestExcess = excess;
+                warning = base::MakeWarning("EXP-W003",
+                    "STEPの辺と面にずれがあります。工作には使わず、診断を確認してください。", message.str());
             }
         }
-        message << " の辺と面の対応を確認できません。";
-        return message.str();
+        if (!measured)
+            return base::MakeError("EXP-P003", "STEPの厳密検査に失敗したため保存しませんでした。",
+                "再読込した立体 " + std::to_string(index + 1) + " の境界を確認してください。");
     }
-    return std::nullopt;
+    return warning;
 }
 
 bool VerifyStepBoundaryEdges(STEPControl_Reader& reader, const TopoDS_Shape& imported,

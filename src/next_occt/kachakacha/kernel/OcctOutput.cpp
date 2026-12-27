@@ -906,9 +906,11 @@ Result<std::string> StepCandidate(const std::vector<KernelShapeHandle>& handles,
         // failed trim check trigger a different subdivision or looser tolerance.
         if (use == StepUse::File) {
             stage = "STEP再読込後の辺と面の照合";
-            if (const auto problem = detail::StepTrimProblem(readback.solids))
-                return Result<std::string>::Failure(base::MakeError("EXP-P003",
-                    "STEP再読込後に辺と面が一致しないため、保存しませんでした。", *problem));
+            if (auto problem = detail::StepTrimProblem(readback.solids)) {
+                if (problem->IsError()) return Result<std::string>::Failure(std::move(*problem));
+                // A repeated export must never turn a warning into a clean cache hit.
+                return Result<std::string>::Success(std::move(*content), {std::move(*problem)});
+            }
         }
         CacheStep(key, *content);
         return Result<std::string>::Success(std::move(*content));

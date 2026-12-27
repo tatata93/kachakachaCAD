@@ -555,7 +555,7 @@ Result<SelectedExport> BuildStepForSelection(
     const auto step=OutputStep(selected);
     if(!step.HasValue())return Out::Failure(step.Diagnostics());
     result.content=step.Value();
-    return Out::Success(std::move(result));
+    return Out::Success(std::move(result), step.Diagnostics());
 }
 
 Result<SelectedExport> BuildBinaryStlForSelection(

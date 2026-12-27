@@ -1009,6 +1009,50 @@ KACHA_V2_TEST(kernel_export, step_curve_comparison_checks_all_spans_and_orientat
     Require(reversedBound && *reversedBound < 1e-8, "the same closed curve can be reversed");
 }
 
+namespace {
+void ShiftTrimSpeed(const TopoDS_Edge& edge, const TopoDS_Face& face, int i)
+{
+    double a, b;
+    const auto uv = BRep_Tool::CurveOnSurface(edge, face, a, b);
+    const double t = a + (b-a)*(.36937+i*.0003), width = (b-a)*.0009;
+    NCollection_Array1<double> knots(1, 5);
+    knots(1)=a; knots(2)=t-width; knots(3)=t; knots(4)=t+width; knots(5)=b;
+    NCollection_Array1<gp_Pnt2d> poles(1, 5);
+    NCollection_Array1<int> multiplicities(1, 5);
+    for (int k = 1; k <= 5; ++k) {
+        poles(k) = uv->Value(knots(k) + (k == 3 ? 1.e-4 : 0.));
+        multiplicities(k) = (k == 1 || k == 5) ? 2 : 1;
+    }
+    const occ::handle<Geom2d_Curve> shifted = new Geom2d_BSplineCurve(poles, knots, multiplicities, 1);
+    BRep_Builder builder;
+    builder.UpdateEdge(edge, shifted, face, BRep_Tool::Tolerance(edge));
+    builder.Range(edge, face, a, b);
+}
+
+TopoDS_Shape CylinderTrimExcursion(int i)
+{
+    // Offset the sector from the box, so each batch has disjoint solids.
+    const auto cylinder = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(20.,0.,0.),gp_Dir(0.,0.,1.)),
+        5.+i*.02, 6.+i*.03, 1.+i*.04).Shape();
+    auto shape = BRepBuilderAPI_NurbsConvert(cylinder, true).Shape();
+    for (TopExp_Explorer faces(shape, TopAbs_FACE); faces.More(); faces.Next()) {
+        const auto face = TopoDS::Face(faces.Current());
+        const auto surface = occ::down_cast<Geom_BSplineSurface>(BRep_Tool::Surface(face));
+        if (surface.IsNull() || surface->UDegree()!=2) continue;
+        int skip = i%2;
+        for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+            const auto edge = TopoDS::Edge(edges.Current());
+            double a, b;
+            const auto curve = occ::down_cast<Geom_BSplineCurve>(BRep_Tool::Curve(edge, a, b));
+            if (curve.IsNull() || curve->Degree()!=1 || skip--!=0) continue;
+            ShiftTrimSpeed(edge, face, i);
+            return shape;
+        }
+    }
+    return {};
+}
+} // namespace
+
 KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_readback)
 {
     namespace kernel = kachakacha::v2::kernel;
@@ -1019,7 +1063,7 @@ KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_read
         const auto shape = BRepBuilderAPI_NurbsConvert(box, true).Shape();
         const auto good = kernel::StoreShape(shape);
         const auto baseline = kernel::OutputStep({good});
-        Require(baseline.HasValue(), "undisturbed spline box exports");
+        Require(baseline.HasValue() && baseline.Diagnostics().empty(), "undisturbed spline box exports cleanly");
         auto changed = BRepBuilderAPI_Copy(shape, true, false).Shape();
         TopExp_Explorer faces(changed, TopAbs_FACE);
         for (int n = 0; n < i%6; ++n) faces.Next();
@@ -1027,21 +1071,7 @@ KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_read
         TopExp_Explorer edges(face, TopAbs_EDGE);
         for (int n = 0; n < i/6; ++n) edges.Next();
         const auto edge = TopoDS::Edge(edges.Current());
-        double a, b;
-        const auto uv = BRep_Tool::CurveOnSurface(edge, face, a, b);
-        const double t = a + (b-a)*(.36937+i*.0003), width = (b-a)*.0009;
-        NCollection_Array1<double> knots(1, 5);
-        knots(1)=a; knots(2)=t-width; knots(3)=t; knots(4)=t+width; knots(5)=b;
-        NCollection_Array1<gp_Pnt2d> poles(1, 5);
-        NCollection_Array1<int> multiplicities(1, 5);
-        for (int k = 1; k <= 5; ++k) {
-            poles(k) = uv->Value(knots(k) + (k == 3 ? 1.e-4 : 0.));
-            multiplicities(k) = (k == 1 || k == 5) ? 2 : 1;
-        }
-        const occ::handle<Geom2d_Curve> shifted = new Geom2d_BSplineCurve(poles, knots, multiplicities, 1);
-        BRep_Builder builder;
-        builder.UpdateEdge(edge, shifted, face, BRep_Tool::Tolerance(edge));
-        builder.Range(edge, face, a, b);
+        ShiftTrimSpeed(edge, face, i);
         Require(BRepCheck_Analyzer(changed).IsValid(), "ordinary check misses the narrow excursion");
         const auto bad = kernel::StoreShape(changed);
         const auto before = kernel::CaptureOutputShape(bad);
@@ -1054,6 +1084,21 @@ KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_read
         const auto selection = kernel::OutputStep({good, bad});
         Require(!selection.HasValue() && selection.FirstCode()=="EXP-P003",
             "one bad component blocks the entire output");
+
+        // A higher-order trim is reference-only. Repetition and selection must
+        // preserve the warning, without masking an error on another solid.
+        const auto sector = CylinderTrimExcursion(i);
+        Require(!sector.IsNull() && BRepCheck_Analyzer(sector).IsValid(), "ordinary sector check passes");
+        const auto reference = kernel::StoreShape(sector);
+        const auto raised = kernel::OutputStep({reference});
+        const auto repeated = kernel::BuildStepForSelection({reference}, 1.e-6);
+        Require(raised.HasValue() && raised.FirstCode()=="EXP-W003"
+            && raised.FirstDetailsJa().find("許容差")!=std::string::npos
+            && repeated.HasValue() && repeated.FirstCode()=="EXP-W003"
+            && repeated.FirstDetailsJa()==raised.FirstDetailsJa(), "repeated export retains trim warning");
+        const auto mixed = i%2 ? kernel::OutputStep({reference, bad}) : kernel::OutputStep({bad, reference});
+        Require(!mixed.HasValue() && mixed.FirstCode()=="EXP-P003", "a warning cannot hide a rejected trim");
+        kernel::ReleaseShape(reference);
         RequireEqual(kernel::CaptureOutputShape(bad).Value(), before.Value(), "source remains unchanged");
         Require(kernel::OutputStep({good}).HasValue(), "a failed export does not poison a valid one");
         kernel::ReleaseShape(bad);

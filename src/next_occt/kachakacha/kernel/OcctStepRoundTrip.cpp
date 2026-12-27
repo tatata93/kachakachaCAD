@@ -4,6 +4,7 @@
 #include "kachakacha/kernel/OcctSolidTopology.h"
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Builder.hxx>
@@ -36,7 +37,9 @@
 #include <XSControl_WorkSession.hxx>
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <utility>
 
 namespace kachakacha::v2::kernel::detail {
@@ -315,6 +318,43 @@ std::optional<MatchedStepEdges> MatchStepEdges(STEPControl_Reader& reader,
     return matched;
 }
 
+}
+
+std::optional<std::string> StepTrimProblem(const std::vector<TopoDS_Shape>& solids)
+{
+    for (std::size_t index = 0; index < solids.size(); ++index) {
+        const auto& solid = solids[index];
+        // The default analyzer samples a finite set of parameters. A narrow
+        // excursion between those samples can survive transfer undetected.
+        if (BRepCheck_Analyzer(solid, true, true, true).IsValid()) continue;
+        std::ostringstream message;
+        message << "再読込した立体 " << index + 1;
+        int faceIndex = 0;
+        for (TopExp_Explorer faces(solid, TopAbs_FACE); faces.More(); faces.Next()) {
+            const auto face = TopoDS::Face(faces.Current());
+            ++faceIndex;
+            int edgeIndex = 0;
+            for (TopExp_Explorer edges(face, TopAbs_EDGE); edges.More(); edges.Next()) {
+                const auto edge = TopoDS::Edge(edges.Current());
+                ++edgeIndex;
+                if (BRep_Tool::Degenerated(edge)) continue;
+                BRepLib_CheckCurveOnSurface check(edge, face);
+                check.Perform();
+                const auto tolerance = BRep_Tool::Tolerance(edge);
+                if (check.IsDone() && check.MaxDistance() > tolerance) {
+                    message << " の面 " << faceIndex << "、辺 " << edgeIndex
+                        << std::fixed << std::setprecision(10)
+                        << "\n同じパラメータでの偏差 " << check.MaxDistance()
+                        << " mm\n辺の許容差 " << tolerance << " mm"
+                        << "\n元の図面で切断位置や面の継ぎ目を確認してください。";
+                    return message.str();
+                }
+            }
+        }
+        message << " の辺と面の対応を確認できません。";
+        return message.str();
+    }
+    return std::nullopt;
 }
 
 bool VerifyStepBoundaryEdges(STEPControl_Reader& reader, const TopoDS_Shape& imported,

@@ -3,6 +3,7 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
 #include "kachakacha/kernel/OcctOutput.h"
 #include "kachakacha/kernel/OcctExtrudeWires.h"
 #include <BOPAlgo_MakerVolume.hxx>
@@ -73,13 +74,11 @@ bool ExportableMaterial(const TopoDS_Shape& shape,double tolerance)
     for(TopExp_Explorer e(shape,TopAbs_SOLID);e.More();e.Next()) {
         auto solid=TopoDS::Solid(e.Current());if(!BRepLib::OrientClosedSolid(solid))return false;
         owned.handles.push_back(StoreShape(solid));
-        const auto checked=CheckSolidForExport(owned.handles.back(),tolerance);
-        if(!checked.HasValue()||!checked.Value().Ok())return false;
     }
     if(owned.handles.empty())return false;
     // Native closedness alone does not prove a usable output: STEP can expose
     // a bad pcurve and STL can expose a folded single surface. Check both.
-    return OutputStep(owned.handles).HasValue()&&OutputStl(owned.handles,.02).HasValue();
+    return detail::ProbeStepForRebuild(owned.handles,tolerance)&&OutputStl(owned.handles,.02).HasValue();
 }
 
 TopoDS_Shape CanonicalSweepPlanes(const TopoDS_Shape& boundary,double tolerance,

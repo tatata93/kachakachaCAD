@@ -3,6 +3,7 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
@@ -138,7 +139,7 @@ std::optional<TopoDS_Shape> ThickenPlanarSpline(const TopoDS_Shape& source,doubl
         GProp_GProps area;BRepGProp::SurfaceProperties(*flat,area,1e-10,false);
         const double expected=area.Mass()*thickness;
         if(std::abs(checked.Value().volumeMm3-expected)>std::max(1e-9,expected*1e-8))return std::nullopt;
-        if(!BuildStepText(handle,tolerance.modelLinearMm).HasValue()){Trace("prism STEP check failed");return std::nullopt;}
+        if(!detail::ProbeStepForRebuild({handle},tolerance.modelLinearMm)){Trace("prism STEP check failed");return std::nullopt;}
         Trace("native and STEP planar prism accepted");
         return solid;
     }catch(const Standard_Failure&){return std::nullopt;}

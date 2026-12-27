@@ -538,9 +538,16 @@ bool StepComponentsAgree(const StepSolidFacts& source, const StepSolidFacts& res
 
 enum class StepRealPrecision { Default, RoundTrip };
 
+struct StepReadback {
+    std::string reason;
+    std::vector<TopoDS_Shape> solids;
+};
+
 bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
-    STEPControl_Writer& writer, const std::vector<detail::StepSourceEdge>& edges, std::string& reason,
+    STEPControl_Writer& writer, const std::vector<detail::StepSourceEdge>& edges, StepReadback& readback,
     StepRealPrecision precision, bool verifyBoundaries) {
+    auto& reason = readback.reason;
+    readback.solids.clear();
     try {
     if(!source.count)return true; // Explicit surface/curve exports remain supported.
     STEPControl_Reader reader;std::istringstream in(content);
@@ -564,11 +571,16 @@ bool StepRetainsSolids(const std::string& content, const StepSolidFacts& source,
     const bool retained = restored.valid && restored.count==source.count && StepVolumesAgree(source.volume,restored.volume)
         && StepBoundsAgree(source,restored,reason)
         && ((!verifyBoundaries && precision==StepRealPrecision::Default) || StepComponentsAgree(source,restored,reason));
-    if (!retained || !verifyBoundaries) return retained;
-    if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
-    if (detail::VerifyStepBoundaryEdges(reader, imported, *originalEdges)) return true;
-    reason += " 元の境界と再読込後の境界の一致を確認できません。";
-    return false;
+    if (!retained) return false;
+    if (verifyBoundaries) {
+        if (!originalEdges) originalEdges = detail::IndexWrittenStepEdges(writer, edges);
+        if (!detail::VerifyStepBoundaryEdges(reader, imported, *originalEdges)) {
+            reason += " 元の境界と再読込後の境界の一致を確認できません。";
+            return false;
+        }
+    }
+    readback.solids = std::move(restored.solids);
+    return true;
     }catch(const Standard_Failure& failure){reason=failure.GetMessageString();return false;}
 }
 
@@ -586,7 +598,7 @@ bool WriteStepText(STEPControl_Writer& writer, std::ostream& out, StepRealPrecis
 }
 
 std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shapes, bool divide,
-    const StepSolidFacts& source, std::string& reason, StepRealPrecision precision=StepRealPrecision::Default,
+    const StepSolidFacts& source, StepReadback& readback, StepRealPrecision precision=StepRealPrecision::Default,
     std::optional<double> nativeUncertainty=std::nullopt) {
     STEPControl_Writer writer;
     if (nativeUncertainty) writer.SetTolerance(*nativeUncertainty);
@@ -620,7 +632,7 @@ std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shap
     std::ostringstream out;
     if (!WriteStepText(writer,out,precision)) return std::nullopt;
     auto content = std::move(out).str();
-    if (!StepRetainsSolids(content, source, writer, edges, reason, precision, nativeUncertainty.has_value()))
+    if (!StepRetainsSolids(content, source, writer, edges, readback, precision, nativeUncertainty.has_value()))
         return std::string{};
     return content;
 }
@@ -825,12 +837,15 @@ Result<CurveSegment> OutputEdge(KernelShapeHandle handle,const Vector3& point) {
 #endif
     return Failed<CurveSegment>();
 }
-Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
 #ifdef KACHACAD_V2_WITH_OCCT
+namespace {
+enum class StepUse { File, RebuildProbe };
+Result<std::string> StepCandidate(const std::vector<KernelShapeHandle>& handles, StepUse use) {
     std::string stage="元の形の検証";
     try {
         STEPControl_Writer initializeParameters;
-        const auto key = StepKey(handles);
+        auto key = StepKey(handles);
+        if (use == StepUse::RebuildProbe && !key.empty()) key.insert(0, "rebuild:");
         if (!key.empty()) if (const auto cached = CachedStep(key)) return Result<std::string>::Success(*cached);
         if(handles.empty())return Failed<std::string>();
         StepSolidFacts source;std::vector<TopoDS_Shape> shapes;
@@ -843,19 +858,19 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
             }
             source.Add(shape,checked?&*checked:nullptr);shapes.push_back(shape);}
         stage="STEPの再読込検証";
-        std::string reason;
-        auto content = CheckedStepText(shapes, false, source, reason);
+        StepReadback readback;
+        auto content = CheckedStepText(shapes, false, source, readback);
         if (!content) return Failed<std::string>();
         if (content->empty()) {
-            content = CheckedStepText(shapes, true, source, reason);
+            content = CheckedStepText(shapes, true, source, readback);
             if (!content || content->empty()) {
                 // A Boolean can leave curve parameters that work in the document but fail after
                 // STEP translation. Reconcile them on an export copy and keep the original checks.
                 const auto repaired = ReparameterizeStepBoundaries(shapes);
-                if (!repaired.empty()) content = CheckedStepText(repaired, false, source, reason);
+                if (!repaired.empty()) content = CheckedStepText(repaired, false, source, readback);
                 if (!content || content->empty()) {
                     const auto& candidates = repaired.empty() ? shapes : repaired;
-                    content = CheckedStepText(candidates, false, source, reason, StepRealPrecision::RoundTrip);
+                    content = CheckedStepText(candidates, false, source, readback, StepRealPrecision::RoundTrip);
                 }
             }
             if (!content || content->empty()) {
@@ -863,7 +878,7 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 // cannot orient the adjoining cap. Validate against the original solids.
                 const auto divided = DivideClosedStepFaces(shapes);
                 if (!divided.empty()) {
-                    content = CheckedStepText(divided, false, source, reason, StepRealPrecision::RoundTrip);
+                    content = CheckedStepText(divided, false, source, readback, StepRealPrecision::RoundTrip);
                 }
             }
             if ((!content || content->empty()) && shapes.size()==1 && source.count==1) {
@@ -871,9 +886,10 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                 // uncertainty than the native boundary already records. Use the saved
                 // tolerance for this solid only and verify its read-back edges independently.
                 if (const auto uncertainty = NativeOffsetStepUncertainty(source.solids.front()))
-                    content = CheckedStepText(shapes, false, source, reason, StepRealPrecision::Default, uncertainty);
+                    content = CheckedStepText(shapes, false, source, readback, StepRealPrecision::Default, uncertainty);
             }
             if (!content || content->empty()) {
+                auto& reason = readback.reason;
                 for (std::size_t i=0; i<source.solids.size(); ++i) {
                     const auto gap = detail::MeasureNativeOffsetSeamGap(source.solids[i]);
                     if (!gap) continue;
@@ -886,6 +902,14 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
                     "このSTEPは保存しません。元のKCDを保ち、形状を整理するかSTLを選んでください。 "+reason));
             }
         }
+        // Inspect the accepted representation before caching it. Do not let a
+        // failed trim check trigger a different subdivision or looser tolerance.
+        if (use == StepUse::File) {
+            stage = "STEP再読込後の辺と面の照合";
+            if (const auto problem = detail::StepTrimProblem(readback.solids))
+                return Result<std::string>::Failure(base::MakeError("EXP-P003",
+                    "STEP再読込後に辺と面が一致しないため、保存しませんでした。", *problem));
+        }
         CacheStep(key, *content);
         return Result<std::string>::Success(std::move(*content));
     }catch(const Standard_Failure& failure){return Result<std::string>::Failure(base::MakeError(
@@ -893,6 +917,22 @@ Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
     catch(const std::exception& failure){return Result<std::string>::Failure(base::MakeError(
         "EXP-P003","STEPの形状を確認できなかったため、保存しませんでした。",stage+": "+failure.what()));}
     catch(...){return Failed<std::string>();}
+}
+}
+
+bool detail::ProbeStepForRebuild(const std::vector<KernelShapeHandle>& handles, double toleranceMm)
+{
+    for (const auto handle : handles) {
+        const auto check = CheckSolidForExport(handle, toleranceMm);
+        if (!check.HasValue() || !check.Value().Ok()) return false;
+    }
+    return StepCandidate(handles, StepUse::RebuildProbe).HasValue();
+}
+#endif
+
+Result<std::string> OutputStep(const std::vector<KernelShapeHandle>& handles) {
+#ifdef KACHACAD_V2_WITH_OCCT
+    return StepCandidate(handles, StepUse::File);
 #else
     (void)handles;return Failed<std::string>();
 #endif

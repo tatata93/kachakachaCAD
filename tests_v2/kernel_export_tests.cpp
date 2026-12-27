@@ -24,6 +24,8 @@
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <BRepCheck_Analyzer.hxx>
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakeEdge.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
@@ -35,6 +37,7 @@
 #include <Geom_Circle.hxx>
 #include <gp_Circ.hxx>
 #include <Geom2d_Line.hxx>
+#include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_TrimmedCurve.hxx>
 #include <GC_MakeSegment2d.hxx>
 #include <Geom2d_Curve.hxx>
@@ -1004,6 +1007,58 @@ KACHA_V2_TEST(kernel_export, step_curve_comparison_checks_all_spans_and_orientat
     const auto reversed = BRepBuilderAPI_MakeEdge(circle->Reversed()).Edge();
     const auto reversedBound = kernel::detail::StepEdgeDistanceBound(forward, reversed, tolerance);
     Require(reversedBound && *reversedBound < 1e-8, "the same closed curve can be reversed");
+}
+
+KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_readback)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    // Exercise each of the 24 face/edge occurrences. The 3D edge, endpoints,
+    // volume and locus of the pcurve stay fixed, only its speed changes.
+    for (int i = 0; i < 24; ++i) {
+        const auto box = BRepPrimAPI_MakeBox(5.+i*.02, 6.+i*.03, 7.+i*.04).Shape();
+        const auto shape = BRepBuilderAPI_NurbsConvert(box, true).Shape();
+        const auto good = kernel::StoreShape(shape);
+        const auto baseline = kernel::OutputStep({good});
+        Require(baseline.HasValue(), "undisturbed spline box exports");
+        auto changed = BRepBuilderAPI_Copy(shape, true, false).Shape();
+        TopExp_Explorer faces(changed, TopAbs_FACE);
+        for (int n = 0; n < i%6; ++n) faces.Next();
+        const auto face = TopoDS::Face(faces.Current());
+        TopExp_Explorer edges(face, TopAbs_EDGE);
+        for (int n = 0; n < i/6; ++n) edges.Next();
+        const auto edge = TopoDS::Edge(edges.Current());
+        double a, b;
+        const auto uv = BRep_Tool::CurveOnSurface(edge, face, a, b);
+        const double t = a + (b-a)*(.36937+i*.0003), width = (b-a)*.0009;
+        NCollection_Array1<double> knots(1, 5);
+        knots(1)=a; knots(2)=t-width; knots(3)=t; knots(4)=t+width; knots(5)=b;
+        NCollection_Array1<gp_Pnt2d> poles(1, 5);
+        NCollection_Array1<int> multiplicities(1, 5);
+        for (int k = 1; k <= 5; ++k) {
+            poles(k) = uv->Value(knots(k) + (k == 3 ? 1.e-4 : 0.));
+            multiplicities(k) = (k == 1 || k == 5) ? 2 : 1;
+        }
+        const occ::handle<Geom2d_Curve> shifted = new Geom2d_BSplineCurve(poles, knots, multiplicities, 1);
+        BRep_Builder builder;
+        builder.UpdateEdge(edge, shifted, face, BRep_Tool::Tolerance(edge));
+        builder.Range(edge, face, a, b);
+        Require(BRepCheck_Analyzer(changed).IsValid(), "ordinary check misses the narrow excursion");
+        const auto bad = kernel::StoreShape(changed);
+        const auto before = kernel::CaptureOutputShape(bad);
+        Require(before.HasValue(), "retain native shape for comparison");
+        Require(kernel::detail::ProbeStepForRebuild({bad}, 1.e-6), "existing feature choice is reproducible");
+        const auto refused = kernel::OutputStep({bad});
+        Require(!refused.HasValue() && refused.FirstCode()=="EXP-P003"
+            && refused.FirstDiagnostic().detailsJa.find("許容差")!=std::string::npos,
+            "rebuild cache cannot bypass strict STEP trim validation");
+        const auto selection = kernel::OutputStep({good, bad});
+        Require(!selection.HasValue() && selection.FirstCode()=="EXP-P003",
+            "one bad component blocks the entire output");
+        RequireEqual(kernel::CaptureOutputShape(bad).Value(), before.Value(), "source remains unchanged");
+        Require(kernel::OutputStep({good}).HasValue(), "a failed export does not poison a valid one");
+        kernel::ReleaseShape(bad);
+        kernel::ReleaseShape(good);
+    }
 }
 
 KACHA_V2_TEST(kernel_export, step_boundary_verification_requires_every_original_edge)

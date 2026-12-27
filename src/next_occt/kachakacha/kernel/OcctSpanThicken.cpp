@@ -3,6 +3,7 @@
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctSolidExport.h"
+#include "kachakacha/kernel/OcctStepRoundTrip.h"
 #include "kachakacha/kernel/OcctPlanarSplineThicken.h"
 #include "kachakacha/kernel/OcctBilinearSupport.h"
 #include <BRepAdaptor_Surface.hxx>
@@ -237,8 +238,7 @@ std::optional<TopoDS_Shape> VerifiedSimpleWall(const TopoDS_Shape& source,double
         Trace("simple: native orientation valid");TraceSupport(*solid,"wall support");
         const auto handle=StoreShape(*solid);
         struct Guard {modeling::KernelShapeHandle handle;~Guard(){ReleaseShape(handle);}}guard{handle};
-        const auto exported=BuildStepText(handle,tolerance);
-        if(!exported.HasValue())return Unavailable("simple C0 wall failed strict STEP readback");
+        if(!detail::ProbeStepForRebuild({handle},tolerance))return Unavailable("simple C0 wall failed strict STEP readback");
         Trace("simple C0 wall passed strict STEP readback");return *solid;
     }catch(const Standard_Failure& e){Trace(e.what());return std::nullopt;}
 }

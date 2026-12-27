@@ -1,16 +1,25 @@
 #pragma once
 #ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/modeling/GuideSurfaceResult.h"
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Edge.hxx>
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 class STEPControl_Reader;
 class STEPControl_Writer;
 
 namespace kachakacha::v2::kernel::detail {
+
+// Shape selection during rebuild predates exact STEP trim checks. Keep that
+// decision reproducible without exposing any file content through this probe.
+bool ProbeStepForRebuild(const std::vector<modeling::KernelShapeHandle>& handles, double toleranceMm);
+
+// Only the solids actually read from the final STEP are checked here.
+std::optional<std::string> StepTrimProblem(const std::vector<TopoDS_Shape>& solids);
 
 struct StepSourceEdge {
     TopoDS_Edge locatedEdge;

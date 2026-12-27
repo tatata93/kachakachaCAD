@@ -344,6 +344,40 @@ TopoDS_Solid TestPanel(bool folded, double from, double to, double bottom)
 }
 }
 
+KACHA_V2_TEST(kernel_boolean, ruled_cut_at_both_ends_requires_two_separate_intersections)
+{
+    using kachakacha::v2::kernel::detail::RetryRuledCut;
+    const auto band = TestPanel(false, 0, 8, 0);
+    for (const double height : {.1, .3, .5, .65, .85}) {
+        const auto a = TestPanel(true, -1, 2, height);
+        for (const double width : {2., 3.}) {
+            const auto b = TestPanel(true, 8 - width, 9, .25);
+            const double vb = (width + 1) * 12;
+            for (bool reverse : {false, true}) {
+                const auto result = RetryRuledCut(band, reverse ? b : a, 32, reverse ? vb : 36,
+                    1.e-6, 1.e-6, reverse ? a : b, reverse ? 36 : vb);
+                Require(!result.IsNull(), "one central band after the two cuts");
+                GProp_GProps volume;
+                BRepGProp::VolumeProperties(result, volume, 1.e-8, true);
+                RequireNear(volume.Mass(), 32 - 8 * (1 - height) - 3 * width, 1.e-6,
+                    "remove the two independent end volumes exactly once");
+                BRepClass3d_SolidClassifier where(result);
+                for (double x : {1., 4., 7.}) {
+                    where.Perform(gp_Pnt(x, 2, .92), 1.e-6);
+                    Require(where.State() == (x == 4 ? TopAbs_IN : TopAbs_OUT),
+                        "keep the middle and trim both ends");
+                }
+            }
+        }
+    }
+    const auto left = TestPanel(true, -1, 2, .3);
+    const auto distant = TestPanel(true, 9, 12, .3);
+    const auto touching = TestPanel(true, 2, 5, .3);
+    for (const auto& other : {left, distant, touching})
+        Require(RetryRuledCut(band, left, 32, 36, 1.e-6, 1.e-6, other, 36).IsNull(),
+            "reject overlapping or touching tools and a missing second intersection");
+}
+
 KACHA_V2_TEST(kernel_boolean, ruled_panel_retry_conserves_volume_and_refuses_disjoint_tools)
 {
     using kachakacha::v2::kernel::detail::RetryRuledCut;

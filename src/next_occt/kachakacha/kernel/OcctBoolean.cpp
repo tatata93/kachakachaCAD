@@ -2,6 +2,7 @@
 #include "kachakacha/kernel/OcctRuledCut.h"
 
 #include <cmath>
+#include <optional>
 #include <algorithm>
 #include <string>
 #include <array>
@@ -270,7 +271,8 @@ Result<std::vector<KernelShapeHandle>> BooleanSolidComponents(KernelShapeHandle 
 }
 
 static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
-    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm, bool* recovery)
+    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm, bool* recovery,
+    bool* contradictoryCut = nullptr)
 {
     using Out = Result<BooleanBuildResult>;
     TopoDS_Shape base;
@@ -338,6 +340,7 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
             const auto evidence = unchanged ? CheckOverlap(base, other, toleranceMm)
                                             : CheckOverlap(other, made, toleranceMm);
             if (evidence == OverlapEvidence::InteriorPoint) {
+                if (contradictoryCut) *contradictoryCut = true;
                 const auto retry = recovery
                     ? detail::RetryRuledCut(base, other, before, added, volumeTolerance, toleranceMm)
                     : TopoDS_Shape{};
@@ -387,6 +390,37 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
     return BuildSingle(operation, first, second, toleranceMm, nullptr);
 }
 
+// After the first recovered cut, the new faces no longer have the original
+// panel representation. Retry only a contradictory second cut, from scratch.
+static std::optional<BooleanBuildResult> CutBothEnds(KernelShapeHandle source,
+    KernelShapeHandle left, KernelShapeHandle right, double toleranceMm)
+{
+    TopoDS_Shape stock, a, b;
+    if (!LookupShape(source, stock) || !LookupShape(left, a) || !LookupShape(right, b)) return {};
+    try {
+        const auto reference = VolumeReference(stock);
+        const double before = VolumeOf(stock, reference);
+        const double va = VolumeOf(a, reference), vb = VolumeOf(b, reference);
+        if (!(before > 0 && va > 0 && vb > 0 && std::isfinite(before + va + vb))) return {};
+        const double epsilon = std::max(std::pow(std::max(toleranceMm, 1.e-6), 3.), before * 1.e-7);
+        const auto cut = detail::RetryRuledCut(stock, a, before, va, epsilon, toleranceMm, b, vb);
+        if (cut.IsNull()) return {};
+        const double after = VolumeOf(cut, reference);
+        if (!(after > 0 && before - after > epsilon && before - after <= va + vb + epsilon)
+            || CheckOverlap(a, cut, toleranceMm) == OverlapEvidence::InteriorPoint
+            || CheckOverlap(b, cut, toleranceMm) == OverlapEvidence::InteriorPoint) return {};
+        const auto handle = StoreShape(cut);
+        const auto checked = CheckSolidForExport(handle, toleranceMm);
+        if (checked.HasValue() && checked.Value().Ok()) return BooleanBuildResult{handle, after, before};
+        ReleaseShape(handle);
+    } catch (const Standard_Failure&) {
+        return {};
+    } catch (const std::exception&) {
+        return {};
+    }
+    return {};
+}
+
 static Result<BooleanBuildResult> BuildBatch(BooleanOperation operation,
     KernelShapeHandle first, const std::vector<KernelShapeHandle>& tools, double toleranceMm,
     bool* recovery)
@@ -399,10 +433,17 @@ static Result<BooleanBuildResult> BuildBatch(BooleanOperation operation,
         double before = -1;
         BooleanBuildResult result;
         for (const auto tool : tools) {
-            const auto next = BuildSingle(operation, current, tool, toleranceMm, recovery);
+            bool contradiction = false;
+            const auto next = BuildSingle(operation, current, tool, toleranceMm, recovery, &contradiction);
             if (!next.HasValue()) {
                 if(next.Diagnostics().size()==1&&next.Diagnostics().front().code==kBooleanNoChange)continue;
-                if(current.value!=first.value)ReleaseShape(current);
+                if(current.value!=first.value) {
+                    ReleaseShape(current);
+                    if (recovery && *recovery && contradiction && tools.size() == 2) {
+                        const auto both = CutBothEnds(first, tools.front(), tools.back(), toleranceMm);
+                        if (both) return Out::Success(*both);
+                    }
+                }
                 return next;
             }
             if (current.value != first.value) ReleaseShape(current);

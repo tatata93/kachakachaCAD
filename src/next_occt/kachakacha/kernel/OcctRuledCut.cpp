@@ -7,6 +7,8 @@
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_Transform.hxx>
+#include <BRepBndLib.hxx>
+#include <Bnd_Box.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib_CheckCurveOnSurface.hxx>
@@ -120,11 +122,13 @@ TopoDS_Shape Prepare(const TopoDS_Shape& solid, Panel type, const gp_Trsf& scale
 }
 
 template<class Operation>
-TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore)
+TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore,
+    const TopoDS_Shape& opposite = {})
 {
     NCollection_List<TopoDS_Shape> args, tools;
     args.Append(stock);
     tools.Append(tool);
+    if (!opposite.IsNull()) tools.Append(opposite);
     Operation op;
     op.SetArguments(args);
     op.SetTools(tools);
@@ -134,6 +138,13 @@ TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp
     auto shape = BRepBuilderAPI_Transform(op.Shape(), restore, true).Shape();
     if (UnwrapSingleSolid(shape).ShapeType() != TopAbs_SOLID) return {};
     return shape;
+}
+
+double CommonVolume(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore)
+{
+    const auto common = Apply<BRepAlgoAPI_Common>(stock, tool, restore);
+    if (common.IsNull() || !BRepCheck_Analyzer(common, true, false, true).IsValid()) return 0;
+    return ClosedVolume(common);
 }
 
 // Exact degree elevation keeps the parameter domain, trim curves and face
@@ -154,7 +165,8 @@ TopoDS_Shape ElevatePatches(const TopoDS_Shape& shape)
 } // namespace
 
 TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
-    double stockVolume, double toolVolume, double volumeTolerance, double toleranceMm)
+    double stockVolume, double toolVolume, double volumeTolerance, double toleranceMm,
+    const TopoDS_Shape& opposite, double oppositeVolume)
 {
     try {
         const auto left = UnwrapSingleSolid(stock), right = UnwrapSingleSolid(tool);
@@ -167,13 +179,31 @@ TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
         if (first.IsNull()) return {};
         const auto second = Prepare(right, b, scale, toolVolume, volumeTolerance);
         if (second.IsNull()) return {};
-        const auto cut = Apply<BRepAlgoAPI_Cut>(first, second, scale.Inverted());
+        // Intersections with the two original tools are additive only if
+        // their bounding boxes are separated even at the model tolerance.
+        TopoDS_Shape third;
+        if (!opposite.IsNull()) {
+            const auto last = UnwrapSingleSolid(opposite);
+            if (Classify(last) != b) return {};
+            Bnd_Box x, y;
+            BRepBndLib::Add(right, x, false);
+            BRepBndLib::Add(last, y, false);
+            x.Enlarge(std::max(precision, toleranceMm));
+            y.Enlarge(std::max(precision, toleranceMm));
+            if (!x.IsOut(y)) return {};
+            third = Prepare(last, b, scale, oppositeVolume, volumeTolerance);
+            if (third.IsNull()) return {};
+        }
+        const auto cut = Apply<BRepAlgoAPI_Cut>(first, second, scale.Inverted(), third);
         if (cut.IsNull()) return {};
-        const auto common = Apply<BRepAlgoAPI_Common>(first, second, scale.Inverted());
-        if (common.IsNull() || !BRepCheck_Analyzer(common, true, false, true).IsValid()) return {};
-        const double removed = ClosedVolume(common);
-        if (!(removed > volumeTolerance && removed < stockVolume
-            && removed <= toolVolume + volumeTolerance)) return {};
+        double removed = CommonVolume(first, second, scale.Inverted());
+        if (!(removed > volumeTolerance && removed <= toolVolume + volumeTolerance)) return {};
+        if (!third.IsNull()) {
+            const double extra = CommonVolume(first, third, scale.Inverted());
+            if (!(extra > volumeTolerance && extra <= oppositeVolume + volumeTolerance)) return {};
+            removed += extra;
+        }
+        if (!(removed < stockVolume)) return {};
         const auto result = ElevatePatches(cut);
         ShapeAnalysis_ShapeTolerance tol;
         if (!(tol.Tolerance(result, 1) <= toleranceMm)

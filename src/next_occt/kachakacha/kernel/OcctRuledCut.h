@@ -12,6 +12,7 @@ namespace kachakacha::v2::kernel::detail {
 // For contradictory, nearly unchanged cuts only. The caller must still check
 // residual material and apply the normal original-unit export checks.
 [[nodiscard]] TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
-    double stockVolume, double toolVolume, double volumeTolerance, double toleranceMm);
+    double stockVolume, double toolVolume, double volumeTolerance, double toleranceMm,
+    const TopoDS_Shape& opposite = {}, double oppositeVolume = 0);
 }
 #endif

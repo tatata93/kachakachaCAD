@@ -703,7 +703,12 @@ void ReadDefinition(Loader& loader, Feature& feature, const JsonValue& definitio
             }
         }
         made.thickness = loader.ReadExpression(definition, "thickness", where);
-        made.placement = static_cast<int>(loader.NumberOr(definition, "placement", 1.0));
+        const double placement = loader.NumberOr(definition, "placement", 1.0);
+        if (placement != 0 && placement != 1 && placement != 2) {
+            loader.Fail(kBadValue, "厚みを付ける位置が不正です。", where + ".placement");
+        } else {
+            made.placement = static_cast<int>(placement);
+        }
         made.correctOpposite = loader.BoolOr(definition, "correctOpposite", false);
         if (const JsonValue* plane = definition.Find("targetPlane");
             plane != nullptr && plane->Type() == JsonType::String) {
@@ -848,6 +853,36 @@ void ReadDefinition(Loader& loader, Feature& feature, const JsonValue& definitio
     }
 }
 
+// 版3の混在文書で1個だけ方式欄が欠けても、旧方式に戻してしまわない。
+void ReadSideMethod(Loader& loader, Feature& feature, const JsonValue& definition,
+    const std::string& where, bool explicitMethods)
+{
+    const auto* field = definition.Find("sideMethod");
+    if (!explicitMethods || feature.type != FeatureType::ThickenSurface) {
+        if (field) {
+            loader.Fail(kBadValue, "この文書の版または操作には側面方式を指定できません。", where);
+        }
+        return;
+    }
+    auto* thicken = std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition);
+    if (!thicken || !field || field->Type() != JsonType::String) {
+        loader.Fail(kBadValue, "厚みの側面方式を読み取れません。", where + ".sideMethod");
+        return;
+    }
+    thicken->sideMethod = loader.ParseEnum(kSideMethods, field->AsString(),
+        where + ".sideMethod", domain::ThickenSideMethod::Legacy);
+    if (thicken->sideMethod == domain::ThickenSideMethod::RuledV1) {
+        const auto* correction = definition.Find("correctOpposite");
+        const auto* placement = definition.Find("placement");
+        if (!placement || placement->Type() != JsonType::Number || thicken->surface.IsNil()
+            || definition.Find("targetPlane") || definition.Find("targetFaceBrep")
+            || definition.Find("targetOffsetMm")
+            || (correction && (correction->Type() != JsonType::Bool || correction->AsBool()))) {
+            loader.Fail(kBadValue, "側面を直線で結ぶには元面と一定厚みを指定してください。", where);
+        }
+    }
+}
+
 } // namespace
 
 Result<DocumentFile> ReadDocumentJson(std::string_view text)
@@ -868,10 +903,10 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
         return Result<DocumentFile>::Failure(loader.Take());
     }
     const double schemaVersion = loader.Number(root, "schemaVersion", "$");
-    if (schemaVersion != static_cast<double>(kSchemaVersion)) {
+    const bool explicitMethods = schemaVersion == kSideMethodSchema;
+    if (schemaVersion != kLegacySchema && !explicitMethods) {
         loader.Fail(kNotOurFile, "対応していない版の文書です。",
-            "schemaVersion=" + std::to_string(static_cast<long long>(schemaVersion))
-                + " (このソフトは " + std::to_string(kSchemaVersion) + ")");
+            "schemaVersion=" + std::to_string(schemaVersion) + " (対応する版は2と3です)");
         return Result<DocumentFile>::Failure(loader.Take());
     }
 
@@ -1055,6 +1090,7 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
 
             if (const JsonValue* definition = loader.ObjectAt(item, "definition", where)) {
                 ReadDefinition(loader, feature, *definition, where + ".definition");
+                ReadSideMethod(loader, feature, *definition, where + ".definition", explicitMethods);
             }
 
             std::set<std::string> keys;
@@ -1097,6 +1133,9 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
         }
     }
 
+    if (explicitMethods && !NeedsSideMethods(snapshot.features)) {
+        loader.Fail(kNotOurFile, "版3の厚みの履歴がありません。", "$.schemaVersion");
+    }
     // 残した参照寸法。古い文書には無いので、無ければ空のままにする。
     if (const JsonValue* found = root.Find("referenceDimensions")) {
         if (!found->IsArray()) {

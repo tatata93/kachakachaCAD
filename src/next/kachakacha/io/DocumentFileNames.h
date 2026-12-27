@@ -10,9 +10,11 @@
 #include "kachakacha/domain/Feature.h"
 #include "kachakacha/geometry/CurveSegment.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace kachakacha::v2::io::detail {
 
@@ -26,7 +28,17 @@ using geometry::CurveKind;
 using geometry::QuantityKind;
 
 inline constexpr const char* kFormatName = "kachakachaCAD";
-inline constexpr int kSchemaVersion = 2;
+inline constexpr int kLegacySchema = 2;
+inline constexpr int kSideMethodSchema = 3;
+
+// 表示状態や再構築順ではなく、今回保存する履歴全体を調べる。
+[[nodiscard]] inline bool NeedsSideMethods(const std::vector<domain::Feature>& features)
+{
+    return std::any_of(features.begin(), features.end(), [](const domain::Feature& feature) {
+        const auto* band = std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition);
+        return band && band->sideMethod != domain::ThickenSideMethod::Legacy;
+    });
+}
 inline constexpr const char* kDocumentEntry = "document.json";
 
 inline constexpr const char* kNotOurFile = "KCD2-D001";  //!< format / schemaVersion が違う
@@ -41,6 +53,11 @@ template<class Enumeration>
 struct NamedEnum {
     Enumeration value;
     const char* name;
+};
+
+inline constexpr NamedEnum<domain::ThickenSideMethod> kSideMethods[]{
+    {domain::ThickenSideMethod::Legacy, "legacy"},
+    {domain::ThickenSideMethod::RuledV1, "ruled_v1"},
 };
 
 inline constexpr NamedEnum<EntityKind> kEntityKinds[]{

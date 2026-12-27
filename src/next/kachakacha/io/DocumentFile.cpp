@@ -178,16 +178,16 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     return JsonValue::Object(std::move(object));
 }
 
-[[nodiscard]] JsonValue WriteDefinition(const Feature& feature)
+[[nodiscard]] JsonValue WriteDefinition(const Feature& feature, bool explicitSideMethods)
 {
     JsonObject definition;
-    if (const auto* point = std::get_if<CreatePointDefinition>(&feature.definition)) {
-        definition["position"] = WriteVector(point->positionMm);
-        definition["sourcePlaneId"] = WriteOptionalId(point->sourcePlaneId);
+    if (const auto* createdPoint = std::get_if<CreatePointDefinition>(&feature.definition)) {
+        definition["position"] = WriteVector(createdPoint->positionMm);
+        definition["sourcePlaneId"] = WriteOptionalId(createdPoint->sourcePlaneId);
         JsonObject expressions;
-        expressions["x"] = WriteExpression(point->xExpression);
-        expressions["y"] = WriteExpression(point->yExpression);
-        expressions["z"] = WriteExpression(point->zExpression);
+        expressions["x"] = WriteExpression(createdPoint->xExpression);
+        expressions["y"] = WriteExpression(createdPoint->yExpression);
+        expressions["z"] = WriteExpression(createdPoint->zExpression);
         definition["expressions"] = JsonValue::Object(std::move(expressions));
     } else if (const auto* wire = std::get_if<CreateWireDefinition>(&feature.definition)) {
         JsonArray segments;
@@ -389,6 +389,9 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
         }
     } else if (const auto* thicken =
                    std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition)) {
+        if (explicitSideMethods) {
+            definition["sideMethod"] = JsonValue::String(NameOf(kSideMethods, thicken->sideMethod));
+        }
         if (thicken->targetOffsetMm != 0.0) definition["targetOffsetMm"] = JsonValue::Number(thicken->targetOffsetMm);
         if (!thicken->targetFaceBrep.empty()) definition["targetFaceBrep"] = JsonValue::String(thicken->targetFaceBrep);
         definition["surface"] = WriteId(thicken->surface);
@@ -443,18 +446,18 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
             edges.push_back(WriteVector(point));
         }
         definition["edges"] = JsonValue::Array(std::move(edges));
-    } else if (const auto* edit = std::get_if<domain::ShellSplitDefinition>(&feature.definition)) {
-        definition["method"] = JsonValue::Number(static_cast<double>(edit->method));
-        definition["source"] = WriteId(edit->source);
-        definition["thickness"] = WriteExpression(edit->thickness);
+    } else if (const auto* split = std::get_if<domain::ShellSplitDefinition>(&feature.definition)) {
+        definition["method"] = JsonValue::Number(static_cast<double>(split->method));
+        definition["source"] = WriteId(split->source);
+        definition["thickness"] = WriteExpression(split->thickness);
         JsonArray faces;
-        for (const Vector3& point : edit->facePoints) {
+        for (const Vector3& point : split->facePoints) {
             faces.push_back(WriteVector(point));
         }
         definition["faces"] = JsonValue::Array(std::move(faces));
-        definition["planeOrigin"] = WriteVector(edit->planeOrigin);
-        definition["planeNormal"] = WriteVector(edit->planeNormal);
-        definition["side"] = JsonValue::Number(static_cast<double>(edit->side));
+        definition["planeOrigin"] = WriteVector(split->planeOrigin);
+        definition["planeNormal"] = WriteVector(split->planeNormal);
+        definition["side"] = JsonValue::Number(static_cast<double>(split->side));
     } else if (const auto* image = std::get_if<domain::CreateImageDefinition>(&feature.definition)) {
         definition["pngBase64"] = JsonValue::String(image->pngBase64);
         definition["pixelWidth"] = JsonValue::Number(image->pixelWidth);
@@ -528,7 +531,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     return JsonValue::Object(std::move(object));
 }
 
-[[nodiscard]] JsonValue WriteFeature(const Feature& feature)
+[[nodiscard]] JsonValue WriteFeature(const Feature& feature, bool explicitSideMethods)
 {
     JsonObject object;
     object["id"] = WriteId(feature.id);
@@ -536,7 +539,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     object["displayName"] = JsonValue::String(feature.displayName);
     object["enabled"] = JsonValue::Bool(feature.enabled);
     object["revision"] = JsonValue::Number(static_cast<double>(feature.revision));
-    object["definition"] = WriteDefinition(feature);
+    object["definition"] = WriteDefinition(feature, explicitSideMethods);
     JsonArray outputs;
     for (const FeatureOutput& output : feature.outputs) {
         JsonObject item;
@@ -581,7 +584,8 @@ std::string WriteDocumentJson(const DocumentFile& file)
     const DocumentSnapshot& snapshot = file.snapshot;
     JsonObject root;
     root["format"] = JsonValue::String(kFormatName);
-    root["schemaVersion"] = JsonValue::Number(kSchemaVersion);
+    const bool explicitSideMethods = NeedsSideMethods(snapshot.features);
+    root["schemaVersion"] = JsonValue::Number(explicitSideMethods ? kSideMethodSchema : kLegacySchema);
     root["documentId"] = WriteId(snapshot.id);
     root["revision"] = JsonValue::Number(static_cast<double>(snapshot.revision));
 
@@ -631,7 +635,7 @@ std::string WriteDocumentJson(const DocumentFile& file)
 
     JsonArray features;
     for (const Feature& feature : snapshot.features) {
-        features.push_back(WriteFeature(feature));
+        features.push_back(WriteFeature(feature, explicitSideMethods));
     }
     root["features"] = JsonValue::Array(std::move(features));
 

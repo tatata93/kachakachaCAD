@@ -2,6 +2,7 @@
 //! 分けたのは、ファイルの長さの門(1500行)を守るため。層としても別物である。
 
 #include "kachakacha/io/DocumentFile.h"
+#include "kachakacha/io/DocumentFileNames.h"
 #include "kachakacha/io/Zip.h"
 
 namespace kachakacha::v2::io {
@@ -19,6 +20,20 @@ constexpr const char* kNoDocument = "KCD2-D005";
 
 Result<std::string> SaveDocument(const DocumentFile& file)
 {
+    if (detail::NeedsSideMethods(file.snapshot.features)) {
+        for (const auto& feature : file.snapshot.features) {
+            const bool thicken = feature.type == domain::FeatureType::ThickenSurface;
+            if (thicken != std::holds_alternative<domain::ThickenSurfaceDefinition>(feature.definition)) {
+                return Result<std::string>::Failure(MakeError(kBadShape,
+                    "厚みの履歴と定義が一致しません。", feature.displayName));
+            }
+        }
+        for (const auto& problem : document::Document::Validate(file.snapshot)) {
+            if (problem.IsError()) {
+                return Result<std::string>::Failure(problem);
+            }
+        }
+    }
     std::vector<ZipEntry> entries;
     entries.push_back(ZipEntry{kDocumentEntry, WriteDocumentJson(file)});
     for (const ZipEntry& entry : file.sideEntries) {

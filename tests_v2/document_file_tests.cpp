@@ -1,4 +1,5 @@
 // `.kcd2` の保存と読み込み。作った文書がそのまま戻ること、壊れた文書を黙って通さないこと。
+#include "kachakacha/app/SubDocument.h"
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/document/Commands.h"
 #include "kachakacha/io/DocumentFile.h"
@@ -904,6 +905,180 @@ KACHA_V2_TEST(documentFile, 書庫が1バイト壊れていたら開かない)
         const auto loaded = LoadDocument(broken);
         Require(!loaded.HasValue(), "断ること " + std::to_string(offset));
     }
+}
+
+namespace {
+using Side = kachakacha::v2::domain::ThickenSideMethod;
+using Band = kachakacha::v2::domain::ThickenSurfaceDefinition;
+
+struct BandFile {
+    Maker maker;
+    DocumentFile file;
+    EntityId surface;
+    BandFile()
+    {
+        file.snapshot.id = maker.ids.NextTyped<IdKind::Document>();
+        Feature guide;
+        guide.id = maker.NextFeature();
+        guide.type = FeatureType::CreateGuideSurface;
+        guide.definition = kachakacha::v2::domain::CreateGuideSurfaceDefinition{};
+        Entity entity;
+        surface = entity.id = maker.NextEntity();
+        entity.kind = EntityKind::GuideSurface;
+        entity.createdBy = guide.id;
+        guide.outputs = {{"surface", surface, entity.kind}};
+        file.snapshot.features.push_back(guide);
+        file.snapshot.entities.push_back(entity);
+    }
+
+    EntityId Add(Side method, int placement = 1, bool enabled = true,
+        Visibility visibility = Visibility::Visible)
+    {
+        Feature feature;
+        feature.id = maker.NextFeature();
+        feature.type = FeatureType::ThickenSurface;
+        feature.enabled = enabled;
+        feature.inputEntityIds = {surface};
+        Band band;
+        band.surface = surface;
+        band.sideMethod = method;
+        band.thickness = {"0.6", 0.6, QuantityKind::Length};
+        band.placement = placement;
+        feature.definition = band;
+        Entity entity;
+        entity.id = maker.NextEntity();
+        entity.visibility = visibility;
+        entity.kind = EntityKind::Part;
+        entity.createdBy = feature.id;
+        feature.outputs = {{"solid", entity.id, entity.kind}};
+        file.snapshot.features.push_back(feature);
+        file.snapshot.entities.push_back(entity);
+        return entity.id;
+    }
+};
+
+void VerifyBandFile(const DocumentFile& file, bool ruled)
+{
+    const auto json = WriteDocumentJson(file);
+    Require(json.find(ruled ? "\"schemaVersion\": 3" : "\"schemaVersion\": 2") != std::string::npos,
+        "schema follows the current definitions");
+    Require((json.find("\"sideMethod\"") != std::string::npos) == ruled,
+        "legacy document has no extra keys");
+    const auto archive = SaveDocument(file);
+    Require(archive.HasValue(), "ZIP saved");
+    const auto loaded = LoadDocument(archive.Value());
+    Require(loaded.HasValue(), "ZIP restored");
+    const auto& before = file.snapshot.features;
+    const auto& after = loaded.Value().snapshot.features;
+    Require(before.size() == after.size(), "all operations retained");
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        if (const auto* band = std::get_if<Band>(&before[i].definition)) {
+            const auto& saved = std::get<Band>(after[i].definition);
+            Require(before[i].id == after[i].id && before[i].enabled == after[i].enabled
+                && band->surface == saved.surface && band->sideMethod == saved.sideMethod
+                && band->placement == saved.placement && band->thickness.value == saved.thickness.value,
+                "unchanged source, placement, thickness, enabled state and method");
+        }
+    }
+    RequireEqual(WriteDocumentJson(loaded.Value()), json, "canonical output after reopening");
+}
+} // namespace
+
+KACHA_V2_TEST(documentFile, band_methods_include_hidden_and_disabled_features_in_either_order)
+{
+    for (const auto visibility : {Visibility::Visible, Visibility::Reference, Visibility::Hidden}) {
+        for (bool enabled : {false, true}) {
+            for (int placement = 0; placement < 3; ++placement) {
+                for (bool first : {false, true}) {
+                    BandFile test;
+                    if (first) test.Add(Side::Legacy);
+                    test.Add(Side::RuledV1, placement, enabled, visibility);
+                    if (!first) test.Add(Side::Legacy);
+                    VerifyBandFile(test.file, true);
+                }
+            }
+        }
+    }
+}
+
+KACHA_V2_TEST(documentFile, band_methods_follow_extraction_copy_import_and_undo)
+{
+    using namespace kachakacha::v2;
+    BandFile test;
+    const auto legacy = test.Add(Side::Legacy);
+    const auto ruled = test.Add(Side::RuledV1, 2, false, Visibility::Hidden);
+    const auto& original = test.file.snapshot;
+    const auto sub = app::ExtractSubDocument(original, {ruled});
+    const auto old = app::ExtractSubDocument(original, {legacy});
+    Require(sub.HasValue() && old.HasValue(), "both subsets extracted");
+    DocumentFile saved;
+    saved.snapshot = sub.Value().snapshot;
+    VerifyBandFile(saved, true);
+    saved.snapshot = old.Value().snapshot;
+    VerifyBandFile(saved, false);
+
+    document::Document doc(saved.snapshot.id);
+    Require(doc.ResetTo(saved.snapshot).empty(), "load old subset");
+    const auto& input = sub.Value().snapshot;
+    const auto feature = input.features.back();
+    const auto entity = input.entities.back();
+    Require(entity.id == ruled && feature.type == FeatureType::ThickenSurface, "source band exists");
+    Require(doc.Run(document::AddFeatureCommand(feature, {entity}, "取り込み")).committed,
+        "import definition into the old subset");
+    auto check = [&](bool hasRuled) {
+        saved.metadata.title = hasRuled ? "別名の混在図面" : "旧部品だけ";
+        saved.snapshot = doc.Snapshot();
+        VerifyBandFile(saved, hasRuled);
+    };
+    check(true);
+    auto copy = feature;
+    auto output = entity;
+    copy.id = output.createdBy = test.maker.NextFeature();
+    output.id = copy.outputs.front().entityId = test.maker.NextEntity();
+    Require(doc.Run(document::AddFeatureCommand(copy, {output}, "複製")).committed, "copy");
+    check(true);
+    for (const auto id : {feature.id, copy.id}) {
+        Require(doc.Run(document::RemoveFeatureCommand(id, document::RemovePolicy::RefuseIfUsed,
+            "削除")).committed, "delete band");
+        check(id == feature.id);
+    }
+    Require(doc.Undo(), "restore last band");
+    check(true);
+    Require(doc.Redo(), "remove it again");
+    check(false);
+    VerifyBandFile(test.file, true);
+}
+
+KACHA_V2_TEST(documentFile, reject_ambiguous_or_unsupported_band_history)
+{
+    BandFile test;
+    test.Add(Side::Legacy);
+    test.Add(Side::RuledV1);
+    test.Add(Side::RuledV1, 0, false);
+    const auto json = WriteDocumentJson(test.file);
+    RequireRejects(Replace(json, "\"schemaVersion\": 3", "\"schemaVersion\": 2"), "KCD2-D002",
+        "method in a legacy file");
+    RequireRejects(Replace(json, "\"schemaVersion\": 3", "\"schemaVersion\": 4"), "KCD2-D001",
+        "future schema");
+    for (const auto* mode : {"legacy", "ruled_v1"}) {
+        const auto token = std::string("\"sideMethod\": \"") + mode + "\"";
+        RequireRejects(Replace(json, token, "\"sideMethod\": \"future\""), "KCD2-D003",
+            "unknown method");
+        RequireRejects(Replace(json, token, "\"sideMethod\": 0"), "KCD2-D002", "wrong type");
+        RequireRejects(Replace(json, token, "\"ignored\": true"), "KCD2-D002", "missing method");
+    }
+    for (const auto* incompatible : {"\"targetPlane\": null", "\"targetFaceBrep\": true",
+             "\"targetOffsetMm\": 0.1", "\"correctOpposite\": true", "\"correctOpposite\": 1"}) {
+        RequireRejects(Replace(json, "\"sideMethod\": \"ruled_v1\"",
+            std::string(incompatible) + ", \"sideMethod\": \"ruled_v1\""), "KCD2-D002",
+            "conflicting settings cannot silently turn into constant thickness");
+    }
+    for (const auto* invalid : {"0.5", "1e60", "null", "\"inside\""}) {
+        RequireRejects(Replace(json, "\"placement\": 0",
+            std::string("\"placement\": ") + invalid), "KCD2-D002", "invalid placement");
+    }
+    std::get<Band>(test.file.snapshot.features.back().definition).sideMethod = static_cast<Side>(42);
+    Require(!SaveDocument(test.file).HasValue(), "cannot write unknown method");
 }
 
 // ---------------------------------------------------------------- 壊れた文書

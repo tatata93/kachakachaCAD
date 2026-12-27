@@ -1164,6 +1164,8 @@ void V2MainWindow::RunThickenSurface(double thicknessOverrideMm)
         ? v2ui::GenerationThickness::Active(this) : nullptr;
     const ThicknessPlacement placement = generation ? generation->Side(thicknessPlacement_) : thicknessPlacement_;
     const bool correct = generation && generation->Correct();
+    using SideMethod = kachakacha::v2::domain::ThickenSideMethod;
+    const auto sideMethod = generation && generation->RuledBand() ? SideMethod::RuledV1 : SideMethod::Legacy;
     const auto& tolerance = session_->GetDocument().Snapshot().settings.tolerance;
     int made = 0;
     for (const auto& id : surfaces) {
@@ -1174,7 +1176,7 @@ void V2MainWindow::RunThickenSurface(double thicknessOverrideMm)
         }
         const auto built = V2Calculation::Call(nullptr, "厚みを計算しています…",
         [](const auto&... values) { return kachakacha::v2::kernel::ThickenSurface(values...); }, found->second,
-            thickness, placement, tolerance, correct);
+            thickness, placement, tolerance, correct, sideMethod);
         if (!built.HasValue()) {
             ReportDiagnostics(built.Diagnostics());
             return;
@@ -1187,6 +1189,7 @@ void V2MainWindow::RunThickenSurface(double thicknessOverrideMm)
         definition.thickness.kind = kachakacha::v2::geometry::QuantityKind::Length;
         definition.placement = static_cast<int>(placement);
         definition.correctOpposite = correct;
+        definition.sideMethod = sideMethod;
         if (generation) generation->Record(built.Value());
         const auto partId = AddPartFeature(
             kachakacha::v2::domain::FeatureType::ThickenSurface, std::move(definition),

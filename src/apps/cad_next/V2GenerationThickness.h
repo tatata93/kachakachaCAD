@@ -35,6 +35,16 @@ public:
         correct_->setObjectName("generationCorrectOpposite");
         correct_->setToolTip(QStringLiteral("必要な面でのみ補正します。生成後に法線厚みと位置ずれの標本値を表示します。"));
         layout->addWidget(correct_);
+        ruled_ = new QCheckBox(QStringLiteral("折れ帯の表裏を直線で結ぶ（旧版では開けません）"), this);
+        ruled_->setObjectName("generationRuledBand");
+        ruled_->setToolTip(QStringLiteral("平面が折れ目でつながる帯に使用します。新しい厚み履歴が残る文書は版3で保存します。"));
+        layout->addWidget(ruled_);
+        connect(correct_, &QCheckBox::toggled, this, [this](bool checked) {
+            if (checked) ruled_->setChecked(false);
+        });
+        connect(ruled_, &QCheckBox::toggled, this, [this](bool checked) {
+            if (checked) correct_->setChecked(false);
+        });
     }
 
     void ShowFor(int output, std::string_view command)
@@ -78,9 +88,11 @@ public:
         return choice < 0 ? fallback : static_cast<Placement>(choice);
     }
     bool Correct() const { return correct_->isChecked(); }
+    bool RuledBand() const { return ruled_->isChecked(); }
 private:
     QComboBox* side_ = nullptr;
     QCheckBox* correct_ = nullptr;
+    QCheckBox* ruled_ = nullptr;
     int count_ = 0;
     double min_ = 0., max_ = 0., deviation_ = 0., rms_ = 0.;
 };

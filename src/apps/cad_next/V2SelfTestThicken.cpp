@@ -507,7 +507,16 @@ bool CaseCorrectionButtons(V2MainWindow& window)
     if(!ArmThickenOnFreshSurface(window)||!ClickOnAnyGuideSurface(window))return false;
     const auto revision=window.Session().GetDocument().Revision();
     if(!window.ThickenDock().ClickCorrection(true)||!window.ThickenInput().correctOpposite)return false;
+    using Side = domain::ThickenSideMethod;
+    auto* ruled = window.findChild<QPushButton*>("thickenRuledBand");
+    if (!ruled || !ruled->isVisible() || !ruled->isEnabled()) return false;
+    ruled->click();
+    if (!Explain("ruled band replaces correction without changing the document",
+            ruled->isChecked() && window.ThickenInput().sideMethod == Side::RuledV1
+            && !window.ThickenInput().correctOpposite
+            && window.Session().GetDocument().Revision() == revision)) return false;
     if(!window.ThickenDock().ClickCorrection(false)||window.ThickenInput().correctOpposite)return false;
+    if (ruled->isChecked() || window.ThickenInput().sideMethod != Side::Legacy) return false;
     if(!window.ThickenDock().ClickCorrection(true))return false;
     QApplication::processEvents();
     const auto* status=window.findChild<QLabel*>("thickenStatus");
@@ -519,14 +528,16 @@ bool CaseCorrectionButtons(V2MainWindow& window)
     if(!window.ThickenDock().ClickConfirm())return false;
     bool recorded=false;
     for(const auto& feature:window.Session().GetDocument().Snapshot().features)
-        if(const auto* definition=std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition))recorded=definition->correctOpposite;
+        if(const auto* definition=std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition))
+            recorded=definition->correctOpposite && definition->sideMethod == Side::Legacy;
     if(!Explain("correction mode is explicit and committed once",recorded&&window.Session().GetDocument().Revision()>revision))return false;
     window.RunCommand("edit.undo");if(CountOfKind(window,EntityKind::Part)!=0)return false;
     window.RunCommand("edit.redo");
     if(!window.SaveAndReopen(QStringLiteral("correction-option-roundtrip.kcd2")))return false;
     recorded=false;
     for(const auto& feature:window.Session().GetDocument().Snapshot().features)
-        if(const auto* definition=std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition))recorded=definition->correctOpposite;
+        if(const auto* definition=std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition))
+            recorded=definition->correctOpposite && definition->sideMethod == Side::Legacy;
     return Explain("correction flag survives native rebuilt save",recorded&&window.RebuildProblems().isEmpty()&&CountOfKind(window,EntityKind::Part)==1);
 }
 bool CaseThickenOutput(V2MainWindow& window,int mode,int placement)
@@ -901,6 +912,7 @@ bool CaseSeparatedThicknessPreviewCache(V2MainWindow&)
             && misses([](auto& item) { item.thickness = .31; })
             && misses([](auto& item) { item.placement = ThicknessPlacement::Inside; })
             && misses([](auto& item) { item.correctOpposite = true; })
+            && misses([](auto& item) { item.sideMethod = kachakacha::v2::domain::ThickenSideMethod::RuledV1; })
             && misses([](auto& item) { item.tolerance.modelLinearMm *= 2; }))) return false;
     cache.Clear();
     return Explain("closing the tool clears the rejection", !cache.Find(request));

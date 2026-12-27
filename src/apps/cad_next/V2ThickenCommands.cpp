@@ -269,12 +269,12 @@ auto BuildStoppedThickness(V2MainWindow& window, V2ContactStopInput& contact,
     contact.RememberPreviewTargets(targets.Value());
     V2ContactThicknessCache::Request request{revision, pickedFace ? 0 : source.value,
         pickedFace ? *pickedFace : std::string{}, targets.Value(), input.thicknessMm,
-        placement, input.correctOpposite, tolerance};
+        placement, input.correctOpposite, tolerance, input.sideMethod};
     auto cached = cache.Find(request);
     auto result = cached ? std::move(*cached) : V2Calculation::Call(&window,
         "厚みの接触停止を計算しています…", kernel::ThickenPartsUntilContact,
         source, input.thicknessMm, placement, targets.Value(), tolerance, input.correctOpposite,
-        domain::ThickenSideMethod::Legacy);
+        input.sideMethod);
     if (!cached) cache.Remember(std::move(request), result);
     if (result.HasValue()) return result;
     auto diagnostics = result.Diagnostics();
@@ -490,12 +490,13 @@ void V2MainWindow::RefreshThickenPreview()
             [](const auto&... args){return kachakacha::v2::kernel::ThickenSurfaceToFace(args...);},
             source.handle,stop.handle,frame,input.targetOffsetMm,tolerance)
             : V2GeometryJob::Thicken(this,source.handle,input.thicknessMm,placement,frame,tolerance,
-                true,input.correctOpposite,&preparedMesh,false,&preparedWires));
+                true,input.correctOpposite,&preparedMesh,false,&preparedWires,input.sideMethod));
         auto releaseUnused = qScopeGuard([&] { if (built.HasValue()) V2Calculation::Discard(built.Value()); });
         if(thicken_->refreshPending||!thicken_->shelfShown||input.surfaces!=thicken_->input.surfaces
             ||faces!=thicken_->faces
             ||input.thicknessMm!=thicken_->input.thicknessMm||input.placement!=thicken_->input.placement
             ||input.correctOpposite!=thicken_->input.correctOpposite
+            ||input.sideMethod!=thicken_->input.sideMethod
             ||reversed!=thicken_->reverseNormal||input.direction!=thicken_->input.direction
             ||input.toPlane!=thicken_->input.toPlane||input.targetPlane!=thicken_->input.targetPlane
             ||input.targetOffsetMm!=thicken_->input.targetOffsetMm||input.targetFaceBrep!=thicken_->input.targetFaceBrep) {
@@ -733,6 +734,7 @@ void V2MainWindow::ChooseThickenToPlane()
 {
     if(!thicken_->shelfShown){RunThickenTool(true);return;}
     thicken_->input.toPlane = true;
+    thicken_->input.sideMethod = kachakacha::v2::domain::ThickenSideMethod::Legacy;
     RefreshThickenAll();
 }
 
@@ -803,6 +805,7 @@ kachakacha::v2::domain::ThickenSurfaceDefinition SavedThickness(
     domain::ThickenSurfaceDefinition definition;
     definition.surface=surface;
     definition.correctOpposite=!input.toPlane&&input.correctOpposite;
+    if (!input.toPlane && !input.direction) definition.sideMethod = input.sideMethod;
     definition.thickness.value=thickness;
     definition.thickness.kind=geometry::QuantityKind::Length;
     if(input.toPlane) {

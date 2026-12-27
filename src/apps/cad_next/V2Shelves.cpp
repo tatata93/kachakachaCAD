@@ -341,6 +341,7 @@ void V2MainWindow::BuildThickenDock()
     thickenDock_->changeDirection = [this](auto direction) {
         if (thicken_->input.direction == direction) return;
         thicken_->input.direction = direction;
+        if (direction) thicken_->input.sideMethod = kachakacha::v2::domain::ThickenSideMethod::Legacy;
         RefreshThickenAll();
     };
     thickenDock_->changeNormalDirection = [this](bool reversed) {
@@ -361,9 +362,11 @@ void V2MainWindow::BuildThickenDock()
         if (thicken_->outcome.available) ShowSolidOutputPreview(*viewport_, thicken_->builtMesh, thickenDock_->OutputMode());
         RefreshThickenDock();
     });
-    thickenDock_->SetCorrectionHandler([this](bool corrected) {
-        if(thicken_->input.correctOpposite==corrected)return;
-        thicken_->input.correctOpposite=corrected;RefreshThickenAll();
+    thickenDock_->SetCorrectionHandler([this](bool corrected, auto method) {
+        if (thicken_->input.correctOpposite == corrected && thicken_->input.sideMethod == method) return;
+        thicken_->input.correctOpposite = corrected;
+        thicken_->input.sideMethod = method;
+        RefreshThickenAll();
     });
     thickenDock_->SetActionHandlers([this] { ConfirmThicken(); },
         [this] {

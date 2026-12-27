@@ -13,6 +13,7 @@
 //! (app/BooleanInputState と同じ役目分け)。
 
 #include "kachakacha/base/Ids.h"
+#include "kachakacha/domain/ThickenSideMethod.h"
 #include "kachakacha/geometry/Vector3.h"
 #include <optional>
 #include "kachakacha/fabrication/FabricationSettings.h"
@@ -41,6 +42,7 @@ struct ThickenInputState {
     double thicknessMm = 0.0;
     //! Unscaled input, before reversing. Empty selects the original normal/automatic mode.
     std::optional<geometry::Vector3> direction;
+    domain::ThickenSideMethod sideMethod = domain::ThickenSideMethod::Legacy;
 };
 
 //! 3D で形状ガイドの面を押した。入っていれば外れる。入っていなければ足す(何枚でも)。

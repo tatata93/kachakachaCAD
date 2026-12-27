@@ -283,9 +283,20 @@ int Worker(const QString& directory) {
                 tolerance.modelLinearMm=request.value("linear").toDouble();
                 tolerance.modelAngularRad=request.value("angular").toDouble();
                 tolerance.numericEpsilon=request.value("epsilon").toDouble();
-                const auto built=request.value("toPlane").toBool()
-                    ? kernel::ThickenSurfaceToPlane(shapes.front(),Point(request.value("origin")),Point(request.value("normal")),tolerance)
-                    : kernel::ThickenSurface(shapes.front(),request.value("thickness").toDouble(),static_cast<fabrication::ThicknessPlacement>(request.value("placement").toInt()),tolerance,request.value("correctOpposite").toBool());
+                const auto method = static_cast<domain::ThickenSideMethod>(request.value("sideMethod").toInt(-1));
+                const auto built = [&] {
+                    using Side = domain::ThickenSideMethod;
+                    const bool toPlane = request.value("toPlane").toBool();
+                    if (method != Side::Legacy && (method != Side::RuledV1 || toPlane))
+                        return base::Result<kernel::ThickenedSolid>::Failure(
+                            Failed(QStringLiteral("厚みの側面方式を確認してください。")));
+                    if (toPlane)
+                        return kernel::ThickenSurfaceToPlane(shapes.front(),Point(request.value("origin")),
+                            Point(request.value("normal")), tolerance);
+                    return kernel::ThickenSurface(shapes.front(),request.value("thickness").toDouble(),
+                        static_cast<fabrication::ThicknessPlacement>(request.value("placement").toInt()),
+                        tolerance,request.value("correctOpposite").toBool(),method);
+                }();
                 if(!built.HasValue())response=Diagnostic(built.FirstDiagnostic());
                 else {result=built.Value().handle;volume=built.Value().volumeMm3;thickness=built.Value().thicknessMm;
                     wall=built.Value();buildNotes=built.Diagnostics();}
@@ -347,12 +358,13 @@ int Worker(const QString& directory) {
 base::Result<kernel::ThickenedSolid> Thicken(QWidget* parent,modeling::KernelShapeHandle source,
     double thickness,fabrication::ThicknessPlacement placement,const std::optional<modeling::WorkPlaneFrame>& plane,
     const geometry::GeometryTolerance& tolerance,bool interactivePreview,bool correctOpposite,modeling::ShapeMesh* displayMesh,bool cachedOnly,
-    std::vector<std::vector<geometry::CurveSegment>>* boundaryWires) {
+    std::vector<std::vector<geometry::CurveSegment>>* boundaryWires,domain::ThickenSideMethod sideMethod) {
     using Out=base::Result<kernel::ThickenedSolid>;
     if(Active())return Out::Failure(Failed(QStringLiteral("別の計算が終了してから再操作してください。")));
     QJsonObject request{{"operation","thicken"},{"correctOpposite",correctOpposite},{"thickness",thickness},{"placement",static_cast<int>(placement)},
         {"linear",tolerance.modelLinearMm},{"angular",tolerance.modelAngularRad},{"epsilon",tolerance.numericEpsilon},{"toPlane",plane.has_value()},
         {"displayMesh",displayMesh!=nullptr}};
+    request["sideMethod"] = static_cast<int>(sideMethod);
     if(plane){request["origin"]=Point(plane->origin);request["normal"]=Point(plane->normal);}
     const auto key=(interactivePreview||cachedOnly)?PreviewKey(request,source):QByteArray{};
     std::optional<QJsonObject> cached;

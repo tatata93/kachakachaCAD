@@ -74,7 +74,8 @@ public:
         std::function<void(const kachakacha::v2::base::EntityId&)> handler);
     //! 厚みの欄を打った。
     void SetThicknessHandler(std::function<void(double)> handler);
-    void SetCorrectionHandler(std::function<void(bool)> handler);
+    using MethodHandler = std::function<void(bool, kachakacha::v2::domain::ThickenSideMethod)>;
+    void SetCorrectionHandler(MethodHandler handler);
     [[nodiscard]] bool ClickCorrection(bool corrected);
     [[nodiscard]] kachakacha::v2::app::SolidOutputMode OutputMode() const { return output_->Mode(); }
     void SetOutputHandler(std::function<void()> handler) { output_->changed = std::move(handler); }
@@ -120,6 +121,7 @@ private:
     QWidget* correctionRow_ = nullptr;
     QPushButton* strictCard_ = nullptr;
     QPushButton* correctionCard_ = nullptr;
+    QPushButton* ruledCard_ = nullptr;
     QLabel* thicknessLabel_ = nullptr;
     QDoubleSpinBox* thickness_ = nullptr;
     QLabel* targetLabel_ = nullptr;
@@ -139,7 +141,7 @@ private:
     std::function<void()> toPlaneHandler_;
     std::function<void(const kachakacha::v2::base::EntityId&)> targetHandler_;
     std::function<void(double)> thicknessHandler_;
-    std::function<void(bool)> correctionHandler_;
+    MethodHandler correctionHandler_;
     std::function<void()> confirmHandler_;
     std::function<void()> cancelHandler_;
 };

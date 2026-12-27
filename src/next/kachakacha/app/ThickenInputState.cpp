@@ -89,6 +89,9 @@ std::vector<std::string> ThickenStatusLinesJa(const ThickenInputState& state,
         lines.push_back("× 厚みは 0 より大きくしてください");
         return lines;
     }
+    if (state.sideMethod == domain::ThickenSideMethod::RuledV1) {
+        lines.push_back("折れ帯の表裏を直線で結びます。厚みの履歴を保存すると旧版では開けません。");
+    }
     if (!outcome.evaluated) {
         return lines;
     }

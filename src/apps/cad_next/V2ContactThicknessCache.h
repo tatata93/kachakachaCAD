@@ -28,6 +28,7 @@ public:
         ThicknessPlacement placement;
         bool correctOpposite;
         kachakacha::v2::geometry::GeometryTolerance tolerance;
+        kachakacha::v2::domain::ThickenSideMethod sideMethod = kachakacha::v2::domain::ThickenSideMethod::Legacy;
     };
 
     std::optional<Result> Find(const Request& request);

@@ -312,10 +312,12 @@ bool V2MainWindow::RebuildThickenShape(const kachakacha::v2::domain::Feature& fe
         const auto placement=static_cast<kachakacha::v2::fabrication::ThicknessPlacement>(definition->placement);
         if(!V2DocumentOpen::IsWorker()){
             const auto cached=V2GeometryJob::Thicken(this,found->second,definition->thickness.value,
-                placement,std::nullopt,tolerance,false,definition->correctOpposite,&preparedMesh,true);
+                placement,std::nullopt,tolerance,false,definition->correctOpposite,&preparedMesh,true,
+                nullptr,definition->sideMethod);
             if(cached.HasValue())return cached;
         }
-        return kachakacha::v2::kernel::ThickenSurface(found->second,definition->thickness.value,placement,tolerance,definition->correctOpposite);
+        return kachakacha::v2::kernel::ThickenSurface(found->second,definition->thickness.value,placement,
+            tolerance,definition->correctOpposite,definition->sideMethod);
     }();
     if(snapshot)kachakacha::v2::kernel::ReleaseShape(stop);
     if (!built.HasValue()) {

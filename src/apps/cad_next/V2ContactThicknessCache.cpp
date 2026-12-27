@@ -53,6 +53,7 @@ bool SameRequest(const Request& first, const Request& second)
     if (first.revision != second.revision || first.sourceHandle != second.sourceHandle
         || first.pickedFace != second.pickedFace || first.thickness != second.thickness
         || first.placement != second.placement || first.correctOpposite != second.correctOpposite
+        || first.sideMethod != second.sideMethod
         || ToleranceValues(first.tolerance) != ToleranceValues(second.tolerance)) {
         return false;
     }

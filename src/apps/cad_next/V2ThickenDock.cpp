@@ -287,19 +287,29 @@ void V2ThickenDock::BuildCorrectionCards(QVBoxLayout* layout)
     row->setContentsMargins(0,0,0,0);
     strictCard_ = new QPushButton(QStringLiteral("一定厚み"),correctionRow_);
     correctionCard_ = new QPushButton(QStringLiteral("反対面を補正"),correctionRow_);
+    ruledCard_ = new QPushButton(QStringLiteral("折れ帯"),correctionRow_);
+    ruledCard_->setObjectName(QStringLiteral("thickenRuledBand"));
+    ruledCard_->setToolTip(QStringLiteral("平面が連なる帯の表裏を直線で結び、側面の対角線をなくします。厚み履歴を残すと旧版では開けません。"));
     strictCard_->setObjectName(QStringLiteral("thickenStrict"));
     correctionCard_->setObjectName(QStringLiteral("thickenCorrectOpposite"));
     strictCard_->setToolTip(QStringLiteral("指定厚みを厳密に保ちます。自己交差する条件では生成しません。"));
     correctionCard_->setToolTip(QStringLiteral("元の面を保ち、必要な場合に反対面の法線変位を滑らかにします。厚みのずれを表示します。中央付けは両側の新しい面を補正します。"));
-    strictCard_->setCheckable(true);correctionCard_->setCheckable(true);
-    strictCard_->setAutoExclusive(true);correctionCard_->setAutoExclusive(true);
-    row->addWidget(strictCard_);row->addWidget(correctionCard_);
-    QObject::connect(strictCard_,&QPushButton::clicked,this,[this]{if(!loading_&&correctionHandler_)correctionHandler_(false);});
-    QObject::connect(correctionCard_,&QPushButton::clicked,this,[this]{if(!loading_&&correctionHandler_)correctionHandler_(true);});
+    using Method = kachakacha::v2::domain::ThickenSideMethod;
+    const auto add = [&](QPushButton* button, bool corrected, Method method) {
+        button->setCheckable(true);
+        button->setAutoExclusive(true);
+        row->addWidget(button);
+        QObject::connect(button, &QPushButton::clicked, this, [this, corrected, method] {
+            if (!loading_ && correctionHandler_) correctionHandler_(corrected, method);
+        });
+    };
+    add(strictCard_, false, Method::Legacy);
+    add(correctionCard_, true, Method::Legacy);
+    add(ruledCard_, false, Method::RuledV1);
     layout->addWidget(correctionRow_);
 }
 
-void V2ThickenDock::SetCorrectionHandler(std::function<void(bool)> handler)
+void V2ThickenDock::SetCorrectionHandler(MethodHandler handler)
 {
     correctionHandler_ = std::move(handler);
 }
@@ -320,8 +330,10 @@ void V2ThickenDock::ShowInput(const kachakacha::v2::app::ThickenInputState& stat
     centeredCard_->setChecked(!state.toPlane && state.placement == ThicknessPlacement::Centered);
     insideCard_->setChecked(!state.toPlane && state.placement == ThicknessPlacement::Inside);
     toPlaneCard_->setChecked(state.toPlane);
-    strictCard_->setChecked(!state.correctOpposite);
+    const bool ruled = state.sideMethod == kachakacha::v2::domain::ThickenSideMethod::RuledV1;
+    strictCard_->setChecked(!state.correctOpposite && !ruled);
     correctionCard_->setChecked(state.correctOpposite);
+    ruledCard_->setChecked(ruled);
     direction_->setItemText(0,state.toPlane ? QStringLiteral("終端へ自動") : QStringLiteral("面の法線"));
     direction_->setCurrentIndex(state.direction ? 1 : 0);
     vectorRow_->setVisible(state.direction.has_value());

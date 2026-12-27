@@ -359,8 +359,9 @@ void V2MainWindow::RefreshBooleanPreview()
         tools.push_back(other->second);
     }
     const auto revision=session_->GetDocument().Revision();
+    bool usedRuledCut = false;
     const auto built = V2GeometryJob::Boolean(this,
-        KernelBooleanOperation(booleanInput_.kind), base->second, tools, tolerance);
+        KernelBooleanOperation(booleanInput_.kind), base->second, tools, tolerance, usedRuledCut);
     if(session_->GetDocument().Revision()!=revision) {
         if(built.HasValue())kachakacha::v2::kernel::ReleaseShape(built.Value().handle);
         booleanOutcome_.refusalJa="文書が変更されたため、古い計算結果を採用しませんでした。";
@@ -381,6 +382,7 @@ void V2MainWindow::RefreshBooleanPreview()
         return;
     }
     auto preview = std::make_unique<v2ui::BooleanPreview>(parts.Value());
+    preview->usedRuledCut = usedRuledCut;
     std::vector<std::vector<kachakacha::v2::geometry::Vector3>> lines;
     for (std::size_t i = 0; i < preview->parts.values.size(); ++i) {
         auto mesh = kachakacha::v2::kernel::BuildShapeMesh(preview->parts.values[i]);
@@ -413,6 +415,10 @@ void V2MainWindow::RefreshBooleanDock()
     for (const std::string& line : kachakacha::v2::app::BooleanStatusLinesJa(booleanInput_,
              booleanOutcome_, previewShown)) {
         lines.push_back(QString::fromStdString(line));
+    }
+    if (booleanPreview_ && booleanPreview_->usedRuledCut) {
+        lines.push_back(QStringLiteral("折れ帯の切削を再計算しました。確定後は版4で保存します。"));
+        lines.push_back(QStringLiteral("旧版では開けません。元の図面を残すには別名で保存してください。"));
     }
     if (booleanPreview_ && booleanPreview_->parts.values.size() > 1) {
         lines.push_back(QStringLiteral("確定すると %1 個の部品になります。")
@@ -539,6 +545,8 @@ void V2MainWindow::ConfirmBoolean()
     used.insert(used.end(), booleanInput_.tools.begin(), booleanInput_.tools.end());
     const auto outcome = booleanOutcome_;
     auto& preview = *booleanPreview_;
+    if (preview.usedRuledCut)
+        definition.cutMethod = kachakacha::v2::domain::CutMethod::RuledV1;
     const auto count = preview.parts.values.size();
     kachakacha::v2::domain::Feature feature;
     feature.id=ids_->NextTyped<kachakacha::v2::base::IdKind::Feature>();

@@ -28,6 +28,7 @@ struct BooleanPreview {
 
     ShapeListOwner parts;
     std::vector<kachakacha::v2::modeling::ShapeMesh> meshes;
+    bool usedRuledCut = false;
 };
 
 // A preview and a committed document may briefly refer to the same native shape.

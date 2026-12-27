@@ -35,6 +35,7 @@
 #include "kachakacha/kernel/OcctExtrude.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctBoolean.h"
+#include "kachakacha/kernel/OcctRuledCut.h"
 #include "kachakacha/kernel/OcctThicken.h"
 #include "kachakacha/kernel/OcctWireCage.h"
 
@@ -206,6 +207,39 @@ bool V2MainWindow::RebuildWireCageShape(const kachakacha::v2::domain::Feature& f
     return true;
 }
 
+namespace {
+// Match both sides of the preview worker's BRep transfer. Using native
+// operands directly can select a different mesh diagonal on redo or reopen.
+auto RebuildPanelCut(kachakacha::v2::modeling::KernelShapeHandle stock,
+    const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance)
+{
+    using namespace kachakacha::v2;
+    using Out = base::Result<kernel::BooleanBuildResult>;
+    v2ui::ShapeListOwner copies{{}};
+    auto inputs = tools;
+    inputs.insert(inputs.begin(), stock);
+    for (const auto input : inputs) {
+        const auto data = kernel::CaptureOutputShape(input);
+        if (!data.HasValue()) return Out::Failure(data.Diagnostics());
+        const auto copy = kernel::RestoreOutputShape(data.Value());
+        if (!copy.HasValue()) return Out::Failure(copy.Diagnostics());
+        copies.values.push_back(copy.Value());
+    }
+    bool usedRuledCut = false;
+    const auto built = kernel::detail::BuildPanelCuts(copies.values.front(),
+        {copies.values.begin() + 1, copies.values.end()}, tolerance, usedRuledCut);
+    if (!built.HasValue()) return built;
+    copies.values.push_back(built.Value().handle);
+    const auto saved = kernel::CaptureOutputShape(built.Value().handle);
+    if (!saved.HasValue()) return Out::Failure(saved.Diagnostics());
+    const auto restored = kernel::RestoreOutputShape(saved.Value());
+    if (!restored.HasValue()) return Out::Failure(restored.Diagnostics());
+    auto result = built.Value();
+    result.handle = restored.Value();
+    return Out::Success(result, built.Diagnostics());
+}
+}
+
 bool V2MainWindow::RebuildBooleanShape(const kachakacha::v2::domain::Feature& feature,
     const EntityId& output)
 {
@@ -251,16 +285,19 @@ bool V2MainWindow::RebuildBooleanShape(const kachakacha::v2::domain::Feature& fe
         if (other == partShapes_.end()) return false;
         tools.push_back(other->second);
     }
-    const auto built = kachakacha::v2::kernel::BuildBooleans(
-        KernelBooleanOperation(kachakacha::v2::app::BooleanKindOfMode(definition->mode)),
-        base->second, tools, tolerance);
+    const bool panel = definition->cutMethod == kachakacha::v2::domain::CutMethod::RuledV1;
+    const auto built = panel
+        ? RebuildPanelCut(base->second, tools, tolerance)
+        : kachakacha::v2::kernel::BuildBooleans(
+            KernelBooleanOperation(kachakacha::v2::app::BooleanKindOfMode(definition->mode)),
+            base->second, tools, tolerance);
     if (!built.HasValue()) {
         ReportDiagnostics(built.Diagnostics());
         return false;
     }
     // Earlier files stored disconnected Boolean results in a single output.
     // Preserve their geometry and references; new features store one output per solid.
-    if(feature.outputs.size()==1&&feature.outputs.front().entityId==output) {
+    if(!panel&&feature.outputs.size()==1&&feature.outputs.front().entityId==output) {
         partShapes_[output.ToString()]=built.Value().handle;
         return true;
     }

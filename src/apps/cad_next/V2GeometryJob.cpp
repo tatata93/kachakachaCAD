@@ -3,6 +3,7 @@
 #include "V2PreparedDocument.h"
 #include "kachakacha/app/GeometryJobDiagnostic.h"
 #include "kachakacha/kernel/OcctOutput.h"
+#include "kachakacha/kernel/OcctRuledCut.h"
 #include "kachakacha/kernel/OcctGuideSurface.h"
 #include "kachakacha/kernel/OcctTessellate.h"
 #include <QApplication>
@@ -273,6 +274,7 @@ int Worker(const QString& directory) {
             shapes.push_back(shape.Value());
         }
         modeling::KernelShapeHandle result;double volume=0,thickness=0,previous=0;
+        bool usedRuledCut = false;
         kernel::ThickenedSolid wall;
         std::vector<base::Diagnostic> buildNotes;
         if(response.isEmpty()&&!shapes.empty()) {
@@ -302,7 +304,12 @@ int Worker(const QString& directory) {
                     wall=built.Value();buildNotes=built.Diagnostics();}
             } else if(operation=="boolean"&&shapes.size()>1) {
                 Phase("部品の結合・切取りと安全検査を行っています…");
-                const auto built=kernel::BuildBooleans(static_cast<kernel::BooleanOperation>(request.value("kind").toInt()),shapes.front(),{shapes.begin()+1,shapes.end()},request.value("linear").toDouble());
+                const auto kind = static_cast<kernel::BooleanOperation>(request.value("kind").toInt());
+                const auto linear = request.value("linear").toDouble();
+                const std::vector<modeling::KernelShapeHandle> tools(shapes.begin()+1, shapes.end());
+                const auto built = kind == kernel::BooleanOperation::Difference
+                    ? kernel::detail::BuildPanelCuts(shapes.front(), tools, linear, usedRuledCut)
+                    : kernel::BuildBooleans(kind, shapes.front(), tools, linear);
                 if(!built.HasValue())response=Diagnostic(built.FirstDiagnostic());
                 else {result=built.Value().handle;volume=built.Value().volumeMm3;previous=built.Value().previousVolumeMm3;}
             }
@@ -313,6 +320,7 @@ int Worker(const QString& directory) {
             if(!captured.HasValue())response=Diagnostic(captured.FirstDiagnostic());
             else response={{"ok",true},{"brep",QString::fromLatin1(QByteArray::fromStdString(captured.Value()).toBase64())},
                 {"volume",volume},{"thickness",thickness},{"previous",previous},
+                {"usedRuledCut", usedRuledCut},
                 {"corrected",wall.corrected},{"normalMin",wall.normalThicknessMinMm},{"normalMax",wall.normalThicknessMaxMm},
                 {"maxDeviation",wall.maxOffsetDeviationMm},{"rmsDeviation",wall.rmsOffsetDeviationMm}};
             if(response.value("ok").toBool()&&request.value("operation").toString()=="thicken"){
@@ -416,12 +424,19 @@ base::Result<kernel::ThickenedSolid> Thicken(QWidget* parent,modeling::KernelSha
     return Out::Success(std::move(made),std::move(notes));
 }
 base::Result<kernel::BooleanBuildResult> Boolean(QWidget* parent,kernel::BooleanOperation operation,
-    modeling::KernelShapeHandle first,const std::vector<modeling::KernelShapeHandle>& tools,double tolerance) {
+    modeling::KernelShapeHandle first,const std::vector<modeling::KernelShapeHandle>& tools,double tolerance,
+    bool& usedRuledCut) {
+    usedRuledCut = false;
     using Out=base::Result<kernel::BooleanBuildResult>;
     auto inputs=tools;inputs.insert(inputs.begin(),first);
     const auto response=Run(parent,{{"operation","boolean"},{"kind",static_cast<int>(operation)},{"linear",tolerance}},inputs);
     if(!response.HasValue())return Out::Failure(response.Diagnostics());
-    const auto& data=response.Value();const auto handle=kernel::RestoreOutputShape(QByteArray::fromBase64(data.value("brep").toString().toLatin1()).toStdString());
+    const auto& data=response.Value();
+    if (!data.value("usedRuledCut").isBool()
+        || (data.value("usedRuledCut").toBool() && operation != kernel::BooleanOperation::Difference))
+        return Out::Failure(base::MakeError(kernel::kBooleanFailed, "足し引きの計算方式を確認できません。", {}));
+    usedRuledCut = data.value("usedRuledCut").toBool();
+    const auto handle=kernel::RestoreOutputShape(QByteArray::fromBase64(data.value("brep").toString().toLatin1()).toStdString());
     if(!handle.HasValue())return Out::Failure(handle.Diagnostics());
     return Out::Success({handle.Value(),data.value("volume").toDouble(),data.value("previous").toDouble()});
 }

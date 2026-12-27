@@ -29,5 +29,6 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::ThickenedSolid> Thicken(
 kachakacha::v2::base::Result<kachakacha::v2::kernel::BooleanBuildResult> Boolean(
     QWidget* parent, kachakacha::v2::kernel::BooleanOperation operation,
     kachakacha::v2::modeling::KernelShapeHandle first,
-    const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance);
+    const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance,
+    bool& usedRuledCut);
 }

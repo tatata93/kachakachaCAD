@@ -47,3 +47,8 @@ Windowsプラットフォームでも別に同じ20操作と日本語を含む4�
 
 これはOCCT 8.0.1を用いる自宅開発ビルドの重点結果である。配布側の固定SDKでの
 Windows全体・実配布物の確認は未完で、通常利用の起動修正版とは分けている。
+
+固定ソース `bde7f7b00aaffb2d33b74bb7554effdbbfef502c` を再ビルドし、同じ120条件を
+Windowsプラットフォームで再確認した。既存ブランチへpush後、
+[Windows CI 52177256111](https://github.com/tatata93/kachakachaCAD/actions/runs/52177256111)
+を1本だけ開始し、対象commitの一致を照合した。合格と実配布物の受入までは候補のままとする。

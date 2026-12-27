@@ -135,6 +135,10 @@ int main(int argc, char** argv)
 
     V2MainWindow window;
     const QString openPath = ValueAfter(arguments, QStringLiteral("--open"));
+    if (!openPath.isEmpty() && snapshot.isEmpty() && state.isEmpty()) {
+        StartDesktopDocument(window, openPath, windowWidth, windowHeight);
+        return QApplication::exec();
+    }
     if (!openPath.isEmpty()) {
         const int code = OpenAndMaybeShoot(window, openPath, snapshot);
         if (code >= 0) {

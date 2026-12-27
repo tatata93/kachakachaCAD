@@ -1,5 +1,8 @@
 #include "V2DesktopStartup.h"
+#include "V2MainWindow.h"
+#include "V2Viewport.h"
 #include <QApplication>
+#include <QEventLoop>
 #include <QFile>
 #include <QIODevice>
 #include <QJsonDocument>
@@ -7,6 +10,7 @@
 #include <QMainWindow>
 #include <QPixmap>
 #include <QScreen>
+#include <QStatusBar>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -77,11 +81,35 @@ void ObserveDesktopStartup(QMainWindow& window)
         const QJsonObject report{{"schema", 1}, {"ready", ready}, {"event_loop", true},
             {"platform", QApplication::platformName()}, {"title", window.windowTitle()},
             {"visible", window.isVisible()}, {"exposed", exposed}, {"on_screen", onScreen},
-            {"rendered", image}, {"width", window.width()}, {"height", window.height()}};
+            {"rendered", image}, {"width", window.width()}, {"height", window.height()},
+            {"initial_open", window.property("initialDocumentOpen").toString()},
+            {"visible_before_open", window.property("initialDocumentVisible").toBool()},
+            {"exposed_before_open", window.property("initialDocumentExposed").toBool()}};
         QFile output(path);
         const bool written = output.open(QIODevice::WriteOnly)
             && output.write(QJsonDocument(report).toJson()) > 0;
         if (qEnvironmentVariableIsSet("KACHACAD_STARTUP_EXIT"))
             QApplication::exit(ready && written ? 0 : 6);
+    });
+}
+
+void StartDesktopDocument(V2MainWindow& window, const QString& path, int width, int height)
+{
+    window.resize(width, height);
+    window.show();
+    window.statusBar()->showMessage(QStringLiteral("文書を読み込んでいます…"));
+    window.setProperty("initialDocumentOpen", "pending");
+    // Present the shell before the document worker starts its modal event loop.
+    QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
+    QTimer::singleShot(0, &window, [&window, path] {
+        window.setProperty("initialDocumentVisible", window.isVisible());
+        window.setProperty("initialDocumentExposed", window.windowHandle()
+            && window.windowHandle()->isExposed());
+        const bool opened = window.OpenDocumentFile(path);
+        window.statusBar()->clearMessage();
+        window.setProperty("initialDocumentOpen", opened ? "opened" : "failed");
+        if (opened) window.Viewport().FitToDocument();
+        // A rejected desktop open keeps its diagnostic and usable blank window.
+        ObserveDesktopStartup(window);
     });
 }

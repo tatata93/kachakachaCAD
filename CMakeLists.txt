@@ -1613,6 +1613,15 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
                     --output "${CMAKE_BINARY_DIR}/desktop-startup")
             set_tests_properties(v2_desktop_startup PROPERTIES
                 RESOURCE_LOCK cad_gui_package TIMEOUT 90)
+            foreach(startup_case ordinary unicode-space missing broken future)
+                add_test(NAME v2_desktop_document_${startup_case}
+                    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/desktop_startup.py"
+                        --exe $<TARGET_FILE:kachakacha_cad_next>
+                        --output "${CMAKE_BINARY_DIR}/desktop-document-${startup_case}"
+                        --case ${startup_case})
+                set_tests_properties(v2_desktop_document_${startup_case} PROPERTIES
+                    RESOURCE_LOCK cad_gui_package TIMEOUT 90)
+            endforeach()
         endif()
         # 全件は同じ1プロセス・同じ順序。各ケースの進捗停止はwrapperが180秒で失敗にする。
         # 1091件の配布試験が旧総上限1800秒へ到達したため、総上限と個々の停止判定を分ける。

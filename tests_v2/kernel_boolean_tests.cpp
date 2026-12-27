@@ -284,6 +284,41 @@ KACHA_V2_TEST(kernel_boolean, disconnected_addition_is_refused_without_leaking_o
     kernel::ReleaseShape(retry.Value().handle);kernel::ReleaseShape(a);kernel::ReleaseShape(apart);kernel::ReleaseShape(overlap);
 }
 
+KACHA_V2_TEST(kernel_boolean, small_real_pockets_survive_residual_material_checks)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto stock = Box(0,0,10,10,0,10);
+    const auto baseline = kernel::CachedShapeCount();
+    const auto original = kernel::CaptureOutputShape(stock);
+    Require(original.HasValue(), "stock for shallow pockets");
+    // 2e-9 to 8e-8 of the initial volume. A volume threshold alone
+    // cannot distinguish any of these from a nearly unchanged bad cut.
+    for (const auto depth : {0.001, 0.004, 0.015, 0.04}) {
+        for (const bool top : {false, true}) {
+            for (const double x : {0.5, 4.4, 9.7}) {
+                const double z = top ? 10-depth : -1;
+                const auto tool = Box(x, 3, x+0.1, 3.02, z, 1+depth);
+                const auto cut = BuildBoolean(BooleanOperation::Difference, stock, tool, 1e-6);
+                Require(cut.HasValue(), cut.FirstSummaryJa());
+                RequireNear(cut.Value().volumeMm3, 1000.0-depth*0.002, 1e-9, "shallow pocket volume");
+                TopoDS_Shape shape;
+                Require(kernel::LookupShape(cut.Value().handle, shape), "pocket shape");
+                BRepClass3d_SolidClassifier where(shape);
+                const auto point = [&](double d) { return gp_Pnt(x+0.05, 3.01, top ? 10-d : d); };
+                where.Perform(point(depth/2), 1e-6);
+                Require(where.State() == TopAbs_OUT, "pocket removed");
+                where.Perform(point(depth*2), 1e-6);
+                Require(where.State() == TopAbs_IN, "floor retained");
+                kernel::ReleaseShape(cut.Value().handle);
+                kernel::ReleaseShape(tool);
+            }
+        }
+    }
+    RequireEqual(kernel::CaptureOutputShape(stock).Value(), original.Value(), "unchanged stock");
+    Require(kernel::CachedShapeCount() == baseline, "no leaked shallow pocket");
+    kernel::ReleaseShape(stock);
+}
+
 KACHA_V2_TEST(kernel_boolean, touching_and_separated_cutters_allow_a_real_cut_in_either_order)
 {
     namespace kernel = kachakacha::v2::kernel;

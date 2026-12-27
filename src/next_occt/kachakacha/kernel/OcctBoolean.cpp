@@ -336,6 +336,16 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
             // 何も変わらないのに「足しました」と言うのが V1 の悪癖だった。
             return Out::Failure(NoChange(operation));
         }
+        // A cut can split some faces and change the integrated volume slightly
+        // while leaving the cutter inside the stock. Inspect the actual result,
+        // not the inputs: a genuine shallow pocket also has a small volume.
+        if (operation == BooleanOperation::Difference && before - after <= volumeTolerance
+            && (after > before || CheckOverlap(other, made, toleranceMm) == OverlapEvidence::InteriorPoint)) {
+            return Out::Failure(MakeError(kBooleanFailed,
+                after > before ? "引いた結果の体積が増えたため、変更しませんでした。"
+                               : "引いた後も工具と材料の重なりを検出したため、変更しませんでした。",
+                "入力部品は保持しています。切りたい範囲を貫く別の立体を作り、引く相手に指定してください。"));
+        }
         BooleanBuildResult built;
         built.handle = StoreShape(made);
         const auto checked = CheckSolidForExport(built.handle, toleranceMm);

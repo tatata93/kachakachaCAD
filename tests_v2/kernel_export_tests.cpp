@@ -348,6 +348,44 @@ KACHA_V2_TEST(kernel_export, stl_resamples_curved_diagonals_over_a_planar_cap)
     ReleaseShape(handle);
 }
 
+KACHA_V2_TEST(kernel_export, stl_distinguishes_coordinate_rounding_from_bad_joints)
+{
+    using namespace kachakacha::v2;
+    for (int axis = 0; axis < 3; ++axis) for (double position : {-67108864., 67108864.}) {
+        for (double thickness : {.1, .3, .6, 1.}) {
+            std::array<double,3> origin{}, size{4., 5., 6.};
+            origin[axis] = position;
+            size[axis] = thickness;
+            const auto plate = kernel::StoreShape(BRepPrimAPI_MakeBox(
+                gp_Pnt(origin[0], origin[1], origin[2]), size[0], size[1], size[2]).Shape());
+            const auto before = kernel::CaptureOutputShape(plate);
+            const auto check = kernel::CheckSolidForExport(plate, 1.e-6);
+            Require(before.HasValue() && check.HasValue() && check.Value().Ok(), "valid thin plate");
+            const auto rejected = kernel::OutputStl({plate}, .03);
+            Require(!rejected.HasValue() && FirstCode(rejected.Diagnostics()) == "EXP-P001",
+                    "coincident STL vertices still prevent writing");
+            const auto& details = rejected.Diagnostics().front().detailsJa;
+            Require(details.find("mm 離れた2頂点") != std::string::npos &&
+                    details.find("基準点を面へ配置") != std::string::npos &&
+                    details.find("接合方向") == std::string::npos, "explain precision and explicit placement");
+            geometry::OutputPlacement placement;
+            placement.keepPosition = false;
+            placement.source.origin = {origin[0], origin[1], origin[2]};
+            const auto local = kernel::PlaceOutputShape(plate, placement);
+            Require(local.HasValue() && kernel::BuildBinaryStl(local.Value(), .03).HasValue(),
+                    "explicit output placement restores the separation");
+            const auto batch = kernel::BuildBinaryStlForSelection({local.Value(), plate}, .03);
+            Require(!batch.HasValue() && FirstCode(batch.Diagnostics()) == "EXP-P001" &&
+                    batch.Diagnostics().front().summaryJa.find("対象 2") != std::string::npos &&
+                    batch.Diagnostics().front().detailsJa == details, "identify the affected part in a batch");
+            const auto after = kernel::CaptureOutputShape(plate);
+            Require(after.HasValue() && before.Value() == after.Value(), "native plate remains in place");
+            kernel::ReleaseShape(local.Value());
+            kernel::ReleaseShape(plate);
+        }
+    }
+}
+
 KACHA_V2_TEST(kernel_export, stl_refuses_edge_touching_solids_but_keeps_independent_parts)
 {
     using namespace kachakacha::v2::kernel;
@@ -356,7 +394,10 @@ KACHA_V2_TEST(kernel_export, stl_refuses_edge_touching_solids_but_keeps_independ
     TopoDS_Compound compound;BRep_Builder builder;
     builder.MakeCompound(compound);builder.Add(compound,a);builder.Add(compound,b);
     const auto joined=StoreShape(compound),first=StoreShape(a),second=StoreShape(b);
-    Require(!OutputStl({joined},.03).HasValue(), "an edge-only material contact is not one printable boundary");
+    const auto pinched = OutputStl({joined},.03);
+    Require(!pinched.HasValue() && FirstCode(pinched.Diagnostics()) == "EXP-P001" &&
+            pinched.Diagnostics().front().detailsJa.find("接合方向") != std::string::npos,
+            "an edge-only material contact retains the joint diagnostic");
     Require(!BuildBinaryStl(joined,.03).HasValue(), "the other STL entry point applies the same check");
     const auto independent = OutputStl({first,second},.03);
     Require(independent.HasValue(), "explicit independent parts remain separately validated");

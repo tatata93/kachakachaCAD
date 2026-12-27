@@ -176,7 +176,7 @@ using StlVertices = std::unordered_map<std::array<double,3>,std::size_t,StlKeyHa
 
 std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles,
     StlVertices* closedVertices = nullptr) {
-    // Check the exact float coordinates that will be serialized, per input part.
+    // Check exact coordinates per part, normally the floats to be serialized.
     // B-Rep validity alone can miss a boundary pinched along a coincident edge.
     StlVertices vertices;
     vertices.reserve(triangles.size()/2);
@@ -210,6 +210,39 @@ std::string ClosedStlProblem(const std::vector<StlTriangle>& triangles,
             +" winding="+std::to_string(orientation)+" volume="+std::to_string(volume);
     if (closedVertices) *closedVertices = std::move(vertices);
     return {};
+}
+
+// Only diagnose a failed export. Never use the pre-rounding mesh to accept a file.
+std::string StlClosureAdvice(const modeling::ShapeMesh& mesh,
+    const std::vector<std::size_t>& internalFaces)
+{
+    constexpr auto fallback = "辺だけで接する部品や接合方向を確認してください。";
+    std::vector<StlTriangle> original;
+    original.reserve(mesh.triangles.size());
+    for (const auto& triangle : mesh.triangles) {
+        if (std::binary_search(internalFaces.begin(), internalFaces.end(), triangle.faceIndex)) continue;
+        if (Collapsed(triangle.points)) return fallback;
+        original.push_back(triangle.points);
+    }
+    if (!ClosedStlProblem(original).empty()) return fallback;
+
+    std::unordered_map<std::array<double,3>,Vector3,StlKeyHash> first;
+    first.reserve(original.size() / 2);
+    for (const auto& triangle : original) {
+        for (const auto& point : triangle) {
+            const auto rounded = StlPoint(point);
+            if (!rounded.IsFinite()) return fallback;
+            const auto [it, inserted] = first.emplace(std::array{rounded.x, rounded.y, rounded.z}, point);
+            if (inserted || it->second == point) continue;
+            const double gap = Distance(it->second, point);
+            if (!(gap > 0) || !std::isfinite(gap)) return fallback;
+            std::ostringstream message;
+            message << "STLの座標に丸めると、" << std::setprecision(6) << gap
+                    << " mm 離れた2頂点が重なります。「基準点を面へ配置」で出力位置を原点付近に移して再試行してください。";
+            return message.str();
+        }
+    }
+    return fallback;
 }
 #ifdef KACHACAD_V2_WITH_OCCT
 std::vector<std::size_t> StlInternalFaces(const TopoDS_Shape& shape)
@@ -1043,7 +1076,7 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
 #endif
         if(!problem.empty())return Result<std::string>::Failure(base::MakeError("EXP-P001",
             "STLの三角形が閉じた立体を表していません。対象 "+std::to_string(outputIndex),
-            "辺だけで接する部品や接合方向を確認してください。 / "+problem));
+            StlClosureAdvice(mesh.Value(), internalFaces)+" / "+problem));
         if (collectContacts) {
             // A repaired mesh may have different vertices from the first attempt.
             if (partVertices.empty()) (void) ClosedStlProblem(triangles, &partVertices);

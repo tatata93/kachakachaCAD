@@ -343,18 +343,20 @@ TopoDS_Solid TestPanel(bool folded, double from, double to, double bottom)
     return solid;
 }
 
-void SamePanelResult(const TopoDS_Shape& serial, const TopoDS_Shape& concurrent)
+std::string SavedPanel(const TopoDS_Shape& shape)
 {
     namespace kernel = kachakacha::v2::kernel;
+    const auto handle = kernel::StoreShape(shape);
+    const auto bytes = kernel::CaptureOutputShape(handle);
+    kernel::ReleaseShape(handle);
+    Require(bytes.HasValue(), "capture the entire panel with its trim and orientation");
+    return bytes.Value();
+}
+
+void SamePanelResult(const TopoDS_Shape& serial, const TopoDS_Shape& concurrent)
+{
     Require(!concurrent.IsNull(), "parallel cut produced a result");
-    const auto saved = [](const TopoDS_Shape& result) {
-        const auto handle = kernel::StoreShape(result);
-        const auto bytes = kernel::CaptureOutputShape(handle);
-        kernel::ReleaseShape(handle);
-        Require(bytes.HasValue(), "capture the entire cut with its trim and orientation");
-        return bytes.Value();
-    };
-    Require(saved(serial) == saved(concurrent), "same serialized BRep under both schedules");
+    Require(SavedPanel(serial) == SavedPanel(concurrent), "same serialized BRep under both schedules");
 }
 }
 
@@ -423,12 +425,15 @@ KACHA_V2_TEST(kernel_boolean, ruled_panel_retry_conserves_volume_and_refuses_dis
             for (bool reverse : {true, false}) {
                 const auto& stock = reverse ? other : band;
                 const auto& tool = reverse ? band : other;
+                const auto priorStock = SavedPanel(stock), priorTool = SavedPanel(tool);
                 const double before = reverse ? 72 : 32;
                 const auto result = RetryRuledCut(stock, tool, before, reverse ? 32 : 72, 1.e-6, 1.e-6);
                 Require(!result.IsNull(), "two adjoining bands cut successfully");
                 Require(kachakacha::v2::kernel::detail::IsRuledCutPair(stock, tool), "eligible panel pair");
                 SamePanelResult(result, RetryRuledCut(stock, tool, before, reverse ? 32 : 72,
                     1.e-6, 1.e-6, {}, 0, true));
+                Require(SavedPanel(stock) == priorStock && SavedPanel(tool) == priorTool,
+                    "using cut intersections to measure the common solid preserves both operands");
                 GProp_GProps volume;
                 BRepGProp::VolumeProperties(result, volume, 1.e-8, true);
                 RequireNear(volume.Mass(), before - 16 * (1 - height), 1.e-6, "intersection of 32 ramps");
@@ -445,6 +450,12 @@ KACHA_V2_TEST(kernel_boolean, ruled_panel_retry_conserves_volume_and_refuses_dis
         && !kachakacha::v2::kernel::detail::IsRuledCutPair(band, band),
         "skip disjoint or unpaired panels");
     Require(RetryRuledCut(band, apart, 32, 72, 1.e-6, 1.e-6).IsNull(), "no fictitious cut");
+    const auto touching = TestPanel(true, 8, 14, .3);
+    const auto beforeTouch = SavedPanel(touching);
+    for (bool parallel : {false, true})
+        Require(RetryRuledCut(band, touching, 32, 72, 1.e-6, 1.e-6, {}, 0, parallel).IsNull(),
+            "a shared face is not a positive volume intersection");
+    Require(SavedPanel(touching) == beforeTouch, "rejection leaves the touching tool unchanged");
 }
 
 KACHA_V2_TEST(kernel_boolean, small_real_pockets_survive_residual_material_checks)

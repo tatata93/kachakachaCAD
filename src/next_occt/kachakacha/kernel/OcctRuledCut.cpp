@@ -128,14 +128,13 @@ TopoDS_Shape Prepare(const TopoDS_Shape& solid, Panel type, const gp_Trsf& scale
 }
 
 template<class Operation>
-TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore,
+TopoDS_Shape Apply(Operation&& op, const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore,
     bool parallel, const TopoDS_Shape& opposite = {})
 {
     NCollection_List<TopoDS_Shape> args, tools;
     args.Append(stock);
     tools.Append(tool);
     if (!opposite.IsNull()) tools.Append(opposite);
-    Operation op;
     op.SetArguments(args);
     op.SetTools(tools);
     op.SetNonDestructive(true);
@@ -148,9 +147,11 @@ TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp
 }
 
 double CommonVolume(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore,
-    bool parallel)
+    bool parallel, const BOPAlgo_PaveFiller* intersections = nullptr)
 {
-    const auto common = Apply<BRepAlgoAPI_Common>(stock, tool, restore, parallel);
+    const auto common = intersections
+        ? Apply(BRepAlgoAPI_Common(*intersections), stock, tool, restore, parallel)
+        : Apply(BRepAlgoAPI_Common(), stock, tool, restore, parallel);
     if (common.IsNull() || !BRepCheck_Analyzer(common, true, false, true).IsValid()) return 0;
     return ClosedVolume(common);
 }
@@ -219,9 +220,18 @@ TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
             third = Prepare(last, b, scale, oppositeVolume, volumeTolerance);
             if (third.IsNull()) return {};
         }
-        const auto cut = Apply<BRepAlgoAPI_Cut>(first, second, scale.Inverted(), parallel, third);
-        if (cut.IsNull()) return {};
-        double removed = CommonVolume(first, second, scale.Inverted(), parallel);
+        TopoDS_Shape cut;
+        double removed = 0;
+        {
+            BRepAlgoAPI_Cut operation;
+            cut = Apply(operation, first, second, scale.Inverted(), parallel, third);
+            if (cut.IsNull()) return {};
+            // Reuse only the intersections of this exact pair while the cut owns them.
+            // With two tools, each common volume needs its own two-input intersection.
+            if (third.IsNull())
+                removed = CommonVolume(first, second, scale.Inverted(), parallel, operation.DSFiller());
+        }
+        if (!third.IsNull()) removed = CommonVolume(first, second, scale.Inverted(), parallel);
         if (!(removed > volumeTolerance && removed <= toolVolume + volumeTolerance)) return {};
         if (!third.IsNull()) {
             const double extra = CommonVolume(first, third, scale.Inverted(), parallel);

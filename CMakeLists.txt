@@ -1608,14 +1608,18 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         )
         if(WIN32)
             add_test(NAME v2_desktop_startup
-                COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/desktop_startup.py"
+                COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/isolated_test.py"
+                    --name v2_desktop_startup --
+                    ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/desktop_startup.py"
                     --exe $<TARGET_FILE:kachakacha_cad_next>
                     --output "${CMAKE_BINARY_DIR}/desktop-startup")
             set_tests_properties(v2_desktop_startup PROPERTIES
                 RESOURCE_LOCK cad_gui_package TIMEOUT 90)
             foreach(startup_case ordinary unicode-space missing broken future)
                 add_test(NAME v2_desktop_document_${startup_case}
-                    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/desktop_startup.py"
+                    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/isolated_test.py"
+                        --name v2_desktop_document_${startup_case} --
+                        ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/scripts/verification/desktop_startup.py"
                         --exe $<TARGET_FILE:kachakacha_cad_next>
                         --output "${CMAKE_BINARY_DIR}/desktop-document-${startup_case}"
                         --case ${startup_case})

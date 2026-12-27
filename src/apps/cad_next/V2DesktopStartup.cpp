@@ -102,6 +102,7 @@ void StartDesktopDocument(V2MainWindow& window, const QString& path, int width, 
     // Present the shell before the document worker starts its modal event loop.
     QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     QTimer::singleShot(0, &window, [&window, path] {
+        if (!window.isVisible()) return;
         window.setProperty("initialDocumentVisible", window.isVisible());
         window.setProperty("initialDocumentExposed", window.windowHandle()
             && window.windowHandle()->isExposed());

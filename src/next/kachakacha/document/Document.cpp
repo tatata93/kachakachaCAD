@@ -20,6 +20,21 @@ constexpr const char* kCycle = "DOC-V004";
 constexpr const char* kOrphanEntity = "DOC-V005";
 constexpr const char* kEmptyId = "DOC-V006";
 constexpr const char* kInvalidThickenMethod = "DOC-V007";
+constexpr const char* kInvalidCutMethod = "DOC-V008";
+
+bool ValidCutMethod(const domain::Feature& feature, const domain::BooleanDefinition& cut)
+{
+    if (cut.cutMethod == domain::CutMethod::Legacy) return true;
+    if (cut.cutMethod != domain::CutMethod::RuledV1 || feature.type != domain::FeatureType::Boolean
+        || cut.mode != 1 || cut.fragmentIndex != -1 || cut.contactSide != 0
+        || !cut.contactRemovals.empty() || cut.targets.size() != 1 || cut.tools.empty()
+        || cut.targets.front().IsNil() || feature.inputEntityIds.size() != 1 + cut.tools.size()
+        || feature.inputEntityIds.front() != cut.targets.front()) return false;
+    return std::equal(cut.tools.begin(), cut.tools.end(), feature.inputEntityIds.begin() + 1)
+        && std::none_of(cut.tools.begin(), cut.tools.end(), [&](const auto id) {
+            return id.IsNil() || id == cut.targets.front();
+        });
+}
 
 bool ValidSideMethod(const domain::ThickenSurfaceDefinition& definition)
 {
@@ -64,6 +79,11 @@ std::vector<Diagnostic> ValidateAndOrder(const DocumentSnapshot& snapshot, std::
     }
 
     for(const auto& feature:snapshot.features) {
+        if (const auto* cut = std::get_if<domain::BooleanDefinition>(&feature.definition);
+            cut && !ValidCutMethod(feature, *cut)) {
+            diagnostics.push_back(MakeError(kInvalidCutMethod,
+                "切削方式が不明か、対象部品と工具の指定が一致しません。", feature.displayName));
+        }
         if (const auto* thicken = std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition);
             thicken && !ValidSideMethod(*thicken)) {
             diagnostics.push_back(MakeError(kInvalidThickenMethod,

@@ -268,6 +268,8 @@ struct CreatePartFromWireCageDefinition {
     int placement = 1;
 };
 
+enum class CutMethod { Legacy, RuledV1 };
+
 //! 足す・引く。
 struct BooleanDefinition {
     int mode = 0; // 0 union, 1 difference, 2 intersection, 3 local trim
@@ -276,6 +278,7 @@ struct BooleanDefinition {
     int fragmentIndex = -1;
     int contactSide = 0;
     std::vector<int> contactRemovals; // per overlap region: 0 keep, 1 A, 2 B, 3 both
+    CutMethod cutMethod = CutMethod::Legacy;
 };
 
 //! 面に厚みを付けて立体にする(工程2の「面をソリッド化する」)。

@@ -314,6 +314,64 @@ KACHA_V2_TEST(document, a_feature_can_be_disabled_without_deleting_it)
     Require(document.FindFeature(made.feature.id) != nullptr, "but it still exists");
 }
 
+KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicting_operands)
+{
+    using namespace kachakacha::v2;
+    using Method = domain::CutMethod;
+    DeterministicIdGenerator ids(195);
+    Document document = NewDocument(ids);
+    Maker maker;
+    auto base = maker.MakePoint("母材"), tool = maker.MakePoint("工具");
+    for (auto* input : {&base, &tool}) {
+        input->feature.type = FeatureType::ThickenSurface;
+        input->entity.kind = EntityKind::Part;
+        input->feature.definition = domain::ThickenSurfaceDefinition{};
+        input->feature.outputs = {{"part", input->entity.id, EntityKind::Part}};
+        Require(document.Run(AddFeatureCommand(input->feature, {input->entity}, "材料")).committed,
+            "input added");
+    }
+    auto part = maker.MakePoint("切削", {base.entity.id, tool.entity.id});
+    part.feature.type = FeatureType::Boolean;
+    part.entity.kind = EntityKind::Part;
+    part.feature.outputs = {{"part", part.entity.id, part.entity.kind}};
+    domain::BooleanDefinition def;
+    Require(def.cutMethod == Method::Legacy, "unchanged meaning of old history");
+    def.mode = 1;
+    def.cutMethod = Method::RuledV1;
+    def.targets = {base.entity.id};
+    def.tools = {tool.entity.id};
+    part.feature.definition = def;
+    Require(document.Run(AddFeatureCommand(part.feature, {part.entity}, "切削")).committed,
+        "verified subtraction added");
+    Require(document.Run(SetFeatureEnabledCommand(part.feature.id, false)).committed,
+        "disable cut");
+    Require(document.Run(RemoveFeatureCommand(part.feature.id, RemovePolicy::RefuseIfUsed,
+        "削除")).committed, "remove cut");
+    for (int cycle = 0; cycle < 20; ++cycle) {
+        Require(document.Undo(), "restore cut");
+        const auto* f = document.FindFeature(part.feature.id);
+        Require(f && !f->enabled && std::get<domain::BooleanDefinition>(f->definition).cutMethod
+            == Method::RuledV1, "history keeps the calculation method");
+        if (cycle < 19) Require(document.Redo(), "remove cut again");
+    }
+    for (int i = 0; i < 8; ++i) {
+        auto bad = def;
+        switch (i) {
+        case 0: bad.mode = 0; break;
+        case 1: bad.mode = 2; break;
+        case 2: bad.fragmentIndex = 0; break;
+        case 3: bad.cutMethod = static_cast<Method>(77); break;
+        case 4: bad.tools.clear(); break;
+        case 5: bad.targets.clear(); break;
+        case 6: std::swap(bad.targets, bad.tools); break;
+        case 7: bad.contactRemovals = {1}; break;
+        }
+        auto copy = document.Snapshot();
+        copy.features.back().definition = bad;
+        Require(!Document::Validate(copy).empty(), "invalid disabled cut rejected");
+    }
+}
+
 KACHA_V2_TEST(document, folded_band_side_method_survives_history_and_rejects_invalid_modes)
 {
     using namespace kachakacha::v2;

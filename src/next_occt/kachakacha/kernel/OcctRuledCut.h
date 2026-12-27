@@ -9,10 +9,12 @@ namespace kachakacha::v2::kernel::detail {
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <TopoDS_Shape.hxx>
 namespace kachakacha::v2::kernel::detail {
+// A scheduling hint only. Never used to establish actual interference.
+[[nodiscard]] bool IsRuledCutPair(const TopoDS_Shape& stock, const TopoDS_Shape& tool);
 // For contradictory, nearly unchanged cuts only. The caller must still check
 // residual material and apply the normal original-unit export checks.
 [[nodiscard]] TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
     double stockVolume, double toolVolume, double volumeTolerance, double toleranceMm,
-    const TopoDS_Shape& opposite = {}, double oppositeVolume = 0);
+    const TopoDS_Shape& opposite = {}, double oppositeVolume = 0, bool parallel = false);
 }
 #endif

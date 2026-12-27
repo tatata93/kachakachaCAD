@@ -342,6 +342,39 @@ TopoDS_Solid TestPanel(bool folded, double from, double to, double bottom)
     Require(BRepLib::OrientClosedSolid(solid) && BRepCheck_Analyzer(solid).IsValid(), "panel closed");
     return solid;
 }
+
+void SamePanelResult(const TopoDS_Shape& serial, const TopoDS_Shape& concurrent)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    Require(!concurrent.IsNull(), "parallel cut produced a result");
+    const auto saved = [](const TopoDS_Shape& result) {
+        const auto handle = kernel::StoreShape(result);
+        const auto bytes = kernel::CaptureOutputShape(handle);
+        kernel::ReleaseShape(handle);
+        Require(bytes.HasValue(), "capture the entire cut with its trim and orientation");
+        return bytes.Value();
+    };
+    Require(saved(serial) == saved(concurrent), "same serialized BRep under both schedules");
+}
+}
+
+KACHA_V2_TEST(kernel_boolean, ordinary_panel_result_still_uses_the_legacy_history)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto stock = kernel::StoreShape(TestPanel(false, 0, 8, 0));
+    const auto tool = kernel::StoreShape(TestPanel(true, -1, 4, .7));
+    const auto original = kernel::CaptureOutputShape(stock).Value();
+    const auto other = kernel::CaptureOutputShape(tool).Value();
+    const auto legacy = kernel::BuildBooleans(BooleanOperation::Difference, stock, {tool}, 1.e-6);
+    bool used = true;
+    const auto preview = kernel::detail::BuildPanelCuts(stock, {tool}, 1.e-6, used);
+    Require(legacy.HasValue() && preview.HasValue() && !used, "ordinary cut keeps the old method");
+    Require(kernel::CaptureOutputShape(legacy.Value().handle).Value()
+        == kernel::CaptureOutputShape(preview.Value().handle).Value(), "legacy replay matches preview");
+    Require(original == kernel::CaptureOutputShape(stock).Value()
+        && other == kernel::CaptureOutputShape(tool).Value(), "no operand changed by the probe");
+    for (auto handle : {legacy.Value().handle, preview.Value().handle, stock, tool})
+        kernel::ReleaseShape(handle);
 }
 
 KACHA_V2_TEST(kernel_boolean, ruled_cut_at_both_ends_requires_two_separate_intersections)
@@ -357,6 +390,8 @@ KACHA_V2_TEST(kernel_boolean, ruled_cut_at_both_ends_requires_two_separate_inter
                 const auto result = RetryRuledCut(band, reverse ? b : a, 32, reverse ? vb : 36,
                     1.e-6, 1.e-6, reverse ? a : b, reverse ? 36 : vb);
                 Require(!result.IsNull(), "one central band after the two cuts");
+                SamePanelResult(result, RetryRuledCut(band, reverse ? b : a, 32, reverse ? vb : 36,
+                    1.e-6, 1.e-6, reverse ? a : b, reverse ? 36 : vb, true));
                 GProp_GProps volume;
                 BRepGProp::VolumeProperties(result, volume, 1.e-8, true);
                 RequireNear(volume.Mass(), 32 - 8 * (1 - height) - 3 * width, 1.e-6,
@@ -391,6 +426,9 @@ KACHA_V2_TEST(kernel_boolean, ruled_panel_retry_conserves_volume_and_refuses_dis
                 const double before = reverse ? 72 : 32;
                 const auto result = RetryRuledCut(stock, tool, before, reverse ? 32 : 72, 1.e-6, 1.e-6);
                 Require(!result.IsNull(), "two adjoining bands cut successfully");
+                Require(kachakacha::v2::kernel::detail::IsRuledCutPair(stock, tool), "eligible panel pair");
+                SamePanelResult(result, RetryRuledCut(stock, tool, before, reverse ? 32 : 72,
+                    1.e-6, 1.e-6, {}, 0, true));
                 GProp_GProps volume;
                 BRepGProp::VolumeProperties(result, volume, 1.e-8, true);
                 RequireNear(volume.Mass(), before - 16 * (1 - height), 1.e-6, "intersection of 32 ramps");
@@ -403,6 +441,9 @@ KACHA_V2_TEST(kernel_boolean, ruled_panel_retry_conserves_volume_and_refuses_dis
         }
     }
     const auto apart = TestPanel(true, 10, 16, .3);
+    Require(!kachakacha::v2::kernel::detail::IsRuledCutPair(band, apart)
+        && !kachakacha::v2::kernel::detail::IsRuledCutPair(band, band),
+        "skip disjoint or unpaired panels");
     Require(RetryRuledCut(band, apart, 32, 72, 1.e-6, 1.e-6).IsNull(), "no fictitious cut");
 }
 

@@ -155,7 +155,7 @@ TopoDS_Shape SimplifiedCutResult(BRepAlgoAPI_Cut& operation)
 
 template<class Operation>
 TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape& other,
-    std::string& stoppedAt,const char* failure)
+    std::string& stoppedAt,const char* failure, bool parallel = false)
 {
     // Native operations can lose an operand with a reversed solid inside a
     // container. Supply the same oriented solid and keep mixed shapes intact.
@@ -173,7 +173,11 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
     arguments.Append(target);
     tools.Append(tool);
     Operation operation;operation.SetArguments(arguments);operation.SetTools(tools);
-    operation.SetNonDestructive(true);operation.Build();
+    operation.SetNonDestructive(true);
+    if constexpr (isCut) {
+        if (parallel) operation.SetRunParallel(true);
+    }
+    operation.Build();
     if (!operation.IsDone()) {
         stoppedAt = failure;
         return {};
@@ -189,13 +193,13 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
 
 //! 演算ごとに OCCT の道具で形を作る。止まったら空の形と、どこで止まったかの一言。
 [[nodiscard]] TopoDS_Shape RunOperation(BooleanOperation operation, const TopoDS_Shape& base,
-    const TopoDS_Shape& other, std::string& stoppedAt)
+    const TopoDS_Shape& other, std::string& stoppedAt, bool parallel)
 {
     if (operation == BooleanOperation::Union) {
         return NonDestructiveOperation<BRepAlgoAPI_Fuse>(base,other,stoppedAt,"足すところで止まりました。");
     }
     if (operation == BooleanOperation::Difference) {
-        return NonDestructiveOperation<BRepAlgoAPI_Cut>(base,other,stoppedAt,"引くところで止まりました。");
+        return NonDestructiveOperation<BRepAlgoAPI_Cut>(base,other,stoppedAt,"引くところで止まりました。",parallel);
     }
     return NonDestructiveOperation<BRepAlgoAPI_Common>(base,other,stoppedAt,"共通部分を求めるところで止まりました。");
 }
@@ -270,8 +274,13 @@ Result<std::vector<KernelShapeHandle>> BooleanSolidComponents(KernelShapeHandle 
     }
 }
 
+struct PanelRecovery {
+    bool parallel = false;
+    bool used = false;
+};
+
 static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
-    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm, bool* recovery,
+    KernelShapeHandle first, KernelShapeHandle second, double toleranceMm, PanelRecovery* recovery,
     bool* contradictoryCut = nullptr)
 {
     using Out = Result<BooleanBuildResult>;
@@ -295,7 +304,8 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
                 "入力部品の閉じ方と法線を確認してください。"));
         }
         std::string stoppedAt;
-        auto made = RunOperation(operation, base, other, stoppedAt);
+        const bool parallel = recovery && recovery->parallel;
+        auto made = RunOperation(operation, base, other, stoppedAt, parallel);
         if (!stoppedAt.empty() || made.IsNull()) {
             return Out::Failure(MakeError(kBooleanFailed, "足し引きを行えませんでした。",
                 stoppedAt.empty() ? std::string("形が出来ませんでした。") : stoppedAt));
@@ -342,7 +352,8 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
             if (evidence == OverlapEvidence::InteriorPoint) {
                 if (contradictoryCut) *contradictoryCut = true;
                 const auto retry = recovery
-                    ? detail::RetryRuledCut(base, other, before, added, volumeTolerance, toleranceMm)
+                    ? detail::RetryRuledCut(base, other, before, added, volumeTolerance, toleranceMm,
+                        {}, 0, parallel)
                     : TopoDS_Shape{};
                 const double measured = retry.IsNull() ? 0.0 : VolumeOf(retry, reference);
                 if (!(std::isfinite(measured) && measured > 0 && before - measured > volumeTolerance
@@ -354,7 +365,7 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
                         "入力部品は保持しています。切りたい範囲を貫く別の立体を作り、引く相手に指定してください。"));
                 made = retry;
                 after = measured;
-                if (recovery) *recovery = true;
+                if (recovery) recovery->used = true;
             } else if (unchanged) {
                 return Out::Failure(NoChange(operation, evidence == OverlapEvidence::DisjointBounds));
             }
@@ -393,7 +404,7 @@ Result<BooleanBuildResult> BuildBoolean(BooleanOperation operation,
 // After the first recovered cut, the new faces no longer have the original
 // panel representation. Retry only a contradictory second cut, from scratch.
 static std::optional<BooleanBuildResult> CutBothEnds(KernelShapeHandle source,
-    KernelShapeHandle left, KernelShapeHandle right, double toleranceMm)
+    KernelShapeHandle left, KernelShapeHandle right, double toleranceMm, bool parallel)
 {
     TopoDS_Shape stock, a, b;
     if (!LookupShape(source, stock) || !LookupShape(left, a) || !LookupShape(right, b)) return {};
@@ -403,7 +414,7 @@ static std::optional<BooleanBuildResult> CutBothEnds(KernelShapeHandle source,
         const double va = VolumeOf(a, reference), vb = VolumeOf(b, reference);
         if (!(before > 0 && va > 0 && vb > 0 && std::isfinite(before + va + vb))) return {};
         const double epsilon = std::max(std::pow(std::max(toleranceMm, 1.e-6), 3.), before * 1.e-7);
-        const auto cut = detail::RetryRuledCut(stock, a, before, va, epsilon, toleranceMm, b, vb);
+        const auto cut = detail::RetryRuledCut(stock, a, before, va, epsilon, toleranceMm, b, vb, parallel);
         if (cut.IsNull()) return {};
         const double after = VolumeOf(cut, reference);
         if (!(after > 0 && before - after > epsilon && before - after <= va + vb + epsilon)
@@ -423,7 +434,7 @@ static std::optional<BooleanBuildResult> CutBothEnds(KernelShapeHandle source,
 
 static Result<BooleanBuildResult> BuildBatch(BooleanOperation operation,
     KernelShapeHandle first, const std::vector<KernelShapeHandle>& tools, double toleranceMm,
-    bool* recovery)
+    PanelRecovery* recovery)
 {
     using Out = Result<BooleanBuildResult>;
     if (tools.empty()) return Out::Failure(MakeError(kBooleanTargetMissing, "相手の部品がありません。", {}));
@@ -439,8 +450,9 @@ static Result<BooleanBuildResult> BuildBatch(BooleanOperation operation,
                 if(next.Diagnostics().size()==1&&next.Diagnostics().front().code==kBooleanNoChange)continue;
                 if(current.value!=first.value) {
                     ReleaseShape(current);
-                    if (recovery && *recovery && contradiction && tools.size() == 2) {
-                        const auto both = CutBothEnds(first, tools.front(), tools.back(), toleranceMm);
+                    if (recovery && recovery->used && contradiction && tools.size() == 2) {
+                        const auto both = CutBothEnds(first, tools.front(), tools.back(), toleranceMm,
+                            recovery->parallel);
                         if (both) return Out::Success(*both);
                     }
                 }
@@ -539,9 +551,28 @@ Result<BooleanBuildResult> detail::BuildPanelCuts(KernelShapeHandle stock,
 {
     usedRecovery = false;
 #ifdef KACHACAD_V2_WITH_OCCT
-    bool used = false;
-    auto result = BuildBatch(BooleanOperation::Difference, stock, tools, toleranceMm, &used);
-    usedRecovery = result.HasValue() && used;
+    // Limit concurrent intersections to the versioned panel case. Do not
+    // change the global OCCT policy or save a parallel preview as a legacy
+    // cut: old histories must replay the original operation exactly.
+    TopoDS_Shape base;
+    if (!tools.empty() && tools.size() <= 2 && LookupShape(stock, base)
+        && std::all_of(tools.begin(), tools.end(), [&](const auto handle) {
+            TopoDS_Shape tool;
+            return LookupShape(handle, tool) && IsRuledCutPair(base, tool);
+        })) {
+        PanelRecovery trial{true};
+        auto candidate = BuildBatch(BooleanOperation::Difference, stock, tools, toleranceMm, &trial);
+        if (candidate.HasValue()) {
+            if (trial.used) {
+                usedRecovery = true;
+                return candidate;
+            }
+            ReleaseShape(candidate.Value().handle);
+        }
+    }
+    PanelRecovery serial;
+    auto result = BuildBatch(BooleanOperation::Difference, stock, tools, toleranceMm, &serial);
+    usedRecovery = result.HasValue() && serial.used;
     return result;
 #else
     return BuildBooleans(BooleanOperation::Difference, stock, tools, toleranceMm);

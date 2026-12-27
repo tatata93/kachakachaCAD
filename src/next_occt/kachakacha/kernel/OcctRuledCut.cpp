@@ -68,6 +68,12 @@ Panel Classify(const TopoDS_Shape& solid)
     return dense ? Panel::Composite : (ruled ? Panel::Folded : Panel::Other);
 }
 
+bool Compatible(Panel a, Panel b)
+{
+    return (a == Panel::Composite && b == Panel::Folded)
+        || (a == Panel::Folded && b == Panel::Composite);
+}
+
 double ClosedVolume(const TopoDS_Shape& shape)
 {
     GProp_GProps g;
@@ -123,7 +129,7 @@ TopoDS_Shape Prepare(const TopoDS_Shape& solid, Panel type, const gp_Trsf& scale
 
 template<class Operation>
 TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore,
-    const TopoDS_Shape& opposite = {})
+    bool parallel, const TopoDS_Shape& opposite = {})
 {
     NCollection_List<TopoDS_Shape> args, tools;
     args.Append(stock);
@@ -133,6 +139,7 @@ TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp
     op.SetArguments(args);
     op.SetTools(tools);
     op.SetNonDestructive(true);
+    if (parallel) op.SetRunParallel(true);
     op.Build();
     if (!op.IsDone() || op.HasErrors() || op.HasWarnings() || op.Shape().IsNull()) return {};
     auto shape = BRepBuilderAPI_Transform(op.Shape(), restore, true).Shape();
@@ -140,9 +147,10 @@ TopoDS_Shape Apply(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp
     return shape;
 }
 
-double CommonVolume(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore)
+double CommonVolume(const TopoDS_Shape& stock, const TopoDS_Shape& tool, const gp_Trsf& restore,
+    bool parallel)
 {
-    const auto common = Apply<BRepAlgoAPI_Common>(stock, tool, restore);
+    const auto common = Apply<BRepAlgoAPI_Common>(stock, tool, restore, parallel);
     if (common.IsNull() || !BRepCheck_Analyzer(common, true, false, true).IsValid()) return 0;
     return ClosedVolume(common);
 }
@@ -164,15 +172,32 @@ TopoDS_Shape ElevatePatches(const TopoDS_Shape& shape)
 }
 } // namespace
 
+bool IsRuledCutPair(const TopoDS_Shape& stock, const TopoDS_Shape& tool)
+{
+    try {
+        if (stock.IsNull() || tool.IsNull()) return false;
+        const auto a = Classify(UnwrapSingleSolid(stock));
+        if (a == Panel::Other) return false;
+        if (!Compatible(a, Classify(UnwrapSingleSolid(tool)))) return false;
+        Bnd_Box x, y;
+        BRepBndLib::Add(stock, x, false);
+        BRepBndLib::Add(tool, y, false);
+        return !x.IsOut(y);
+    } catch (const Standard_Failure&) {
+        return false;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
 TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
     double stockVolume, double toolVolume, double volumeTolerance, double toleranceMm,
-    const TopoDS_Shape& opposite, double oppositeVolume)
+    const TopoDS_Shape& opposite, double oppositeVolume, bool parallel)
 {
     try {
         const auto left = UnwrapSingleSolid(stock), right = UnwrapSingleSolid(tool);
         const auto a = Classify(left), b = Classify(right);
-        if (!((a == Panel::Composite && b == Panel::Folded)
-            || (a == Panel::Folded && b == Panel::Composite))) return {};
+        if (!Compatible(a, b)) return {};
         gp_Trsf scale;
         scale.SetScale(gp_Pnt(0, 0, 0), units);
         const auto first = Prepare(left, a, scale, stockVolume, volumeTolerance);
@@ -194,12 +219,12 @@ TopoDS_Shape RetryRuledCut(const TopoDS_Shape& stock, const TopoDS_Shape& tool,
             third = Prepare(last, b, scale, oppositeVolume, volumeTolerance);
             if (third.IsNull()) return {};
         }
-        const auto cut = Apply<BRepAlgoAPI_Cut>(first, second, scale.Inverted(), third);
+        const auto cut = Apply<BRepAlgoAPI_Cut>(first, second, scale.Inverted(), parallel, third);
         if (cut.IsNull()) return {};
-        double removed = CommonVolume(first, second, scale.Inverted());
+        double removed = CommonVolume(first, second, scale.Inverted(), parallel);
         if (!(removed > volumeTolerance && removed <= toolVolume + volumeTolerance)) return {};
         if (!third.IsNull()) {
-            const double extra = CommonVolume(first, third, scale.Inverted());
+            const double extra = CommonVolume(first, third, scale.Inverted(), parallel);
             if (!(extra > volumeTolerance && extra <= oppositeVolume + volumeTolerance)) return {};
             removed += extra;
         }

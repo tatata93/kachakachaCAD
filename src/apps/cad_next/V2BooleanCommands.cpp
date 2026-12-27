@@ -272,11 +272,6 @@ void V2MainWindow::RunBooleanTool(kachakacha::v2::app::BooleanKind kind)
     viewport_->SetToolPickToggle(true);
     MirrorBooleanToSelection();
     RefreshBooleanAll();
-    SetStatus(QStringLiteral("%1: 部品を2つ以上(土台 1 つと相手 1 個以上。相手は何個でも)、3D で順に押してください。"
-                             "押し直すと外れます。Enter で確定、Esc でやめます。\n%2")
-            .arg(QString::fromUtf8(
-                     std::string(kachakacha::v2::app::BooleanOperationLabelJa(kind)).c_str()),
-                QString::fromStdString(kachakacha::v2::app::BooleanHintJa(booleanInput_))));
 }
 
 //! 3D の選択の印を、土台・相手に合わせる。欄が正本。
@@ -458,9 +453,26 @@ void V2MainWindow::RefreshBooleanDock()
 
 void V2MainWindow::RefreshBooleanAll()
 {
-    if (RefreshContactPreview()) return;
-    RefreshBooleanPreview();
-    RefreshBooleanDock();
+    using namespace kachakacha::v2::app;
+    const bool contact = RefreshContactPreview();
+    if (!contact) {
+        RefreshBooleanPreview();
+        RefreshBooleanDock();
+    }
+    if (!booleanShelfShown_ || !booleanDock_) return;
+    const auto label = BooleanOperationLabelJa(booleanInput_.kind);
+    QString hint;
+    if (contact) {
+        hint = booleanDock_->StatusTextJa().section('\n', 0, 0);
+    } else if (booleanOutcome_.evaluated && !booleanOutcome_.available) {
+        hint = QString::fromStdString(booleanOutcome_.refusalJa);
+        if (hint.isEmpty()) hint = QStringLiteral("確定できません。土台や相手を選び直してください。");
+    } else {
+        hint = QString::fromStdString(BooleanHintJa(booleanInput_));
+        if (!BooleanReady(booleanInput_))
+            hint += QStringLiteral("。3Dビューか左一覧で土台を1個、相手を1個以上選んでください。");
+    }
+    SetStatus(QStringLiteral("%1: %2").arg(QString::fromUtf8(label.data(), label.size()), hint));
 }
 
 //! 「ここへ選ぶ」。次の 3D クリックがその欄へ入る。
@@ -490,10 +502,6 @@ void V2MainWindow::ChooseBooleanOperation(kachakacha::v2::app::BooleanKind kind)
     if(booleanInput_.kind==kind)return;
     booleanInput_.kind = kind;
     RefreshBooleanAll();
-    SetStatus(QStringLiteral("%1: 部品を2つ以上(土台 1 つと相手 1 個以上。相手は何個でも)、3D で順に押してください。\n%2")
-            .arg(QString::fromUtf8(
-                     std::string(kachakacha::v2::app::BooleanOperationLabelJa(kind)).c_str()),
-                QString::fromStdString(kachakacha::v2::app::BooleanHintJa(booleanInput_))));
 }
 
 //! やめる。文書は始める前とまったく同じ。

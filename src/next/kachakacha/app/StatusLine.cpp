@@ -48,7 +48,7 @@ std::string StatusRightText(const StatusLineParts& parts)
         text += " ｜ Grid なし";
     }
     text += parts.snapOn ? " ｜ Snap ON" : " ｜ Snap OFF";
-    text += " ｜ " + ToolKeyHintJa();
+    text += " ｜ " + ToolKeyHintJa(parts.confirmAvailable);
     return text;
 }
 

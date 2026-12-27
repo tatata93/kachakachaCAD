@@ -29,5 +29,6 @@ namespace kachakacha::v2::app {
 //! これが出ていないと、Ctrl も Tab も知らない人には使えない
 //! (オーナー指示「Ctrl を知らないと操作できない設計は禁止」)。
 [[nodiscard]] std::string ToolKeyHintJa();
+[[nodiscard]] std::string ToolKeyHintJa(bool confirmAvailable);
 
 } // namespace kachakacha::v2::app

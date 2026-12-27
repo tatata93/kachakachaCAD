@@ -96,8 +96,15 @@ std::string SurfaceFooterLine(const SurfaceInputState& state, bool previewShown)
 
 std::string ToolKeyHintJa()
 {
+    return ToolKeyHintJa(true);
+}
+
+std::string ToolKeyHintJa(bool confirmAvailable)
+{
     // 全角の空きで区切る。正本の footer の右側と同じ。
-    return "Tab 候補切替　Ctrl 任意の複数選択　Esc 中止　Enter 確定";
+    std::string hint = "Tab 候補切替　Ctrl 任意の複数選択　Esc 中止";
+    if (confirmAvailable) hint += "　Enter 確定";
+    return hint;
 }
 
 } // namespace kachakacha::v2::app

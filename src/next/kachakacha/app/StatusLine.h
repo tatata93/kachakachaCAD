@@ -27,6 +27,7 @@ struct StatusLineParts {
     bool gridShown = true;
     bool snapOn = true;
     std::string resumeToolJa;       //!< 測定を重ねている元の道具(空なら重ねていない)
+    bool confirmAvailable = true;
 };
 
 //! 状態行の左側(モード ｜ 道具 ｜ 案内)。

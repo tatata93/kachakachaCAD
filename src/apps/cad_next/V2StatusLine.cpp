@@ -18,6 +18,7 @@
 #include "kachakacha/app/ShellSplitInputState.h"
 #include "kachakacha/app/ShelfLayout.h"
 #include "kachakacha/app/StatusLine.h"
+#include "kachakacha/app/ToolFooter.h"
 #include "kachakacha/app/CommandCatalog.h"
 #include "kachakacha/modeling/SolidInput.h"
 #include "kachakacha/modeling/ToolController.h"
@@ -100,6 +101,12 @@ StatusLineParts V2MainWindow::BuildStatusLineParts() const
     parts.gridShown = grid.visible && viewport_->DisplaySettingsNow().gridVisible
         && !viewport_->GridSuppressedByMode();
     parts.snapOn = snapEnabled_;
+    using kachakacha::v2::app::BooleanKind;
+    if (booleanShelfShown_ && tool == DrawingTool::Select
+        && (booleanInput_.kind == BooleanKind::Add || booleanInput_.kind == BooleanKind::Cut
+            || booleanInput_.kind == BooleanKind::Intersect)) {
+        parts.confirmAvailable = booleanPreview_ != nullptr;
+    }
     if (toolBeforeMeasure_.has_value() && tool == DrawingTool::Measure) {
         parts.resumeToolJa =
             std::string(kachakacha::v2::modeling::DrawingToolNameJa(*toolBeforeMeasure_));
@@ -159,6 +166,13 @@ void V2MainWindow::RefreshStatusLine()
     parts.hintJa.clear();   // 左の札はモードと道具だけ。案内は真ん中の札が持つ。
     toolLabel_->setText(Text(kachakacha::v2::app::StatusLeftText(parts)));
     cursorLabel_->setText(Text(kachakacha::v2::app::StatusRightText(parts)));
+    if (keyHintLabel_ != nullptr) {
+        const auto keys = Text(kachakacha::v2::app::ToolKeyHintJa(parts.confirmAvailable));
+        if (keys != keyHintLabel_->text()) {
+            keyHintLabel_->setText(keys);
+            keyHintLabel_->setToolTip(keys);
+        }
+    }
     parts.hintJa = hint;
     if (operationHost_ != nullptr) {
         operationHost_->SetHint(Text(hint));   // 右の欄の見出しの下にも同じ案内

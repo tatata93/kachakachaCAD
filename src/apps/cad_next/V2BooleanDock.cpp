@@ -82,6 +82,7 @@ V2BooleanDock::V2BooleanDock(QWidget* parent)
     // 3. 状態。
     layout->addWidget(MakePanelSectionTitle(body, QStringLiteral("状態")));
     status_ = new QLabel(body);
+    status_->setObjectName(QStringLiteral("booleanStatus"));
     status_->setWordWrap(true);
     layout->addWidget(status_);
     layout->addStretch(1);

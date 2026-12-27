@@ -881,8 +881,13 @@ bool CaseRefusedCutKeepsReason(V2MainWindow& window)
     if (!PressPart(window, target) || !PressPart(window, tool)) return false;
     const auto revision = window.Session().GetDocument().Revision();
     const auto reason = QStringLiteral("重なっていない");
-    return Explain("引けない理由が下見に出る",
-               window.BooleanDock().StatusTextJa().contains(reason))
+    const auto panel = window.BooleanDock().StatusTextJa();
+    return Explain("引けない理由が下見と操作案内に出る",
+               panel.contains(reason) && window.StatusText().contains(reason))
+        && Explain("拒否した下見では確定を促さず、中止と選択の案内を残す",
+            !panel.contains("Enter") && !window.StatusText().contains("Enter")
+            && !window.StatusRightText().contains("Enter") && window.StatusRightText().contains("Esc")
+            && window.StatusRightText().contains("Ctrl") && window.StatusRightText().contains("Tab"))
         && Explain("Enterでも同じ理由が表示される",
             window.HandleToolKey(Qt::Key_Return, nullptr) && window.StatusText().contains(reason))
         && Explain("拒否した演算は部品を追加しない",

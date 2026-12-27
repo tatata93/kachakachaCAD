@@ -160,7 +160,12 @@ std::vector<std::string> BooleanStatusLinesJa(const BooleanInputState& state,
     const BooleanPreviewOutcome& outcome, bool previewShown)
 {
     std::vector<std::string> lines;
-    lines.push_back("▶ " + BooleanHintJa(state));
+    if (BooleanReady(state) && !state.activeSlot && !outcome.available) {
+        lines.push_back(outcome.evaluated ? "▶ 確定できません。土台や相手を選び直してください。"
+                                         : "▶ 下見の結果を待っています。");
+    } else {
+        lines.push_back("▶ " + BooleanHintJa(state));
+    }
     lines.push_back(std::string("土台: ") + (state.target.IsNil() ? "× まだ" : "✓ 入っている"));
     lines.push_back(std::string("相手: ")
         + (state.tools.empty() ? std::string("× まだ")

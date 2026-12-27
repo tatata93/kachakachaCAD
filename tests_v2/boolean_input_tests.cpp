@@ -1,5 +1,6 @@
 // 「足す・引く」の入力(app/BooleanInputState.h、引継ぎ 2026-09-17 の 4)。
 #include "kachakacha/app/BooleanInputState.h"
+#include "kachakacha/app/StatusLine.h"
 #include "kachakacha/base/TestHarness.h"
 
 #include <array>
@@ -142,6 +143,47 @@ KACHA_V2_TEST(boolean_input, 状態行と一番下の一行は同じことを言
     refused.refusalJa = "触れていないので何も変わりません";
     lines = BooleanStatusLinesJa(state, refused, false);
     Require(lines.back().find("触れていない") != std::string::npos, "断る理由が出る");
+}
+
+KACHA_V2_TEST(boolean_input, 入力が揃っても下見に失敗したときは確定を促さない)
+{
+    using namespace kachakacha::v2::app;
+    for (const auto kind : {BooleanKind::Add, BooleanKind::Cut, BooleanKind::Intersect}) {
+        for (int count : {1, 3}) {
+            BooleanInputState state;
+            state.kind = kind;
+            state = WithBooleanPick(state, Id(1));
+            for (int i = 0; i < count; ++i) state = WithBooleanPick(state, Id(2+i));
+            const auto selected = BooleanEntries(state);
+            for (const std::string reason : {"", "離れています", "体積が減りません\n相手を変更してください",
+                                             "計算を中止しました"}) {
+                BooleanPreviewOutcome result;
+                result.evaluated = true;
+                result.refusalJa = reason;
+                const auto rejected = BooleanStatusLinesJa(state, result, false);
+                Require(rejected.front().find("確定できません")!=std::string::npos, "拒否時の先頭行");
+                for (const auto& line : rejected)
+                    Require(line.find("Enter")==std::string::npos, "拒否された操作で確定を促さない");
+                Require(rejected.back().find(reason.empty() ? "作れません" : reason)!=std::string::npos,
+                    "診断は失わない");
+                const auto picking = WithActiveBooleanSlot(state, BooleanSlot::Tool);
+                Require(BooleanStatusLinesJa(picking, result, false).front().find("次のクリック → 相手")
+                    !=std::string::npos, "再選択の案内を優先");
+                result.available = true;
+                result.refusalJa.clear();
+                Require(BooleanStatusLinesJa(state, result, true).front().find("Enter")!=std::string::npos,
+                    "有効な下見で確定を案内");
+                Require(BooleanEntries(state)==selected, "表示更新で選択は変わらない");
+            }
+        }
+    }
+    StatusLineParts parts;
+    for (bool enabled : {true, false, true}) {
+        parts.confirmAvailable = enabled;
+        const auto keys = StatusRightText(parts);
+        Require((keys.find("Enter")!=std::string::npos)==enabled, "確定可否の変化に従う");
+        for (const char* key : {"Esc", "Tab", "Ctrl"}) Require(keys.find(key)!=std::string::npos, key);
+    }
 }
 
 KACHA_V2_TEST(boolean_input, 交差も作り方の1つで文書の数と行き来できる)

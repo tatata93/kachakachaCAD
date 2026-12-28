@@ -211,7 +211,8 @@ namespace {
 // Match both sides of the preview worker's BRep transfer. Using native
 // operands directly can select a different mesh diagonal on redo or reopen.
 auto RebuildPanelCut(kachakacha::v2::modeling::KernelShapeHandle stock,
-    const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance)
+    const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance,
+    kachakacha::v2::domain::CutMethod method)
 {
     using namespace kachakacha::v2;
     using Out = base::Result<kernel::BooleanBuildResult>;
@@ -226,10 +227,17 @@ auto RebuildPanelCut(kachakacha::v2::modeling::KernelShapeHandle stock,
         copies.values.push_back(copy.Value());
     }
     bool usedRuledCut = false;
+    bool usedSeamCut = false;
+    const bool seam = method == domain::CutMethod::TangentSeamV1;
     const auto built = kernel::detail::BuildPanelCuts(copies.values.front(),
-        {copies.values.begin() + 1, copies.values.end()}, tolerance, usedRuledCut);
+        {copies.values.begin() + 1, copies.values.end()}, tolerance, usedRuledCut,
+        seam ? &usedSeamCut : nullptr);
     if (!built.HasValue()) return built;
     copies.values.push_back(built.Value().handle);
+    if (seam && !usedSeamCut)
+        return Out::Failure(base::MakeError(kernel::kBooleanFailed,
+            "曲面板の継ぎ目を保存時と同じ方法で切削できませんでした。",
+            "土台と工具の形状を確認し、切削を作り直してください。"));
     const auto saved = kernel::CaptureOutputShape(built.Value().handle);
     if (!saved.HasValue()) return Out::Failure(saved.Diagnostics());
     const auto restored = kernel::RestoreOutputShape(saved.Value());
@@ -285,9 +293,9 @@ bool V2MainWindow::RebuildBooleanShape(const kachakacha::v2::domain::Feature& fe
         if (other == partShapes_.end()) return false;
         tools.push_back(other->second);
     }
-    const bool panel = definition->cutMethod == kachakacha::v2::domain::CutMethod::RuledV1;
+    const bool panel = definition->cutMethod != kachakacha::v2::domain::CutMethod::Legacy;
     const auto built = panel
-        ? RebuildPanelCut(base->second, tools, tolerance)
+        ? RebuildPanelCut(base->second, tools, tolerance, definition->cutMethod)
         : kachakacha::v2::kernel::BuildBooleans(
             KernelBooleanOperation(kachakacha::v2::app::BooleanKindOfMode(definition->mode)),
             base->second, tools, tolerance);

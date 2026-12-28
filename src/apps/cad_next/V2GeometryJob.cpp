@@ -275,6 +275,7 @@ int Worker(const QString& directory) {
         }
         modeling::KernelShapeHandle result;double volume=0,thickness=0,previous=0;
         bool usedRuledCut = false;
+        bool usedSeamCut = false;
         kernel::ThickenedSolid wall;
         std::vector<base::Diagnostic> buildNotes;
         if(response.isEmpty()&&!shapes.empty()) {
@@ -308,7 +309,7 @@ int Worker(const QString& directory) {
                 const auto linear = request.value("linear").toDouble();
                 const std::vector<modeling::KernelShapeHandle> tools(shapes.begin()+1, shapes.end());
                 const auto built = kind == kernel::BooleanOperation::Difference
-                    ? kernel::detail::BuildPanelCuts(shapes.front(), tools, linear, usedRuledCut)
+                    ? kernel::detail::BuildPanelCuts(shapes.front(), tools, linear, usedRuledCut, &usedSeamCut)
                     : kernel::BuildBooleans(kind, shapes.front(), tools, linear);
                 if(!built.HasValue())response=Diagnostic(built.FirstDiagnostic());
                 else {result=built.Value().handle;volume=built.Value().volumeMm3;previous=built.Value().previousVolumeMm3;}
@@ -320,7 +321,7 @@ int Worker(const QString& directory) {
             if(!captured.HasValue())response=Diagnostic(captured.FirstDiagnostic());
             else response={{"ok",true},{"brep",QString::fromLatin1(QByteArray::fromStdString(captured.Value()).toBase64())},
                 {"volume",volume},{"thickness",thickness},{"previous",previous},
-                {"usedRuledCut", usedRuledCut},
+                {"usedRuledCut", usedRuledCut}, {"usedSeamCut", usedSeamCut},
                 {"corrected",wall.corrected},{"normalMin",wall.normalThicknessMinMm},{"normalMax",wall.normalThicknessMaxMm},
                 {"maxDeviation",wall.maxOffsetDeviationMm},{"rmsDeviation",wall.rmsOffsetDeviationMm}};
             if(response.value("ok").toBool()&&request.value("operation").toString()=="thicken"){
@@ -425,17 +426,21 @@ base::Result<kernel::ThickenedSolid> Thicken(QWidget* parent,modeling::KernelSha
 }
 base::Result<kernel::BooleanBuildResult> Boolean(QWidget* parent,kernel::BooleanOperation operation,
     modeling::KernelShapeHandle first,const std::vector<modeling::KernelShapeHandle>& tools,double tolerance,
-    bool& usedRuledCut) {
-    usedRuledCut = false;
+    kachakacha::v2::domain::CutMethod& cutMethod) {
+    using Method = kachakacha::v2::domain::CutMethod;
+    cutMethod = Method::Legacy;
     using Out=base::Result<kernel::BooleanBuildResult>;
     auto inputs=tools;inputs.insert(inputs.begin(),first);
     const auto response=Run(parent,{{"operation","boolean"},{"kind",static_cast<int>(operation)},{"linear",tolerance}},inputs);
     if(!response.HasValue())return Out::Failure(response.Diagnostics());
     const auto& data=response.Value();
-    if (!data.value("usedRuledCut").isBool()
-        || (data.value("usedRuledCut").toBool() && operation != kernel::BooleanOperation::Difference))
+    const auto ruled = data.value("usedRuledCut"), seam = data.value("usedSeamCut");
+    if (!ruled.isBool() || !seam.isBool()
+        || (seam.toBool() && (ruled.toBool() || tools.size() != 1))
+        || ((ruled.toBool() || seam.toBool()) && operation != kernel::BooleanOperation::Difference))
         return Out::Failure(base::MakeError(kernel::kBooleanFailed, "足し引きの計算方式を確認できません。", {}));
-    usedRuledCut = data.value("usedRuledCut").toBool();
+    if (ruled.toBool()) cutMethod = Method::RuledV1;
+    if (seam.toBool()) cutMethod = Method::TangentSeamV1;
     const auto handle=kernel::RestoreOutputShape(QByteArray::fromBase64(data.value("brep").toString().toLatin1()).toStdString());
     if(!handle.HasValue())return Out::Failure(handle.Diagnostics());
     return Out::Success({handle.Value(),data.value("volume").toDouble(),data.value("previous").toDouble()});

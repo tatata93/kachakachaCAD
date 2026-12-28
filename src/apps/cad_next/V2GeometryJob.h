@@ -1,6 +1,7 @@
 #pragma once
 
 #include "kachakacha/kernel/OcctBoolean.h"
+#include "kachakacha/domain/Feature.h"
 #include "kachakacha/kernel/OcctThicken.h"
 #include "kachakacha/modeling/WorkPlane.h"
 #include <optional>
@@ -30,5 +31,5 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::BooleanBuildResult> Boolean
     QWidget* parent, kachakacha::v2::kernel::BooleanOperation operation,
     kachakacha::v2::modeling::KernelShapeHandle first,
     const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance,
-    bool& usedRuledCut);
+    kachakacha::v2::domain::CutMethod& cutMethod);
 }

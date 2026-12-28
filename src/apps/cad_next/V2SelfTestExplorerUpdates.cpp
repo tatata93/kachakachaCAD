@@ -573,6 +573,28 @@ bool GeneratedCategories(V2MainWindow& w){
     const auto click=[&](QTreeWidgetItem* row){
         if(!row)return false;for(auto* p=row->parent();p;p=p->parent())p->setExpanded(true);
         tree->scrollToItem(row);QApplication::processEvents();HumanClick(tree->viewport(),CheckPosition(*tree,row));return true;};
+    // 「部品のみ」の補助線は隠れ、先に作った輪郭は表示されたまま。
+    // 中間チェックから全表示にしてから、従来の一括非表示も検査する。
+    const auto mixed = [&] {
+        if (!category(3) || category(3)->checkState(0) != Qt::PartiallyChecked
+            || !std::any_of(wires.begin(), wires.end(), visible)
+            || std::all_of(wires.begin(), wires.end(), visible)) return false;
+        for (const auto& original : current.entities) {
+            const auto* now = w.Session().GetDocument().FindEntity(original.id);
+            if (!now || now->visibility != original.visibility) return false;
+        }
+        return true;
+    };
+    const auto shown = [&] {
+        return category(3) && category(3)->checkState(0) == Qt::Checked
+            && std::all_of(wires.begin(), wires.end(), visible) && unchangedOthers();
+    };
+    if (!Explain("parts-only helpers start hidden beside visible outlines", mixed())) return false;
+    if (!click(category(3)) || !Explain("mixed wire category reveals only wires", shown())) return false;
+    w.RunCommand("edit.undo");
+    if (!Explain("undo restores each generated visibility and the mixed check", mixed())) return false;
+    w.RunCommand("edit.redo");
+    if (!Explain("redo reveals only the generated wires", shown())) return false;
     auto* selected=w.ItemOfEntity(wires.front());for(auto* p=selected->parent();p;p=p->parent())p->setExpanded(true);
     tree->scrollToItem(selected);QApplication::processEvents();HumanClick(tree->viewport(),tree->visualItemRect(selected).center());
     const auto selection=w.Viewport().Selection().entityIds;

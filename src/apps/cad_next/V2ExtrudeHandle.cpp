@@ -18,10 +18,12 @@
 
 #include <QColor>
 #include <QFont>
+#include <QFontMetrics>
 #include <QPainter>
 #include <QPen>
 #include <QPointF>
 #include <QPolygonF>
+#include <QRegion>
 #include <QString>
 
 #include <algorithm>
@@ -54,7 +56,7 @@ constexpr double kGrabPx = 12.0;
 
 
 // Screen decoration only. Drag hit testing continues to use the actual dimensional segment.
-void DirectionGlyph(QPainter& p, QPointF start, QPointF delta, double depth, QString title,
+QRectF DirectionGlyph(QPainter& p, QPointF start, QPointF delta, double depth, QString title,
     bool both, double travel = 0.)
 {
     p.save();
@@ -106,6 +108,60 @@ void DirectionGlyph(QPainter& p, QPointF start, QPointF delta, double depth, QSt
         std::clamp(mid.y()-h/2,3.,std::max(3.,p.viewport().height()-h-3.)),w,h);
     p.setPen(QPen(Qt::white,1.5));p.setBrush(ink);p.drawRoundedRect(box,4.,4.);
     p.drawText(box,Qt::AlignCenter,title);
+    p.restore();
+    const QPointF radius(r + 4., r + 4.);
+    QRectF glyph(start - radius, start + radius);
+    if (!axial) {
+        const auto shaft = QRectF(both ? start - unit * length : start, start + unit * length);
+        glyph = glyph.united(shaft.normalized().adjusted(-9., -9., 9., 9.));
+    }
+    return glyph.united(box.adjusted(-3., -3., 3., 3.));
+}
+
+// Work in logical screen pixels. A label near the handle can move to either
+// side of it without changing the projected model point or the drag target.
+void DrawExtrusionRole(QPainter& p, QPointF point, QString text, const QRectF& glyph, QRegion& used)
+{
+    const QRectF area = p.viewport().adjusted(3, 3, -3, -3);
+    if (!area.contains(point)) return;
+    if (text == QStringLiteral("TARGET")) text = QStringLiteral("対象");
+    if (text.startsWith(QStringLiteral("PROFILE"))) text.replace(0, 7, QStringLiteral("輪郭"));
+    const auto metrics = p.fontMetrics();
+    const double w = metrics.horizontalAdvance(text) + 10., h = metrics.height() + 4.;
+    if (area.width() < w || area.height() < h) return;
+    auto boxAt = [&](double x, double y) {
+        return QRectF(std::clamp(x, area.left(), area.right() - w),
+            std::clamp(y, area.top(), area.bottom() - h), w, h);
+    };
+    const auto right = std::max(point.x() + 12., glyph.right() + 6.);
+    const auto left = std::min(point.x() - 12. - w, glyph.left() - 6. - w);
+    QRectF chosen;
+    for (int row : {0, 1, -1, 2, -2, 3, -3}) {
+        const double y = point.y() - h / 2 + row * (h + 3.);
+        for (const double x : {point.x() + 12., point.x() - 12. - w, right, left}) {
+            const auto candidate = boxAt(x, y);
+            if (candidate.intersects(glyph) || used.intersects(candidate.toAlignedRect())) continue;
+            chosen = candidate;
+            break;
+        }
+        if (!chosen.isEmpty()) break;
+    }
+    if (chosen.isEmpty()) {
+        // A dense group can fill the immediate neighbourhood of the handle.
+        for (double y : {glyph.bottom() + 5., glyph.top() - h - 5.}) {
+            const auto candidate = boxAt(point.x() - w / 2, y);
+            if (candidate.intersects(glyph) || used.intersects(candidate.toAlignedRect())) continue;
+            chosen = candidate;
+            break;
+        }
+        if (chosen.isEmpty()) return;
+    }
+    used += chosen.toAlignedRect().adjusted(-1, -1, 1, 1);
+    p.save();
+    p.setPen(QColor(144, 70, 0));
+    p.setBrush(QColor(255, 249, 232, 244));
+    p.drawRoundedRect(chosen, 3., 3.);
+    p.drawText(chosen, Qt::AlignCenter, text);
     p.restore();
 }
 
@@ -274,11 +330,16 @@ void V2Viewport::HideToolRoleLabels()
 }
 
 //! 役割の札。白フチを下に敷いてから色を重ねる。どんな背景でも読める。
-void V2Viewport::DrawToolRoleLabels(QPainter& painter) const
+void V2Viewport::DrawToolRoleLabels(QPainter& painter, const QRectF& extrusion) const
 {
+    QRegion used;
     for (const auto& label : toolRoleLabels_) {
         const auto screen = ToScreen(label.at);
         if (!screen.has_value()) {
+            continue;
+        }
+        if (extrudeHandle_.shown && !label.arrowToward) {
+            DrawExtrusionRole(painter, *screen, label.text, extrusion, used);
             continue;
         }
         // 線の真上に置くと線に重なって読めない。少し上へ逃がす。
@@ -406,17 +467,17 @@ void V2Viewport::DragExtrude(const QPointF& position)
     update();
 }
 
-void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
+QRectF V2Viewport::DrawExtrudeHandle(QPainter& painter) const
 {
     using kachakacha::v2::app::ExtrudeDistanceLabel;
     using kachakacha::v2::app::ExtrudeHandleTip;
     if (!extrudeHandle_.shown) {
-        return;
+        return {};
     }
     const auto base = ToScreen(extrudeHandle_.handle.origin);
     const auto tip = ToScreen(ExtrudeHandleTip(extrudeHandle_.handle));
     if (!base.has_value() || !tip.has_value()) {
-        return;
+        return {};
     }
     const bool solid = !extrudeHandle_.faces.empty();
     if (solid) {
@@ -444,10 +505,10 @@ void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
     }
 
     const auto& h=extrudeHandle_.handle;
-    if (h.direction.Length()<1.e-10) return;
+    if (h.direction.Length()<1.e-10) return {};
     const auto axis=h.direction*(h.distanceMm<0 ? -1. : 1.);
     const auto toward=ToScreen(h.origin+axis);
-    if (!toward) return;
+    if (!toward) return {};
     const auto hint=extrudeHandle_.hint;
     const bool limited=hint==ExtentHint::Target || hint==ExtentHint::Contact;
     const auto depth=kachakacha::v2::geometry::Dot(axis,kachakacha::v2::view::ForwardOf(orientation_));
@@ -455,6 +516,6 @@ void V2Viewport::DrawExtrudeHandle(QPainter& painter) const
     const auto label=extrudeHandle_.preview.empty() && extrudeHandle_.faces.empty() ? QStringLiteral("下見なし") :
         limited ? (hint==ExtentHint::Target ? QStringLiteral("面まで") : QStringLiteral("接触停止")) :
         (both ? QStringLiteral("両側  ") : QString()) + QString::fromStdString(ExtrudeDistanceLabel(h.distanceMm));
-    DirectionGlyph(painter,*base,*toward-*base,depth,label,both,
+    return DirectionGlyph(painter,*base,*toward-*base,depth,label,both,
         limited || both ? 0. : std::hypot(tip->x()-base->x(),tip->y()-base->y()));
 }

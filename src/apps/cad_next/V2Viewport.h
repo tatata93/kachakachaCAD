@@ -909,7 +909,7 @@ private:
     void DrawKeptDimensions(QPainter& painter) const;
     void DrawSnap(QPainter& painter) const;
     void DrawWorkPlaneCrossings(QPainter& painter) const;
-    void DrawExtrudeHandle(QPainter& painter) const;
+    [[nodiscard]] QRectF DrawExtrudeHandle(QPainter& painter) const;
     //! 道具の下見の線。細い破線で出す。
     void DrawToolPreview(QPainter& painter) const;
     void DrawToolPreviewFaces(QPainter& painter) const;
@@ -919,7 +919,7 @@ private:
     void DrawAnalysisLines(QPainter& painter, const AnalysisView& view) const;
     [[nodiscard]] const AnalysisView* AnalysisFor(const kachakacha::v2::base::EntityId& id) const;
     //! 3D の中の役割の札。線の上に小さく出す。
-    void DrawToolRoleLabels(QPainter& painter) const;
+    void DrawToolRoleLabels(QPainter& painter, const QRectF& extrusion) const;
     //! 矢印を掴んだか。掴んだら true。
     [[nodiscard]] bool BeginExtrudeDrag(const QPointF& position);
     void DragExtrude(const QPointF& position);

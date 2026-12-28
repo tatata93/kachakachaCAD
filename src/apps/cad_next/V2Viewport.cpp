@@ -836,9 +836,9 @@ void V2Viewport::PaintScene(QPainter& painter)
     // 線の上に置いて押す編集(トリム)の下見。文書の線の上に重ねる。
     DrawEditPreview(painter);
     // 押し出しの矢印は選択の印より上に出す。掴む相手だからである。
-    DrawExtrudeHandle(painter);
+    const auto extrusion = DrawExtrudeHandle(painter);
     // 役割の札は一番上。線や矢印に隠れると読めない。
-    DrawToolRoleLabels(painter);
+    DrawToolRoleLabels(painter, extrusion);
     V2DrawExtrudeGaps(painter,*this);
     DrawBoxSelect(painter);
     DrawScaleBar(painter);

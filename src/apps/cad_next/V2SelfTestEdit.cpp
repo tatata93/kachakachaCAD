@@ -25,6 +25,13 @@
 #include "kachakacha/document/Commands.h"
 
 #include <QPointF>
+#include <QChar>
+#include <QFont>
+#include <QFontComboBox>
+#include <QFontDatabase>
+#include <QRawFont>
+#include <QScopeGuard>
+#include <QStandardPaths>
 #include <QString>
 #include <QCheckBox>
 #include <QComboBox>
@@ -740,6 +747,22 @@ bool CaseOwnerSectionDisplay(V2MainWindow& w) {
 bool CaseDrawingPlaneSwitch(V2MainWindow& w, bool gear)
 {
     w.RunCommand("file.new");
+    // The Windows offscreen plugin may expose no fonts. Use an installed
+    // outline for this case only. Never accept the missing-glyph box as L.
+    int localFont = -1;
+    const auto release = qScopeGuard([&] {
+        if (localFont >= 0) QFontDatabase::removeApplicationFont(localFont);
+    });
+    if (!gear && QFontDatabase::families().isEmpty()) {
+        for (const auto& file : {QStringLiteral("arial.ttf"), QStringLiteral("segoeui.ttf"),
+                QStringLiteral("truetype/dejavu/DejaVuSans.ttf")}) {
+            const auto installed = QStandardPaths::locate(QStandardPaths::FontsLocation, file);
+            if (installed.isEmpty()) continue;
+            localFont = QFontDatabase::addApplicationFont(installed);
+            if (localFont >= 0) break;
+        }
+        if (!Explain("a local outline font is available to the text tool", localFont >= 0)) return false;
+    }
     auto& view = w.Viewport();
     auto* plane = w.findChild<QComboBox*>(QStringLiteral("drawingPlane"));
     if (!plane || plane->count() < 3) return false;
@@ -747,16 +770,27 @@ bool CaseDrawingPlaneSwitch(V2MainWindow& w, bool gear)
     w.RunCommand(gear ? "sketch.gear" : "sketch.text");
     if (!gear) {
         auto* input = w.findChild<QLineEdit*>(QStringLiteral("sketchTextValue"));
-        if (!input) return false;
+        auto* font = w.findChild<QFontComboBox*>(QStringLiteral("sketchFont"));
+        if (!Explain("text and font selectors exist", input && font)) return false;
+        if (localFont >= 0) {
+            const auto families = QFontDatabase::applicationFontFamilies(localFont);
+            if (families.isEmpty()) return false;
+            font->setCurrentFont(QFont(families.front()));
+        }
+        const auto face = QRawFont::fromFont(font->currentFont());
+        if (!Explain("the selected font covers L", face.isValid() && face.supportsCharacter(QChar(u'L'))))
+            return false;
         input->setText(QStringLiteral("L"));
     }
     auto* create = w.findChild<QPushButton*>(gear ? QStringLiteral("gearCreate") : QStringLiteral("textCreate"));
-    if (!create || !create->isEnabled() || view.ToolPreview().empty()) return false;
+    if (!Explain("the tool has a preview and can commit", create && create->isEnabled() && !view.ToolPreview().empty()))
+        return false;
     const auto revision = w.Session().GetDocument().Revision();
     for (int index : {1, 2}) {
         plane->setCurrentIndex(index);
         const auto& frame = view.WorkPlane();
-        if (view.ToolPreview().empty() || w.Session().GetDocument().Revision() != revision) return false;
+        if (!Explain("switching the plane refreshes the preview without editing the document",
+                !view.ToolPreview().empty() && w.Session().GetDocument().Revision() == revision)) return false;
         for (const auto& line : view.ToolPreview()) {
             if (line.empty()) return false;
             for (const auto& p : line) {
@@ -767,7 +801,8 @@ bool CaseDrawingPlaneSwitch(V2MainWindow& w, bool gear)
     const auto target = view.WorkPlane();
     if (std::abs(target.normal.x) < .99) return false;
     create->click();
-    if (!view.ToolPreview().empty() || CountOfKind(w, EntityKind::Wire) != (gear ? 2 : 1)) return false;
+    if (!Explain("the expected number of wires replaces the preview",
+            view.ToolPreview().empty() && CountOfKind(w, EntityKind::Wire) == (gear ? 2 : 1))) return false;
     const auto& curves = w.Session().Scene().curves;
     if (curves.empty()) return false;
     for (const auto& curve : curves)

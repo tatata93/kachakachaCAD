@@ -6,6 +6,7 @@
 #include "kachakacha/view/SurfaceRaster.h"
 #include "kachakacha/geometry/ScreenMapping.h"
 
+#include <algorithm>
 #include <cmath>
 
 using kachakacha::v2::geometry::Dot;
@@ -296,6 +297,43 @@ KACHA_V2_TEST(shading, smooth_raster_is_opaque_without_triangle_seams)
     Require(pixels[60*120+20] != pixels[60*120+100], "normals vary smoothly inside faces");
     for (int x=15; x<105; ++x) {
         Require(pixels[40*120+x] == pixels[80*120+x], "shared diagonal has no shading seam");
+    }
+}
+
+KACHA_V2_TEST(shading, narrow_diagonal_faces_match_exhaustive_pixel_tests)
+{
+    using namespace kachakacha::v2::geometry;
+    constexpr int width = 166, height = 114;
+    const auto mapping = MakeOrthographicMapping({0,0,0}, {0,0,-1}, {0,1,0}, width, width, height);
+    // Include pixel centres on the edge, both windings, clipping, and both
+    // choices of barycentric coordinate. The reference visits the full image.
+    for (double slope : {-1., -.37, .19, 1.}) {
+        for (double gap : {1e-7, .01, .8, 2., 12.}) {
+            for (int order = 0; order < 3; ++order) {
+                MeshTriangle triangle;
+                triangle.points = {Vector3{-100.5, -100.5*slope, 0},
+                    Vector3{100.5, 100.5*slope, 0}, Vector3{9.5, 9.5*slope+gap, 0}};
+                std::swap(triangle.points[0], triangle.points[order]);
+                triangle.normal = {0,0,1};
+                SurfaceRaster raster(width, height);
+                raster.Draw(triangle, mapping, {0,0,-1}, false, 0x53cbd4);
+                const auto a = *mapping.Project(triangle.points[0]);
+                const auto b = *mapping.Project(triangle.points[1]);
+                const auto c = *mapping.Project(triangle.points[2]);
+                const double det = (b.y-c.y)*(a.x-c.x)+(c.x-b.x)*(a.y-c.y);
+                for (int y = 0; y < height; ++y) {
+                    for (int x = 0; x < width; ++x) {
+                        const double u = ((b.y-c.y)*(x+.5-c.x)+(c.x-b.x)*(y+.5-c.y))/det;
+                        const double v = ((c.y-a.y)*(x+.5-c.x)+(a.x-c.x)*(y+.5-c.y))/det;
+                        const bool inside = u >= -1e-9 && v >= -1e-9 && 1-u-v >= -1e-9;
+                        const auto at = static_cast<std::size_t>(y)*width+x;
+                        Require((raster.Pixels()[at] != 0) == inside
+                            && std::isfinite(raster.Depths()[at]) == inside,
+                            "斜めの細い面で境界画素を落とさず、面の外を塗らない");
+                    }
+                }
+            }
+        }
     }
 }
 

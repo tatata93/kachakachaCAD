@@ -376,6 +376,21 @@ KACHA_V2_TEST(fabrication_evaluate, 3Dで押した物体から部材番号が引
     other.entityId = otherId;
     other.name = "別の物体";
     other.flatBoundary = square(60.0);
+    auto bandMode = Definition(1);
+    bandMode.adaptiveSpacing = true;
+    const auto flat = EvaluateFabrication(bandMode, {faceA, faceB, other}, {}, 0.01);
+    Require(flat.HasValue(), flat.FirstMessageJa());
+    Require(flat.Value().bandPanelCount == 0
+        && flat.Value().summaryJa.find("平面パネル 3 枚") != std::string::npos
+        && flat.Value().summaryJa.find("帯") == std::string::npos
+        && flat.Value().summaryJa.find("自動調整") == std::string::npos, "平面だけの内訳");
+    const auto mixed = EvaluateFabrication(bandMode, {faceA, Cylinder(), other}, {}, 0.01);
+    Require(mixed.HasValue(), mixed.FirstMessageJa());
+    const auto bands = mixed.Value().bandPanelCount;
+    Require(bands > 0 && mixed.Value().panels.size() == bands + 2
+        && mixed.Value().summaryJa.find("帯 " + std::to_string(bands) + " 枚と平面パネル 2 枚")
+            != std::string::npos
+        && mixed.Value().summaryJa.find("自動調整") != std::string::npos, "帯と平面を分けて集計");
     const auto made = EvaluateFabrication(Definition(0), {faceA, faceB, other},
         FabricationMarkings{}, 0.01);
     Require(made.HasValue(), "作れる");

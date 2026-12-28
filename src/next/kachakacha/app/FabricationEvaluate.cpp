@@ -462,10 +462,20 @@ struct BandedSource {
         made.bands = std::move(banded.front().bands);
         made.bandMesh = std::move(banded.front().mesh);
     }
-    made.summaryJa = "帯へ近似して " + std::to_string(made.panels.size())
-        + " 枚の部材にしました。ずれは最大 " + Rounded(made.maximumDeviationMm) + " mm"
+    const auto flatCount = made.panels.size() - made.bandPanelCount;
+    if (made.bandPanelCount == 0) {
+        made.summaryJa = "平面パネル " + std::to_string(flatCount) + " 枚を作りました。";
+    } else if (flatCount != 0) {
+        made.summaryJa = "帯 " + std::to_string(made.bandPanelCount) + " 枚と平面パネル "
+            + std::to_string(flatCount) + " 枚を作りました。";
+    } else {
+        made.summaryJa = "帯へ近似して " + std::to_string(made.bandPanelCount) + " 枚の部材にしました。";
+    }
+    made.summaryJa += "ずれは最大 " + Rounded(made.maximumDeviationMm) + " mm"
         + (made.reachedTolerance ? "(許容内)" : "(許容を超えています)") + "。";
-    if (definition.adaptiveSpacing) { made.summaryJa += " 間隔を自動調整。"; }
+    if (definition.adaptiveSpacing && made.bandPanelCount != 0) {
+        made.summaryJa += " 帯の間隔を自動調整。";
+    }
     // 枚数で割ったときは細すぎる帯も作る。黙らずに言う(作れない細さは人が決める)。
     double narrowest = std::numeric_limits<double>::infinity();
     bool narrower = false;

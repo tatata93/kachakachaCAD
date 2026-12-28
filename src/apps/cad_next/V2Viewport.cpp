@@ -1254,12 +1254,14 @@ void V2Viewport::ClickAt(const QPointF& position)
         return;
     }
     const auto result = session_->Click(ScreenPoint{position.x(), position.y()});
+    const bool nextPoint = result.placedPoint && !result.committed
+        && !result.transform && result.diagnostics.empty();
     if (!result.diagnostics.empty()) {
         status_ = result.diagnostics.front().summaryJa;
     } else if (result.committed) {
         status_ = result.commandLabel;
     }
-    if (statusCallback_) {
+    if (!nextPoint && statusCallback_) {
         statusCallback_(status_);
     }
     v2ui::NotifyDrawingCommit(*this,*session_,result,documentChangedCallback_);
@@ -1268,6 +1270,10 @@ void V2Viewport::ClickAt(const QPointF& position)
     }
     SyncCursorInputWithTool(result.placedPoint, result.committed);
     hover_ = session_->Hover(ScreenPoint{position.x(), position.y()});
+    if (nextPoint) {
+        status_ = hover_.messageJa;
+        if (statusCallback_) statusCallback_(status_);
+    }
     update();
 }
 

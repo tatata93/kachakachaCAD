@@ -7,6 +7,7 @@
 #include "V2Autosave.h"
 #include "V2DrawingSelection.h"
 #include "V2SelectionMeasurement.h"
+#include "V2SelectionRoleInputs.h"
 #include "V2ToolSelection.h"
 #include "V2DimensionTool.h"
 #include "V2SketchText.h"
@@ -197,7 +198,11 @@ std::string ShapeInputs(const kachakacha::v2::document::DocumentSnapshot& snapsh
 void V2MainWindow::RunHistoryCommand(bool undo)
 {
     auto& drawingSelection=V2DrawingSelection::Of(*viewport_);
-    if(undo&&!V2ToolSelection::Active(*viewport_)&&!drawingSelection.PreferDocumentUndo(*session_)&&viewport_->StepBackInputPoint())return;
+    if (undo && !V2ToolSelection::Active(*viewport_) && !drawingSelection.PreferDocumentUndo(*session_)
+        && viewport_->StepBackInputPoint()) {
+        RefreshSelectionRoleInputs(*this);
+        return;
+    }
     const auto beforeRevision=session_->GetDocument().Revision();
     const auto before=session_->GetDocument().Snapshot();
     const auto oldGeometry=ShapeInputs(before);

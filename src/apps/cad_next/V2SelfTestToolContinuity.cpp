@@ -269,6 +269,17 @@ bool CopyRoleSequence(V2MainWindow& w) {
     Click(w.Viewport(),{-30,-30,0});Settle();
     auto* base=w.findChild<QLabel*>("transformBasePoint");auto* destination=w.findChild<QLabel*>("transformDestination");
     if(!Explain("base coordinates and destination step are shown",base&&destination&&base->isVisible()&&base->text().contains("-30.000")&&destination->text().contains(QStringLiteral("カーソル"))))return false;
+    auto* reset=w.findChild<QPushButton*>("transformResetBase");
+    auto* hint=w.findChild<QLabel*>("currentOperationHint");
+    if(!Explain("stationary pointer immediately reports the remaining destination",
+        w.Viewport().StatusMessage().find("あと 1 点")!=std::string::npos
+        &&hint&&hint->text().contains(QStringLiteral("あと 1 点"))&&reset&&reset->isEnabled()))return false;
+    w.RunCommand("edit.undo");Settle();
+    if(!Explain("menu undo clears the picked base while keeping the selection",
+        w.Session().PlacedPointCount()==0 && w.Viewport().Selection().entityIds.size()==1
+        && !reset->isEnabled() && !base->text().contains("-30.000")
+        && !destination->text().contains(QStringLiteral("カーソル"))))return false;
+    Click(w.Viewport(),{-30,-30,0});Settle();
     if(!Press(w.findChild<QPushButton*>("transformResetBase")))return false;
     if(!Explain("retake base keeps selected objects",w.Session().PlacedPointCount()==0&&w.Viewport().Selection().entityIds.size()==1))return false;
     const int before=CountOfKind(w,domain::EntityKind::Wire);

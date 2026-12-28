@@ -464,10 +464,11 @@ struct BandedSource {
     }
     const auto flatCount = made.panels.size() - made.bandPanelCount;
     if (made.bandPanelCount == 0) {
-        made.summaryJa = "平面パネル " + std::to_string(flatCount) + " 枚を作りました。";
+        made.summaryJa = "平面パネル " + std::to_string(flatCount) + " 枚の部材を作りました。";
     } else if (flatCount != 0) {
         made.summaryJa = "帯 " + std::to_string(made.bandPanelCount) + " 枚と平面パネル "
-            + std::to_string(flatCount) + " 枚を作りました。";
+            + std::to_string(flatCount) + " 枚、計 " + std::to_string(made.panels.size())
+            + " 枚の部材を作りました。";
     } else {
         made.summaryJa = "帯へ近似して " + std::to_string(made.bandPanelCount) + " 枚の部材にしました。";
     }

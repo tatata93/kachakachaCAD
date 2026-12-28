@@ -67,6 +67,7 @@ struct NamedEnum {
 inline constexpr NamedEnum<domain::CutMethod> kCutMethods[]{
     {domain::CutMethod::Legacy, "legacy"},
     {domain::CutMethod::RuledV1, "ruled_v1"},
+    {domain::CutMethod::TangentSeamV1, "tangent_seam_v1"},
 };
 inline constexpr NamedEnum<domain::ThickenSideMethod> kSideMethods[]{
     {domain::ThickenSideMethod::Legacy, "legacy"},

@@ -1054,6 +1054,7 @@ KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_o
     using namespace kachakacha::v2;
     using Cut = domain::BooleanDefinition;
     using Method = domain::CutMethod;
+    for (auto version : {Method::RuledV1, Method::TangentSeamV1})
     for (auto side : {Side::Legacy, Side::RuledV1}) {
         for (bool enabled : {true, false}) for (bool hidden : {true, false}) {
             for (int extra : {0, 1, 2}) {
@@ -1068,13 +1069,15 @@ KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_o
                     Cut cut;
                     cut.mode = 1;
                     cut.targets = {a};
-                    cut.tools = {b, c};
+                    cut.tools = {b};
+                    if (method != Method::TangentSeamV1) cut.tools.push_back(c);
                     cut.cutMethod = method;
-                    f.inputEntityIds = {a, b, c};
+                    f.inputEntityIds = {a, b};
+                    if (method != Method::TangentSeamV1) f.inputEntityIds.push_back(c);
                     f.definition = cut;
                 };
                 if (extra == 1) add(Method::Legacy);
-                add(Method::RuledV1);
+                add(version);
                 if (extra == 2) add(Method::Legacy);
                 const auto json = WriteDocumentJson(test.file);
                 Require(json.find("\"schemaVersion\": 4") != std::string::npos, "schema 4 for verified cuts");
@@ -1088,7 +1091,8 @@ KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_o
                     if (auto* cut = std::get_if<Cut>(&f.definition)) cut->cutMethod = Method::Legacy;
                 VerifyBandFile(test.file, side == Side::RuledV1);
                 if (extra || !enabled || hidden) continue;
-                const std::string key = "\"cutMethod\": \"ruled_v1\"";
+                const std::string key = version == Method::RuledV1
+                    ? "\"cutMethod\": \"ruled_v1\"" : "\"cutMethod\": \"tangent_seam_v1\"";
                 RequireRejects(Replace(json, key, "\"cutMethod\": \"unknown\""), "KCD2-D003",
                     "new method must not be guessed");
                 RequireRejects(Replace(json, key, "\"cutMethod\": 0"), "KCD2-D002", "wrong type");

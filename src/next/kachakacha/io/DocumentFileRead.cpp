@@ -868,7 +868,7 @@ void ReadCutMethod(Loader& loader, Feature& feature, const JsonValue& definition
     }
     cut->cutMethod = loader.ParseEnum(kCutMethods, field->AsString(),
         where + ".cutMethod", domain::CutMethod::Legacy);
-    if (cut->cutMethod == domain::CutMethod::RuledV1 &&
+    if (cut->cutMethod != domain::CutMethod::Legacy &&
         (loader.Number(definition, "mode", where) != 1
         || loader.Number(definition, "fragmentIndex", where) != -1
         || loader.Number(definition, "contactSide", where) != 0))

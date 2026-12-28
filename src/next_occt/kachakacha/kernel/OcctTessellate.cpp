@@ -18,6 +18,7 @@
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepClass_FaceExplorer.hxx>
+#include <BRepGProp.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepLib_ToolTriangulatedShape.hxx>
 #include <BRepTools.hxx>
@@ -25,6 +26,7 @@
 #include <Bnd_Box.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
 #include <Geom_Surface.hxx>
+#include <GProp_GProps.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
@@ -258,13 +260,119 @@ bool HasFaceTriangles(const TopoDS_Face& face)
     return !facets.IsNull() && facets->NbTriangles() > 0;
 }
 
+struct FacetEstimate {
+    double area = 0.;
+    double volume = 0.;
+    int faces = 0;
+    bool missing = false;
+};
+
+// Use a local origin so translating a small lens far from zero does not
+// turn cancellation into a reason to change its tessellation.
+FacetEstimate EstimateFacets(const TopoDS_Shape& display)
+{
+    FacetEstimate result;
+    gp_Pnt origin;
+    for (TopExp_Explorer it(display, TopAbs_FACE); it.More(); it.Next()) {
+        const auto face = TopoDS::Face(it.Current());
+        ++result.faces;
+        TopLoc_Location location;
+        const auto facets = BRep_Tool::Triangulation(face, location);
+        if (facets.IsNull() || facets->NbTriangles() == 0) {
+            result.missing = true;
+            continue;
+        }
+        const auto transform = location.Transformation();
+        const double sign = face.Orientation() == TopAbs_REVERSED ? -1. : 1.;
+        const auto point = [&](int i) { return facets->Node(i).Transformed(transform); };
+        for (int k = 1; k <= facets->NbTriangles(); ++k) {
+            int i, j, third;
+            facets->Triangle(k).Get(i, j, third);
+            const auto a = point(i);
+            if (result.area == 0.) origin = a;
+            const auto normal = gp_Vec(a, point(j)).Crossed(gp_Vec(a, point(third)));
+            result.area += normal.Magnitude() * .5;
+            result.volume += sign * gp_Vec(origin, a).Dot(normal) / 6.;
+        }
+    }
+    return result;
+}
+
+// A nearly tangent intersection can be much thinner than the chord error
+// derived from its overall length. Limit the extra integration and single
+// retry to small meshes of individual curved parts, never entire assemblies.
+TopoDS_Shape RefineThinSolid(const TopoDS_Shape& shape, const TopoDS_Shape& display, double chosen)
+{
+    TopExp_Explorer solid(shape, TopAbs_SOLID);
+    if (!solid.More()) return display;
+    solid.Next();
+    if (solid.More() || TopExp_Explorer(shape, TopAbs_FACE, TopAbs_SOLID).More()) return display;
+    int faces = 0, triangles = 0;
+    bool ruled = false;
+    for (TopExp_Explorer it(display, TopAbs_FACE); it.More(); it.Next()) {
+        const auto face = TopoDS::Face(it.Current());
+        if (++faces > 256 || face.Orientation() == TopAbs_INTERNAL
+            || face.Orientation() == TopAbs_EXTERNAL) return display;
+        TopLoc_Location location;
+        const auto facets = BRep_Tool::Triangulation(face, location);
+        if (!facets.IsNull()) {
+            if (facets->NbTriangles() > 16384 - triangles) return display;
+            triangles += facets->NbTriangles();
+        }
+        if (!ruled) {
+            const BRepAdaptor_Surface surface(face);
+            const auto type = surface.GetType();
+            ruled = type == GeomAbs_SurfaceOfExtrusion
+                || ((type == GeomAbs_BSplineSurface || type == GeomAbs_BezierSurface)
+                    && (surface.UDegree() == 1 || surface.VDegree() == 1));
+        }
+    }
+    if (!ruled) return display;
+    const auto coarse = EstimateFacets(display);
+    if (!(coarse.area > 0.)) return display;
+    const double length = DiagonalOf(shape);
+    if (!coarse.missing && std::abs(coarse.volume) > coarse.area * length / 250.) return display;
+    // Only estimate a meshing scale. The independent mass and solid checks
+    // at export still integrate the source at their full accuracy.
+    GProp_GProps native;
+    const double uncertainty = BRepGProp::VolumePropertiesGK(shape, native, 1.e-6, false, true, false, false);
+    if (!(uncertainty >= 0. && uncertainty <= 1.e-5)) return display;
+    const double volume = native.Mass();
+    if (!(volume > 0.) || !std::isfinite(volume)) return display;
+    const double error = std::abs(coarse.volume - volume);
+    constexpr double relativeBudget = .001;
+    if (!coarse.missing && error <= volume * (relativeBudget - uncertainty)) return display;
+    // V/A is a length scale, not a change to the model tolerance. Bound
+    // chord refinement even for a vanishing sliver or a very coarse preset.
+    const double maxFactor = std::min(4096., 1.e6 / std::max(1, triangles));
+    const double target = std::max({.002 * volume / coarse.area, length * 1.e-6,
+        chosen / maxFactor, Precision::Confusion()});
+    if (!(target < chosen)) return display;
+    // Do not feed last-bit changes from the mass estimate back into
+    // triangulation on redo. Round toward the finer quarter-octave.
+    const double chord = std::max(Precision::Confusion(),
+        std::exp2(.25 * std::floor(4. * std::log2(target))));
+    const auto refined = MakeMeshingCopy(shape, chord);
+    const auto fine = EstimateFacets(refined);
+    if (fine.missing || fine.faces != coarse.faces || !(fine.volume > 0.)) return display;
+    const double residual = std::abs(fine.volume - volume);
+    if (residual <= volume * (relativeBudget - uncertainty) && (coarse.missing || residual < error)) return refined;
+    return display;
+}
+
 } // namespace
 
 TopoDS_Shape TessellatedCopy(const TopoDS_Shape& shape, double deflectionMm)
 {
     const double chosen = deflectionMm > 0.0 ? deflectionMm : DeflectionForSize(DiagonalOf(shape));
     auto display = MakeMeshingCopy(shape, chosen);
-    if (display.ShapeType() != TopAbs_FACE) return display;
+    if (display.ShapeType() != TopAbs_FACE) {
+        try {
+            return RefineThinSolid(shape, display, chosen);
+        } catch (const Standard_Failure&) {
+            return display;
+        }
+    }
 
     const auto face = TopoDS::Face(display);
     if (HasFaceTriangles(face) || BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane

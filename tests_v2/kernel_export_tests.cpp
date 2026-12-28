@@ -254,6 +254,61 @@ KACHA_V2_TEST(kernel_export, stl_matches_side_vertices_on_short_polygon_edges)
     }
 }
 
+namespace {
+double BinaryStlVolume(const std::string& data)
+{
+    Require(data.size() > 84 && (data.size() - 84) % 50 == 0, "binary STL has whole triangles");
+    double signedVolume = 0.0;
+    for (std::size_t offset = 84; offset < data.size(); offset += 50) {
+        float p[9];
+        std::memcpy(p, data.data() + offset + 12, sizeof(p));
+        signedVolume += Dot(Vector3{p[0], p[1], p[2]},
+            Cross(Vector3{p[3], p[4], p[5]}, Vector3{p[6], p[7], p[8]})) / 6.0;
+    }
+    return signedVolume;
+}
+} // namespace
+
+KACHA_V2_TEST(kernel_export, thin_parabolic_intersections_keep_both_caps_and_volume)
+{
+    using namespace kachakacha::v2::kernel;
+    // The swept profile is y = 4 h t (1-t), x = L t. Its analytical
+    // integral is independent of OCCT and of the tessellation settings.
+    constexpr double length = 8.;
+    for (double height : {.008, .013, .017, .025, .04}) {
+        for (double depth : {-.12, -.055, .075, .18}) {
+            const double expected = length * height * (2. / 3.) * std::abs(depth);
+            NCollection_Array1<gp_Pnt> poles(1, 3);
+            poles(1) = gp_Pnt(-4, 0, 0);
+            poles(2) = gp_Pnt(0, 2. * height, 0);
+            poles(3) = gp_Pnt(4, 0, 0);
+            BRepBuilderAPI_MakeWire wire(BRepBuilderAPI_MakeEdge(new Geom_BezierCurve(poles)).Edge(),
+                BRepBuilderAPI_MakeEdge(poles(3), poles(1)).Edge());
+            const auto face = BRepBuilderAPI_MakeFace(wire.Wire(), true).Face();
+            const auto handle = StoreShape(BRepPrimAPI_MakePrism(face, gp_Vec(0, 0, depth)).Shape());
+            const auto source = CaptureOutputShape(handle);
+            const auto mesh = BuildShapeMesh(handle, .01);
+            Require(mesh.HasValue() && mesh.Value().faceCount == 4, "two curved/flat sides and two end caps");
+            std::array<bool, 4> seen{};
+            double measured = 0.;
+            for (const auto& item : mesh.Value().triangles) {
+                seen.at(item.faceIndex) = true;
+                const auto& p = item.points;
+                measured += Dot(p[0], Cross(p[1], p[2])) / 6.;
+            }
+            Require(std::all_of(seen.begin(), seen.end(), [](bool x) { return x; }), "each face has triangles");
+            RequireNear(measured, expected, .001 * expected, "display retains the parabolic cross section");
+            const auto stl = BuildBinaryStl(handle, .01);
+            Require(stl.HasValue(), "the float coordinates form a closed part");
+            const auto written = BinaryStlVolume(stl.Value());
+            RequireNear(written, expected, .001 * expected, "binary STL retains the same material");
+            const auto after = CaptureOutputShape(handle);
+            Require(source.HasValue() && after.HasValue() && source.Value() == after.Value(), "native BRep unchanged");
+            ReleaseShape(handle);
+        }
+    }
+}
+
 KACHA_V2_TEST(kernel_export, stl_keeps_planar_tip_between_tangent_curves)
 {
     using namespace kachakacha::v2::kernel;
@@ -281,15 +336,7 @@ KACHA_V2_TEST(kernel_export, stl_keeps_planar_tip_between_tangent_curves)
     const auto stl = BuildBinaryStl(handle, 0.02);
     Require(stl.HasValue(), "both caps pass the float STL closure and winding check");
 
-    const auto& data = stl.Value();
-    double signedVolume = 0.0;
-    Require(data.size() > 84 && (data.size() - 84) % 50 == 0, "binary STL has whole triangles");
-    for (std::size_t offset = 84; offset < data.size(); offset += 50) {
-        float p[9];
-        std::memcpy(p, data.data() + offset + 12, sizeof(p));
-        signedVolume += Dot(Vector3{p[0], p[1], p[2]},
-            Cross(Vector3{p[3], p[4], p[5]}, Vector3{p[6], p[7], p[8]})) / 6.0;
-    }
+    const auto signedVolume = BinaryStlVolume(stl.Value());
     RequireNear(signedVolume, exact.Value().volumeMm3, 2e-5, "both caps retain the exact solid's volume");
     const auto after = CaptureOutputShape(handle);
     Require(after.HasValue() && after.Value() == source.Value(), "meshing leaves the native shape unchanged");

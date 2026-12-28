@@ -205,7 +205,11 @@ void V2MainWindow::BeginExtrudePreview()
     // 右の棚に、CADが何をどう読んだかと、いま変えられるものを出す。
     ShowExtrudeShelf(plan);
     if (HandleContactStopExtrude(false)) return;
-    if (!extrudeDock_->DirectionReady()) RefreshExtrudeFromDock();
+    if (!extrudeDock_->DirectionReady()) {
+        RefreshExtrudeFromDock();
+        return;
+    }
+    if (!extrudeDock_->CanConfirm()) return;
     // 違う平面の輪郭は平面ごとに別の押し出しになる。確定する前に言う(黙って分けない)。
     QString planes;
     if (!facePushPull_) {
@@ -498,6 +502,14 @@ void V2MainWindow::EndExtrudePreview(bool keepTool)
 void V2MainWindow::ShowExtrudeShelf(const kachakacha::v2::app::ExtrudePlan& plan)
 {
     extrudeDock_->chooseSurfaceThickness = [this] { SwitchExtrusionDirectionMode(); };
+    // Every preview path finishes by updating the result and confirm button.
+    // Use that state for all three instruction areas, including refusals.
+    extrudeDock_->showOperationHint = [this](const QString& hint) {
+        if (extrudeShelfShown_ && extrudeSnapshot_ && viewport_->ExtrudeHandleShown()
+            && !viewport_->ReferencePickPending() && !viewport_->PickPending()) {
+            SetStatus(hint);
+        }
+    };
     viewport_->setProperty("explicitProfilePicking",extrudeDock_->activeInput.has_value()&&!*extrudeDock_->activeInput);
     extrudeDock_->armInput = [this](bool target) {
         viewport_->setProperty("explicitProfilePicking",!target);
@@ -832,6 +844,7 @@ void V2MainWindow::ApplyExtrudeChoice(const kachakacha::v2::app::ExtrudeChoice& 
     extrudeDock_->SetDistanceMm(extrudeChoice_.distanceMm);
     // 終端や曲面を含め、通常の設定変更と同じ下見経路を使う。
     RefreshExtrudeFromDock();
+    if (!extrudeDock_->CanConfirm()) return;
     SetStatus(QStringLiteral("押し出し\n%1\nこのとおりでよければ Enter で確定します。")
             .arg(QString::fromStdString(
                 kachakacha::v2::app::ExtrudeSummaryJa(extrudeChoice_))));

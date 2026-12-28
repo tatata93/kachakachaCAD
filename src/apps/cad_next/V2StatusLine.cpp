@@ -12,6 +12,7 @@
 #include "V2SurfaceEditTool.h"
 
 #include "V2OperationPanelHost.h"
+#include "V2ExtrudeDock.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/EdgeFinishInputState.h"
@@ -107,6 +108,8 @@ StatusLineParts V2MainWindow::BuildStatusLineParts() const
             || booleanInput_.kind == BooleanKind::Intersect)) {
         parts.confirmAvailable = booleanPreview_ != nullptr;
     }
+    if (extrudeShelfShown_ && extrudeDock_ && tool == DrawingTool::Select)
+        parts.confirmAvailable = extrudeDock_->CanConfirm();
     if (toolBeforeMeasure_.has_value() && tool == DrawingTool::Measure) {
         parts.resumeToolJa =
             std::string(kachakacha::v2::modeling::DrawingToolNameJa(*toolBeforeMeasure_));

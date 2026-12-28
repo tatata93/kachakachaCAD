@@ -8,6 +8,7 @@
 //! 返ってきた日本語を画面へ出すだけである。
 
 #include "V2MainWindow.h"
+#include "V2ExtrudeDock.h"
 
 #include "V2Viewport.h"
 
@@ -131,5 +132,5 @@ QString V2MainWindow::ExtrudePlanTextJa() const
         names.push_back(nameOf(id));
     }
     return QString::fromStdString(kachakacha::v2::app::ExplainExtrudePlanJa(plan, target,
-        names, plan.defaultOperation));
+        names, extrudeShelfShown_ && extrudeDock_ ? extrudeDock_->BooleanMode() : plan.defaultOperation));
 }

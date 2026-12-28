@@ -797,6 +797,17 @@ void V2ExtrudeDock::ShowStatusLines(const std::vector<QString>& lines, bool canC
     if (confirm_ != nullptr) {
         confirm_->setEnabled(canConfirm);
     }
+    if (showOperationHint) {
+        const auto operation = Outputs().body ? boolean_->currentText() : QStringLiteral("ワイヤーのみ");
+        const auto detail = canConfirm ? QStringLiteral("Enter で確定、Esc で中止")
+            : (lines.empty() ? QStringLiteral("入力を確認してください。") : lines.back());
+        showOperationHint(QStringLiteral("押し出し　操作：%1　%2").arg(operation, detail));
+    }
+}
+
+bool V2ExtrudeDock::CanConfirm() const
+{
+    return confirm_ && confirm_->isEnabled();
 }
 
 double V2ExtrudeDock::DistanceMm() const

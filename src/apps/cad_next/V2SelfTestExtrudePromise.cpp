@@ -221,6 +221,16 @@ namespace {
     window.RunCommand("part.extrude");   // 下見と棚
     // 読み取り結果をここで控える。断られたときに、CAD が何を輪郭と見たかが要る。
     const std::string readAs = window.StatusText().toStdString();
+    using Mode = kachakacha::v2::modeling::ExtrudeBooleanMode;
+    const auto beforeModeChange = window.Session().GetDocument().Revision();
+    for (const auto mode : {Mode::AddToPart, Mode::NewPart, Mode::SubtractFromPart}) {
+        window.ExtrudeDock().ChooseBoolean(mode);
+        const auto name = mode == Mode::AddToPart ? QStringLiteral("選んだ部品へ足す")
+            : mode == Mode::NewPart ? QStringLiteral("新しい部品") : QStringLiteral("選んだ部品から引く");
+        if (!Explain("操作変更だけで文書を変えず、案内と選択結果が一致する",
+                window.StatusText().contains(name) && window.ExtrudePlanTextJa().contains(name)
+                && window.Session().GetDocument().Revision() == beforeModeChange)) return false;
+    }
     // 人が「足す」を選ぶ。
     window.ExtrudeDock().ChooseBoolean(
         kachakacha::v2::modeling::ExtrudeBooleanMode::AddToPart);

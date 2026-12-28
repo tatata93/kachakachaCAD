@@ -899,7 +899,9 @@ void V2Viewport::HoverAt(const QPointF& position)
             ? "選択済みの輪郭領域です。クリックすると入力から外します。"
             : "閉じた輪郭の内側です。クリックすると入力へ追加します。";
     }
-    if (statusCallback_) {
+    // A generic selection hover must not overwrite the current extrusion
+    // operation. Keep the more specific region and reference-pick prompts.
+    if (statusCallback_ && (!ExtrudeHandleShown() || ReferencePickPending() || hoveredProfileRegion_)) {
         statusCallback_(status_);
     }
     // カーソルの下の候補を覚える。覚えないと、押すまで「どれに当たるか」が分からない。

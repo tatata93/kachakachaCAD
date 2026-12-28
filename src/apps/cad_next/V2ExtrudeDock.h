@@ -59,6 +59,7 @@ public:
     std::function<void(bool)> armInput;
     std::function<void(int)> removeProfile;
     std::function<void()> chooseSurfaceThickness;
+    std::function<void(const QString&)> showOperationHint;
 
     //! CADが選択をどう読んだかを映す。読み方が変わるたびに呼ぶ。
     void ShowPlan(const kachakacha::v2::app::ExtrudePlan& plan, const QString& targetNameJa,
@@ -160,6 +161,7 @@ public:
     void ShowOutputs(const kachakacha::v2::app::ExtrudeOutputs& outputs);
     //! 「状態」に出す行(UI の正本「3. 状態」)。
     void ShowStatusLines(const std::vector<QString>& lines, bool canConfirm);
+    [[nodiscard]] bool CanConfirm() const;
 
 private:
     //! 出力の欄どうしを合わせる。プリセットを選んだら4項目、

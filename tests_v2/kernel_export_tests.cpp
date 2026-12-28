@@ -1186,6 +1186,48 @@ TopoDS_Shape CylinderTrimExcursion(int i)
 }
 } // namespace
 
+KACHA_V2_TEST(kernel_export, step_realigns_only_a_valid_native_trim_on_an_export_copy)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    for (int i = 0; i < 24; ++i) {
+        const double width = 2. + .01 * i;
+        auto shape = BRepBuilderAPI_NurbsConvert(BRepPrimAPI_MakeBox(width, 3.1, 4.2).Shape(), true).Shape();
+        TopExp_Explorer faces(shape, TopAbs_FACE);
+        for (int n = 0; n < i % 6; ++n) faces.Next();
+        const auto face = TopoDS::Face(faces.Current());
+        TopExp_Explorer edges(face, TopAbs_EDGE);
+        for (int n = 0; n < i / 6; ++n) edges.Next();
+        const auto edge = TopoDS::Edge(edges.Current());
+        // The input allows this narrow variation in parameter speed. STEP
+        // recomputes tolerances, so its original transfer loses validity.
+        BRep_Builder builder;
+        builder.UpdateEdge(edge, .0006);
+        for (TopExp_Explorer v(edge, TopAbs_VERTEX); v.More(); v.Next())
+            builder.UpdateVertex(TopoDS::Vertex(v.Current()), .0006);
+        ShiftTrimSpeed(edge, face, i);
+        Require(BRepCheck_Analyzer(shape, true, true, true).IsValid(), "strict native check before export");
+        const auto handle = kernel::StoreShape(shape);
+        const auto before = kernel::CaptureOutputShape(handle);
+        const auto exported = kernel::OutputStep({handle});
+        Require(exported.HasValue() && exported.Diagnostics().empty(), "valid trim survives transfer");
+        STEPControl_Reader reader;
+        std::istringstream in(exported.Value());
+        Require(reader.ReadStream("trim.step", in) == IFSelect_RetDone && reader.TransferRoots(),
+            "read back the actual delivered bytes");
+        const auto restored = reader.OneShape();
+        Require(BRepCheck_Analyzer(restored, true, true, true).IsValid(), "strict STEP shape");
+        GProp_GProps mass;
+        BRepGProp::VolumeProperties(restored, mass);
+        RequireNear(mass.Mass(), width * 3.1 * 4.2, 1.e-7, "original volume retained");
+        const auto again = kernel::OutputStep({handle});
+        Require(again.HasValue() && again.Diagnostics().empty() && again.Value() == exported.Value(),
+            "cache contains only verified output");
+        const auto after = kernel::CaptureOutputShape(handle);
+        Require(before.HasValue() && after.HasValue() && before.Value() == after.Value(), "unchanged input");
+        kernel::ReleaseShape(handle);
+    }
+}
+
 KACHA_V2_TEST(kernel_export, step_rejects_a_local_parameter_excursion_after_readback)
 {
     namespace kernel = kachakacha::v2::kernel;

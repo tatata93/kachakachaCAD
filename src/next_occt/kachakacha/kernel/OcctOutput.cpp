@@ -50,6 +50,7 @@
 #include <StepData_StepWriter.hxx>
 #include <XSControl_WorkSession.hxx>
 #include <ShapeAnalysis_ShapeTolerance.hxx>
+#include <ShapeFix_ShapeTolerance.hxx>
 #include <Standard_Failure.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib.hxx>
@@ -635,7 +636,7 @@ bool WriteStepText(STEPControl_Writer& writer, std::ostream& out, StepRealPrecis
 
 std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shapes, bool divide,
     const StepSolidFacts& source, StepReadback& readback, StepRealPrecision precision=StepRealPrecision::Default,
-    std::optional<double> nativeUncertainty=std::nullopt) {
+    std::optional<double> nativeUncertainty=std::nullopt, bool verifyAllEdges=false) {
     STEPControl_Writer writer;
     if (nativeUncertainty) writer.SetTolerance(*nativeUncertainty);
     BRep_Builder builder;TopoDS_Compound selection;builder.MakeCompound(selection);
@@ -668,7 +669,7 @@ std::optional<std::string> CheckedStepText(const std::vector<TopoDS_Shape>& shap
     std::ostringstream out;
     if (!WriteStepText(writer,out,precision)) return std::nullopt;
     auto content = std::move(out).str();
-    if (!StepRetainsSolids(content, source, writer, edges, readback, precision, nativeUncertainty.has_value()))
+    if (!StepRetainsSolids(content, source, writer, edges, readback, precision, verifyAllEdges || nativeUncertainty.has_value()))
         return std::string{};
     return content;
 }
@@ -708,6 +709,64 @@ std::vector<TopoDS_Shape> ReparameterizeStepBoundaries(const std::vector<TopoDS_
         changed = true;
     }
     return changed ? candidates : std::vector<TopoDS_Shape>{};
+}
+
+bool CheckTrimCopy(const TopoDS_Shape& original, const TopoDS_Shape& copy)
+{
+    // SameParameter may change the surface-space representation. Do not
+    // accept new tolerances or a change of the spatial boundary with it.
+    const auto edges = detail::CollectStepSourceEdges(original);
+    const auto aligned = detail::CollectStepSourceEdges(copy);
+    if (edges.empty() || edges.size() != aligned.size()) return false;
+    for (std::size_t i = 0; i < edges.size(); ++i) {
+        if (!(aligned[i].toleranceMm <= edges[i].toleranceMm)
+            || !detail::StepEdgeDistanceBound(edges[i].locatedEdge, aligned[i].locatedEdge,
+                std::min(Precision::Confusion(), edges[i].toleranceMm))) return false;
+    }
+    const auto tolerance = [](const TopoDS_Shape& s) {
+        return s.ShapeType() == TopAbs_FACE ? BRep_Tool::Tolerance(TopoDS::Face(s))
+                                            : BRep_Tool::Tolerance(TopoDS::Vertex(s));
+    };
+    for (auto type : {TopAbs_FACE, TopAbs_VERTEX}) {
+        TopExp_Explorer a(original, type), b(copy, type);
+        while (a.More() && b.More()) {
+            const double limit = tolerance(a.Current());
+            const double value = tolerance(b.Current());
+            // SameParameter can round 1e-7 up by two representable steps.
+            // Restore that vertex on the private copy, then check the
+            // exact original limit and validate the complete copy anew.
+            if (type == TopAbs_VERTEX && value > limit
+                && value <= std::nextafter(std::nextafter(limit, value), value)) {
+                ShapeFix_ShapeTolerance().LimitTolerance(b.Current(), limit, limit, TopAbs_VERTEX);
+            }
+            if (!(tolerance(b.Current()) <= limit)) return false;
+            a.Next();
+            b.Next();
+        }
+        if (a.More() || b.More()) return false;
+    }
+    return true;
+}
+
+std::optional<std::string> RetryStepTrim(const std::vector<TopoDS_Shape>& shapes, const StepSolidFacts& source)
+{
+    // Only a single strictly valid native solid can qualify. A failed
+    // transfer must not conceal an existing trim fault or a mixed batch.
+    if (shapes.size() != 1 || shapes.front().ShapeType() != TopAbs_SOLID) return std::nullopt;
+    try {
+        if (!BRepCheck_Analyzer(shapes.front(), true, true, true).IsValid()) return std::nullopt;
+        const auto aligned = ReparameterizeStepBoundaries(shapes);
+        if (aligned.empty() || !CheckTrimCopy(shapes.front(), aligned.front())
+            || !BRepCheck_Analyzer(aligned.front(), true, true, true).IsValid()) return std::nullopt;
+        StepReadback checked;
+        auto bytes = CheckedStepText(aligned, false, source, checked,
+            StepRealPrecision::RoundTrip, std::nullopt, true);
+        if (!bytes || bytes->empty() || checked.solids.size() != 1 || detail::StepTrimProblem(checked.solids))
+            return std::nullopt;
+        return bytes;
+    } catch (const Standard_Failure&) {
+        return std::nullopt;
+    }
 }
 
 bool HasPeriodicFaceSeam(const TopoDS_Shape& shape)
@@ -968,7 +1027,12 @@ Result<std::string> StepCandidate(const std::vector<KernelShapeHandle>& handles,
         if (use == StepUse::File) {
             stage = "STEP再読込後の辺と面の照合";
             if (auto problem = detail::StepTrimProblem(readback.solids)) {
-                if (problem->IsError()) return Result<std::string>::Failure(std::move(*problem));
+                if (problem->IsError()) {
+                    auto retry = RetryStepTrim(shapes, source);
+                    if (!retry) return Result<std::string>::Failure(std::move(*problem));
+                    CacheStep(key, *retry);
+                    return Result<std::string>::Success(std::move(*retry));
+                }
                 if (problem->code == "EXP-W003" && !MarkReferenceStep(*content))
                     return Result<std::string>::Failure(base::MakeError("EXP-P003",
                         "参考専用の表示をSTEPに記録できないため保存しませんでした。"));

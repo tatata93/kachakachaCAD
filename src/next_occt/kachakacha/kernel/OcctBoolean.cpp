@@ -60,6 +60,19 @@ gp_Pnt VolumeReference(const TopoDS_Shape& shape)
     return {};
 }
 
+// A small common solid can be far from the first vertex of either input.
+// The signed flux of imperfectly coincident trims then depends on the pick
+// order and can even change sign. Centre each intersection measurement on
+// its own vertices. Never take the absolute value of an inverted solid.
+gp_Pnt IntersectionReference(const TopoDS_Shape& shape)
+{
+    Bnd_Box box;
+    for (TopExp_Explorer e(shape, TopAbs_VERTEX); e.More(); e.Next())
+        box.Add(BRep_Tool::Pnt(TopoDS::Vertex(e.Current())));
+    if (box.IsVoid()) return {};
+    return gp_Pnt((box.CornerMin().XYZ() + box.CornerMax().XYZ()) * .5);
+}
+
 [[nodiscard]] double VolumeOf(const TopoDS_Shape& shape,const gp_Pnt& reference)
 {
     GProp_GProps properties;
@@ -162,9 +175,9 @@ TopoDS_Shape NonDestructiveOperation(const TopoDS_Shape& base,const TopoDS_Shape
     constexpr bool isCut = std::is_same_v<Operation, BRepAlgoAPI_Cut>;
     auto target = detail::UnwrapSingleSolid(base);
     auto tool = detail::UnwrapSingleSolid(other);
-    if constexpr (isCut) {
-        // SimplifyResult can attach pcurves to shared edges even in safe input
-        // mode. Isolate the topology while sharing the input geometry.
+    if constexpr (isCut || std::is_same_v<Operation, BRepAlgoAPI_Common>) {
+        // SimplifyResult can attach pcurves and even an empty Common can
+        // clear the Free flag of a caller-owned solid. Copy topology only.
         const bool sameOperand = target.IsEqual(tool);
         target = BRepBuilderAPI_Copy(target, false, false).Shape();
         tool = sameOperand ? target : BRepBuilderAPI_Copy(tool, false, false).Shape();
@@ -327,9 +340,10 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
             "相手の部品が見つかりません。", "2つ目に選んだ部品です。"));
     }
     try {
-        const auto reference=VolumeReference(base);
-        const double before = VolumeOf(base,reference);
-        const double added = VolumeOf(other,reference);
+        const bool common = operation == BooleanOperation::Intersection;
+        const auto reference = common ? IntersectionReference(base) : VolumeReference(base);
+        const double before = VolumeOf(base, reference);
+        const double added = VolumeOf(other, common ? IntersectionReference(other) : reference);
         if (!std::isfinite(before) || !std::isfinite(added) || before <= 0 || added <= 0) {
             return Out::Failure(MakeError(kBooleanFailed,
                 "足し引きの入力が正しい向きの立体ではありません。",
@@ -342,7 +356,7 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
             return Out::Failure(MakeError(kBooleanFailed, "足し引きを行えませんでした。",
                 stoppedAt.empty() ? std::string("形が出来ませんでした。") : stoppedAt));
         }
-        double after = VolumeOf(made,reference);
+        double after = VolumeOf(made, common ? IntersectionReference(made) : reference);
         const double volumeTolerance = std::max(std::pow(std::max(toleranceMm, 1e-6), 3.0),
             std::max(before, added) * 1e-7);
         if (!std::isfinite(after) || after < -volumeTolerance

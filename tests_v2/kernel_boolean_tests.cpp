@@ -47,6 +47,7 @@
 #include <iomanip>
 #endif
 
+#include <cmath>
 #include <string>
 #include <vector>
 #include <algorithm>
@@ -388,6 +389,45 @@ TopoDS_Shape SharedSeamPanel(double spread, double rise, bool rear, double thick
     kernel::ReleaseShape(solid.Value().handle);
     return found ? result : TopoDS_Shape{};
 }
+}
+
+KACHA_V2_TEST(kernel_boolean, small_corner_intersection_measures_the_same_material_in_both_orders)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto baseline = kernel::CachedShapeCount();
+    constexpr double rise = .5, spread = 3., thickness = .6;
+    const auto panel = kernel::StoreShape(SharedSeamPanel(spread, rise, true, thickness));
+    const auto original = kernel::CaptureOutputShape(panel).Value();
+    // Lowest point of the offset patch at (u,v)=(1,1). Bring a broad plate
+    // just across the corner. Neither input's first vertex is near the chip.
+    const double dx = (rise + spread) / 6., dy = spread / 9.;
+    const double bottom = -(rise + spread) - thickness / std::sqrt(1. + dx * dx + dy * dy);
+    for (const double depth : {-.01, .002, .004, .012, .04}) {
+        const auto plate = Box(-20., -30., 14., 12., bottom + depth - 1., 1.);
+        const auto flat = kernel::CaptureOutputShape(plate).Value();
+        double previous = 0.;
+        for (const bool reverse : {false, true}) {
+            const auto made = BuildBoolean(BooleanOperation::Intersection,
+                reverse ? plate : panel, reverse ? panel : plate, 1.e-6);
+            Require(made.HasValue() == (depth > 0), "only a real penetration produces a solid");
+            Require(original == kernel::CaptureOutputShape(panel).Value()
+                && flat == kernel::CaptureOutputShape(plate).Value(), "both operands stay unchanged");
+            if (!made.HasValue()) continue;
+            TopoDS_Shape result;
+            Require(kernel::LookupShape(made.Value().handle, result), "intersection shape available");
+            GProp_GProps check;
+            BRepGProp::VolumeProperties(result, check, 1.e-9, true);
+            const double volume = made.Value().volumeMm3;
+            Require(volume > 0 && std::abs(volume - check.Mass()) < volume * 1.e-4,
+                "small positive volume agrees with independent closed-shell integral");
+            if (reverse) Require(std::abs(volume - previous) < volume * 1.e-6, "same chip for either order");
+            previous = volume;
+            kernel::ReleaseShape(made.Value().handle);
+        }
+        kernel::ReleaseShape(plate);
+    }
+    kernel::ReleaseShape(panel);
+    Require(kernel::CachedShapeCount() == baseline, "no retained intersection operands");
 }
 
 KACHA_V2_TEST(kernel_boolean, tangent_seam_preserves_operands_and_checks_the_removed_wedge)

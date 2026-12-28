@@ -22,6 +22,9 @@
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
+#include <BRepOffsetAPI_MakePipe.hxx>
+#include <GC_MakeArcOfCircle.hxx>
+#include <Geom_TrimmedCurve.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepBuilderAPI_Copy.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
@@ -268,6 +271,53 @@ double BinaryStlVolume(const std::string& data)
     return signedVolume;
 }
 } // namespace
+
+KACHA_V2_TEST(kernel_export, sweep_bend_stl_midpoints_and_centroids_track_the_torus)
+{
+    using namespace kachakacha::v2::kernel;
+    constexpr double x = 1.5, y = 39.4, z = 9.5, d = .0001;
+    for (double major : {1.2, .95, 1.5, 2.4}) {
+        for (double radius : {.4, .25, .32, .45, .5, .6}) {
+            const gp_Pnt start(x, y, z), rise(x, y, z + 1.8);
+            const gp_Pnt mid(x, y - major * .2, z + 1.8 + major * .6);
+            const gp_Pnt bend(x, y - major, z + 1.8 + major), end(x, y - major - 4.8, bend.Z());
+            BRepBuilderAPI_MakeWire path;
+            path.Add(BRepBuilderAPI_MakeEdge(start, rise));
+            path.Add(BRepBuilderAPI_MakeEdge(GC_MakeArcOfCircle(rise, mid, bend).Value()));
+            path.Add(BRepBuilderAPI_MakeEdge(bend, end));
+            const auto rim = BRepBuilderAPI_MakeWire(
+                BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(start, gp::DZ(), gp::DX()), radius)).Edge()).Wire();
+            BRepOffsetAPI_MakePipe pipe(path.Wire(), BRepBuilderAPI_MakeFace(rim).Face());
+            pipe.Build();
+            const auto handle = StoreShape(pipe.Shape());
+            const auto before = CaptureOutputShape(handle);
+            const auto stl = BuildBinaryStl(handle, d);
+            Require(stl.HasValue(), "closed binary pipe with both ends");
+            const auto& bytes = stl.Value();
+            const double exact = kPi * radius * radius * (6.6 + kPi * major * .5);
+            RequireNear(BinaryStlVolume(bytes), exact, exact * .001, "bend and the straight runs retain volume");
+            const auto radialError = [&](Vector3 point) {
+                const double v = point.y - bend.Y(), w = point.z - rise.Z();
+                const double offset = w < 0. ? v - major : v < 0. ? w - major : std::hypot(v, w) - major;
+                return std::abs(std::hypot(point.x - x, offset) - radius);
+            };
+            double worst = 0.;
+            for (std::size_t at = 84; at < bytes.size(); at += 50) {
+                float p[9];
+                std::memcpy(p, bytes.data() + at + 12, sizeof(p));
+                if ((p[2] == float(z) && p[5] == p[2] && p[8] == p[2])
+                    || (p[1] == float(end.Y()) && p[4] == p[1] && p[7] == p[1])) continue;
+                const Vector3 a{p[0],p[1],p[2]}, b{p[3],p[4],p[5]}, c{p[6],p[7],p[8]};
+                for (auto sample : {(a+b)*.5, (b+c)*.5, (c+a)*.5, (a+b+c)*(1./3.)})
+                    worst = std::max(worst, radialError(sample));
+            }
+            Require(worst > 0. && worst <= d, "side chord midpoints and centroids within target for these pipes");
+            const auto after = CaptureOutputShape(handle);
+            Require(before.HasValue() && after.HasValue() && before.Value() == after.Value(), "BRep unchanged");
+            ReleaseShape(handle);
+        }
+    }
+}
 
 KACHA_V2_TEST(kernel_export, thin_parabolic_intersections_keep_both_caps_and_volume)
 {

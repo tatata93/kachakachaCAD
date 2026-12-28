@@ -6,7 +6,9 @@
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepClass_FaceClassifier.hxx>
+#include <BRepClass_FaceExplorer.hxx>
 #include <BRep_Tool.hxx>
+#include <ElSLib.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Precision.hxx>
 #include <Standard_Failure.hxx>
@@ -16,6 +18,7 @@
 #include <TopoDS_Shape.hxx>
 #include <gp_Pln.hxx>
 #include <gp_Pnt2d.hxx>
+#include <gp_Torus.hxx>
 
 #include <algorithm>
 #include <array>
@@ -175,7 +178,133 @@ bool Subdivide(const MeshTriangle& triangle, const Insertions& insertions, std::
     return true;
 }
 
+Vector3 StlPosition(const Vector3& point)
+{
+    const auto p = Rounded(point);
+    return {p[0], p[1], p[2]};
+}
+
+struct Ring {
+    Vector3 center, axis;
+    double major, minor;
+
+    explicit Ring(const gp_Torus& surface)
+    {
+        const auto origin = surface.Location();
+        const auto direction = surface.Axis().Direction();
+        center = {origin.X(), origin.Y(), origin.Z()};
+        axis = {direction.X(), direction.Y(), direction.Z()};
+        major = surface.MajorRadius();
+        minor = surface.MinorRadius();
+    }
+
+    double Error(Vector3 point) const
+    {
+        const auto relative = point - center;
+        const auto axial = Dot(axis, relative);
+        const auto radial = (relative - axis * axial).Length() - major;
+        return std::abs(std::sqrt(axial * axial + radial * radial) - minor);
+    }
+
+    Vector3 Project(Vector3 point) const
+    {
+        const auto d = point - center;
+        const auto foot = center + Normalized(d - axis * Dot(axis, d)) * major;
+        return foot + Normalized(point - foot) * minor;
+    }
+};
+
+bool FitsSplit(const Ring& ring, Vector3 a, Vector3 b, Vector3 c, Vector3 p, double deflection)
+{
+    const auto normal = Cross(b - a, c - a);
+    return Dot(Cross(p - a, c - a), normal) > 0. && Dot(Cross(b - p, c - p), normal) > 0.
+        && ring.Error((c + p) * .5) <= deflection
+        && ring.Error((a + c + p) * (1. / 3.)) <= deflection
+        && ring.Error((b + c + p) * (1. / 3.)) <= deflection;
+}
+
+void RefineRing(const TopoDS_Face& face, const gp_Torus& torus, const modeling::ShapeMesh& mesh,
+    std::size_t begin, std::size_t end, double deflection, std::map<std::size_t, Insertions>& insertions)
+{
+    const Ring ring(torus);
+    if (!(ring.major > ring.minor && ring.minor > deflection)) return;
+    // Measure after the binary writer's float conversion. Only a shared
+    // diagonal may be changed; in particular, do not move either end ring.
+    std::map<StlEdge, std::vector<EdgeUse>> candidates;
+    for (auto index = begin; index < end; ++index) {
+        const auto& t = mesh.triangles[index];
+        std::array<Vector3, 3> p;
+        for (std::size_t k = 0; k < 3; ++k) p[k] = StlPosition(t.points[k]);
+        for (std::size_t side = 0; side < 3; ++side) {
+            const auto j = (side + 1) % 3;
+            if (ring.Error((p[side] + p[j]) * .5) <= deflection) continue;
+            const auto a = Rounded(p[side]), b = Rounded(p[j]);
+            candidates[{std::min(a, b), std::max(a, b)}].push_back({index, side, t.faceIndex, a < b});
+        }
+    }
+    if (candidates.empty()) return;
+    BRepClass_FaceExplorer boundary(face);
+    boundary.SetUseBndBox(false);
+    const BRepAdaptor_Surface surface(face);
+    for (const auto& [edge, uses] : candidates) {
+        if (!HasOppositeUses(uses)) continue;
+        const auto& u = uses[0];
+        const auto& v = uses[1];
+        if (u.triangle == v.triangle || insertions.contains(u.triangle) || insertions.contains(v.triangle)) continue;
+        const auto& first = mesh.triangles[u.triangle].points;
+        const auto& second = mesh.triangles[v.triangle].points;
+        if (first[u.side] != second[(v.side + 1) % 3] || first[(u.side + 1) % 3] != second[v.side]) continue;
+        const auto a = StlPosition(first[u.side]), b = StlPosition(first[(u.side + 1) % 3]);
+        if (ring.Error(a) > deflection || ring.Error(b) > deflection) continue;
+        const auto onRing = ring.Project((a + b) * .5);
+        const auto p = StlPosition(onRing);
+        if (ring.Error(p) > deflection || ring.Error((p + a) * .5) > deflection
+            || ring.Error((p + b) * .5) > deflection
+            || !FitsSplit(ring, a, b, StlPosition(first[(u.side + 2) % 3]), p, deflection)
+            || !FitsSplit(ring, b, a, StlPosition(second[(v.side + 2) % 3]), p, deflection)) continue;
+        double s, t;
+        ElSLib::Parameters(torus, gp_Pnt(onRing.x, onRing.y, onRing.z), s, t);
+        constexpr double turn = 2. * geometry::kPi;
+        s += turn * std::round(((surface.FirstUParameter() + surface.LastUParameter()) * .5 - s) / turn);
+        t += turn * std::round(((surface.FirstVParameter() + surface.LastVParameter()) * .5 - t) / turn);
+        if (BRepClass_FaceClassifier(boundary, gp_Pnt2d(s, t), Precision::PConfusion()).State() != TopAbs_IN) continue;
+        insertions[u.triangle][u.side] = insertions[v.triangle][v.side] = p;
+    }
+}
+
 } // namespace
+
+modeling::ShapeMesh RefineStlTorusChords(const TopoDS_Shape& shape, const modeling::ShapeMesh& mesh,
+    double deflection, const std::vector<std::size_t>& internalFaces)
+try {
+    if (!(deflection > 0.)) return {};
+    std::map<std::size_t, Insertions> insertions;
+    std::size_t index = 0;
+    for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next(), ++index) {
+        if (std::binary_search(internalFaces.begin(), internalFaces.end(), index)) continue;
+        const auto face = TopoDS::Face(it.Current());
+        const BRepAdaptor_Surface surface(face, false);
+        if (surface.GetType() != GeomAbs_Torus) continue;
+        // CollectTriangles emits consecutive triangles per face.
+        const auto start = std::lower_bound(mesh.triangles.begin(), mesh.triangles.end(), index,
+            [](const auto& triangle, auto id) { return triangle.faceIndex < id; });
+        const auto finish = std::find_if(start, mesh.triangles.end(),
+            [index](const auto& triangle) { return triangle.faceIndex != index; });
+        RefineRing(face, surface.Torus(), mesh, start - mesh.triangles.begin(),
+            finish - mesh.triangles.begin(), deflection, insertions);
+    }
+    if (insertions.empty()) return {};
+    modeling::ShapeMesh result;
+    result.triangles.reserve(mesh.triangles.size() + insertions.size());
+    auto next = insertions.begin();
+    for (std::size_t i = 0; i < mesh.triangles.size(); ++i) {
+        if (next == insertions.end() || next->first != i) result.triangles.push_back(mesh.triangles[i]);
+        else if (!Subdivide(mesh.triangles[i], (next++)->second, result.triangles)) return {};
+    }
+    return result;
+} catch (const Standard_Failure&) {
+    return {};
+}
 
 modeling::ShapeMesh RepairStlCurvedDiagonals(const TopoDS_Shape& shape, const modeling::ShapeMesh& mesh,
     double deflection, const std::vector<std::size_t>& internalFaces)

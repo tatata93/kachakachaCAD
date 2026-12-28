@@ -1123,10 +1123,22 @@ Result<std::string> WriteStl(const std::vector<KernelShapeHandle>& handles, doub
         const auto mesh=BuildShapeMesh(handle,deflection);
         if(!mesh.HasValue())return Result<std::string>::Failure(mesh.Diagnostics());
         if(mesh.Value().triangles.empty())return Result<std::string>::Failure(base::MakeError("EXP-P002","線や点はSTLにできません。","STEPかKCDを選ぶか、対象を外してください。"));
-        auto triangles=StlTriangles(mesh.Value(), internalFaces);
+        std::vector<StlTriangle> triangles;
+#ifdef KACHACAD_V2_WITH_OCCT
+        if (requireClosed) {
+            const auto refined = detail::RefineStlTorusChords(shape, mesh.Value(), deflection, internalFaces);
+            if (!refined.triangles.empty()) triangles = StlTriangles(refined, internalFaces);
+        }
+#endif
+        const bool usedRefinement = !triangles.empty();
+        if (!usedRefinement) triangles = StlTriangles(mesh.Value(), internalFaces);
         const bool collectContacts = requireClosed && handles.size() > 1 && warnings.empty();
         StlVertices partVertices;
         auto problem=requireClosed?ClosedStlProblem(triangles, collectContacts ? &partVertices : nullptr):std::string();
+        if (usedRefinement && !problem.empty()) {
+            triangles = StlTriangles(mesh.Value(), internalFaces);
+            problem = ClosedStlProblem(triangles, collectContacts ? &partVertices : nullptr);
+        }
 #ifdef KACHACAD_V2_WITH_OCCT
         if(!problem.empty()) {
             auto candidate = RetryClosedStl(handle, deflection, internalFaces);

@@ -6,6 +6,7 @@
 #include "kachakacha/base/Ids.h"
 #include "kachakacha/base/TestHarness.h"
 #include "kachakacha/geometry/CurveIntersection.h"
+#include "kachakacha/modeling/SpurGear.h"
 
 #include <algorithm>
 #include <cmath>
@@ -327,6 +328,56 @@ KACHA_V2_TEST(profile_region, coincident_multi_segment_wires_remain_separate)
     Require(regions.size() == 2, "重なった閉ポリラインを別々に選べる");
     Require(app::ProfileRegionEntityIds(regions[0]) != app::ProfileRegionEntityIds(regions[1]),
         "輪郭の出所を混ぜない");
+}
+
+KACHA_V2_TEST(profile_region, a_coincident_segment_does_not_hide_a_divider_on_the_same_wire)
+{
+    for (bool reverse : {false, true}) {
+        Bench bench;
+        const auto outer = bench.ClosedWireRectangle(0, 0, 10, 10);
+        const auto other = bench.Line({2, 0, 0}, {8, 0, 0});
+        bench.Line({4, -1, 0}, {4, 11, 0});
+        bench.scene.curves.back().entityId = other;
+        if (reverse) std::reverse(bench.scene.curves.begin(), bench.scene.curves.end());
+        const auto regions = app::DetectProfileRegions(bench.scene, GeometryTolerance::Default());
+        Require(regions.size() == 2 && std::abs(regions[0].areaMm2 - 40) < 1e-6
+            && std::abs(regions[1].areaMm2 - 60) < 1e-6,
+            "同じ相手ワイヤーに重複辺があっても交差する別区間で分割する");
+        const auto selected = app::DetectProfileRegions(bench.scene, {outer}, GeometryTolerance::Default());
+        Require(selected.size() == 1 && std::abs(selected[0].areaMm2 - 100) < 1e-6,
+            "相手を除いた再計算では外周を分割しない");
+    }
+}
+
+KACHA_V2_TEST(profile_region, dense_tooth_arcs_keep_an_independent_bore)
+{
+    for (double module : {0.1, 0.2, 0.5, 1.0, 2.0}) {
+        for (int teeth : {18, 24, 40, 64, 100}) {
+            Bench bench;
+            const modeling::WorkPlaneFrame frame{{11, -7, 5}, {1, 0, 0}, {0, .8, .6}, {0, -.6, .8}};
+            const auto gear = modeling::MakeSpurGear({module, teeth, .6, .6}, frame);
+            Require(gear.error.empty() && gear.bore.size() == 1, "軸穴付き歯形が作れる");
+            const auto add = [&](const auto& segments) {
+                const auto entity = bench.ids.NextTyped<IdKind::Entity>();
+                for (const auto& curve : segments)
+                    bench.scene.curves.push_back({entity, bench.ids.NextTyped<IdKind::Segment>(), curve});
+                return entity;
+            };
+            const auto rim = add(gear.outline);
+            const auto bore = add(gear.bore);
+            const auto regions = app::DetectProfileRegions(bench.scene, GeometryTolerance::Default());
+            Require(regions.size() == 1 && regions.front().holes.size() == 1, "歯先と軸穴を交差としない");
+            const auto& region = regions.front();
+            Require(region.outer.segments.size() == gear.outline.size()
+                && region.holes[0].segments.size() == 1
+                && region.holes[0].segments[0].Kind() == geometry::CurveKind::Circle
+                && app::ProfileRegionEntityIds(region) == std::vector<base::EntityId>{rim, bore},
+                "外周の全区間、軸穴の円と両方の出所を保持する");
+            Require(!app::ProfileRegionContains(region, frame.origin, 1e-6)
+                && app::ProfileRegionContains(region, frame.PointAt(.5, 0), 1e-6),
+                "穴の中心は空隙、穴と歯底の間は材料");
+        }
+    }
 }
 
 KACHA_V2_TEST(profile_region, disjoint_curved_profiles_preserve_small_holed_region)

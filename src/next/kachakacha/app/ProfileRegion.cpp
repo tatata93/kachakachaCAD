@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <map>
 #include <numeric>
 #include <optional>
 
@@ -183,45 +182,37 @@ geometry::Point2 ProjectPoint(const Vector3& point, const geometry::PlanarFrame&
     return {Dot(local, frame.uDirection), Dot(local, frame.vDirection)};
 }
 
-bool CoincidentWire(const std::vector<SnapCurve>& component,
-    const std::vector<SnapCurve>& curves, base::EntityId id, double eps)
-{
-    for (const auto& other : curves) {
-        if (other.entityId != id) continue;
-        const bool contained = std::any_of(component.begin(), component.end(), [&](const auto& c) {
-            for (double t : {0.0, 0.25, 0.5, 0.75, 1.0})
-                if (c.segment.ClosestPoint(other.segment.Evaluate(t)).distance > eps) return false;
-            return true;
-        });
-        if (!contained) return false;
-    }
-    return true;
-}
-
 bool InteractsWithOtherWires(const std::vector<SnapCurve>& component,
     const std::vector<SnapCurve>& curves, const std::vector<geometry::Bounds3>& bounds,
     const geometry::GeometryTolerance& tolerance)
 {
-    std::map<base::EntityId, bool> coincident;
+    // ClosedLoops builds each component from a single owner. Containment of
+    // another segment depends on this whole component, not the current edge.
+    // Keep the result local to this call, and distinct even for unassigned IDs.
+    struct Candidate {
+        std::size_t index;
+        std::optional<bool> contained;
+    };
+    std::vector<Candidate> candidates;
+    for (std::size_t i = 0; i < curves.size(); ++i) {
+        if (curves[i].entityId != component.front().entityId) candidates.push_back({i, {}});
+    }
+    if (candidates.empty()) return false;
     for (const auto& own : component) {
         const auto ownBounds = geometry::detail::CurveControlBounds(own.segment);
-        for (std::size_t index = 0; index < curves.size(); ++index) {
-            const auto& other = curves[index];
-            if (own.entityId == other.entityId) continue;
-            if (!geometry::detail::BoundsMayTouch(ownBounds, bounds[index],
+        for (auto& candidate : candidates) {
+            const auto& other = curves[candidate.index];
+            if (!geometry::detail::BoundsMayTouch(ownBounds, bounds[candidate.index],
                     tolerance.interactiveJoinMm)) continue;
-            auto [at, inserted] = coincident.try_emplace(other.entityId, false);
-            if (inserted) at->second = CoincidentWire(component, curves,
-                other.entityId, tolerance.modelLinearMm);
-            if (at->second) continue;
-            // Coincident copies remain independently selectable, as before.
-            const bool same = std::any_of(component.begin(), component.end(), [&](const auto& c) {
-                for (double t : {0.0, 0.25, 0.5, 0.75, 1.0})
-                    if (c.segment.ClosestPoint(other.segment.Evaluate(t)).distance
-                        > tolerance.modelLinearMm) return false;
-                return true;
-            });
-            if (same) continue;
+            if (!candidate.contained.has_value()) {
+                candidate.contained = std::any_of(component.begin(), component.end(), [&](const auto& c) {
+                    for (double t : {0.0, 0.25, 0.5, 0.75, 1.0})
+                        if (c.segment.ClosestPoint(other.segment.Evaluate(t)).distance
+                            > tolerance.modelLinearMm) return false;
+                    return true;
+                });
+            }
+            if (*candidate.contained) continue;
             if (EndpointsTouch(own, other, tolerance.interactiveJoinMm)) return true;
             const auto hits = geometry::IntersectCurves(own.segment, other.segment, tolerance);
             // A single endpoint contact doesn't divide a closed wire.

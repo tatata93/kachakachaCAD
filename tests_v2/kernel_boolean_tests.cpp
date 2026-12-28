@@ -361,6 +361,41 @@ void SamePanelResult(const TopoDS_Shape& serial, const TopoDS_Shape& concurrent)
 }
 }
 
+KACHA_V2_TEST(kernel_boolean, knot_intersection_validates_both_operands_and_preserves_the_old_path)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto panel = TestPanel(false, 0, 64, 0);
+    const auto band = kernel::StoreShape(panel);
+    const auto block = Box(30, 1, 34, 3, .5, 1);
+    TopoDS_Shape other;
+    Require(kernel::LookupShape(block, other), "crossing box");
+    const auto p = SavedPanel(panel), b = SavedPanel(other);
+    const gp_Pnt witness(30, 1, .5);
+    for (bool reverse : {false, true}) {
+        const auto& a = reverse ? other : static_cast<const TopoDS_Shape&>(panel);
+        const auto& z = reverse ? static_cast<const TopoDS_Shape&>(panel) : other;
+        const auto result = kernel::detail::RetryKnotCommon(a, z, witness, 1.e-6);
+        Require(!result.IsNull() && result.ShapeType() == TopAbs_SOLID, "one validated common cell");
+        GProp_GProps mass;
+        BRepGProp::VolumeProperties(result, mass, 1.e-8, true);
+        RequireNear(mass.Mass(), 4., 1.e-7, "four ramp intervals, 2 mm wide, .5 mm mean height");
+    }
+    Require(kernel::detail::RetryKnotCommon(panel, other, gp_Pnt(0, 0, 0), 1.e-6).IsNull(),
+        "a result missing the original overlap witness is unsafe");
+    Require(kernel::detail::RetryKnotCommon(panel, panel, witness, 1.e-6).IsNull(), "no retry for two dense operands");
+    RequireEqual(SavedPanel(panel), p, "panel stays intact");
+    RequireEqual(SavedPanel(other), b, "block stays intact");
+    const auto crossing = Box(31, 1, 32, 3, .5, 1);
+    bool used = true;
+    const auto ordinary = kernel::detail::BuildPanelIntersection(block, crossing, 1.e-6, used);
+    Require(ordinary.HasValue() && !used, "ordinary intersections never opt into new history");
+    RequireNear(ordinary.Value().volumeMm3, 2., 1.e-7, "unchanged box common");
+    used = true;
+    const auto missing = kernel::detail::BuildPanelIntersection({}, crossing, 1.e-6, used);
+    Require(!missing.HasValue() && !used, "failed call clears recovery flag");
+    for (auto handle : {band, block, crossing, ordinary.Value().handle}) kernel::ReleaseShape(handle);
+}
+
 namespace {
 // Two cubic panels meeting along z = -u^2. They are tangent at u=0,
 // with opposite cross slopes away from that end. No saved model required.

@@ -10,6 +10,7 @@
 #include <BRepBndLib.hxx>
 #include <Bnd_Box.hxx>
 #include <BRepCheck_Analyzer.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
 #include <BRepGProp.hxx>
 #include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRep_Tool.hxx>
@@ -27,6 +28,8 @@
 #include <TopoDS_Vertex.hxx>
 #include <TopoDS_Shape.hxx>
 #include <NCollection_List.hxx>
+#include <NCollection_IndexedMap.hxx>
+#include <TopTools_ShapeMapHasher.hxx>
 #include <gp_Trsf.hxx>
 #include <algorithm>
 #include <cmath>
@@ -66,6 +69,18 @@ Panel Classify(const TopoDS_Shape& solid)
         if (patches > 1024) return Panel::Other;
     }
     return dense ? Panel::Composite : (ruled ? Panel::Folded : Panel::Other);
+}
+
+// Split only the private copy, and only at existing continuity breaks.
+TopoDS_Shape DividePanel(const TopoDS_Shape& panel)
+{
+    ShapeUpgrade_ShapeDivideContinuity split(panel);
+    split.SetSurfaceCriterion(GeomAbs_C1);
+    split.SetPCurveCriterion(GeomAbs_C1);
+    split.SetBoundaryCriterion(GeomAbs_C1);
+    split.SetTolerance(precision);
+    if (!split.Perform()) return {};
+    return split.Result();
 }
 
 bool Compatible(Panel a, Panel b)
@@ -112,15 +127,7 @@ TopoDS_Shape Prepare(const TopoDS_Shape& solid, Panel type, const gp_Trsf& scale
     double originalVolume, double epsilon)
 {
     auto shape = BRepBuilderAPI_Copy(solid, true, false).Shape();
-    if (type == Panel::Composite) {
-        ShapeUpgrade_ShapeDivideContinuity split(shape);
-        split.SetSurfaceCriterion(GeomAbs_C1);
-        split.SetPCurveCriterion(GeomAbs_C1);
-        split.SetBoundaryCriterion(GeomAbs_C1);
-        split.SetTolerance(precision);
-        if (!split.Perform()) return {};
-        shape = split.Result();
-    }
+    if (type == Panel::Composite) shape = DividePanel(shape);
     if (shape.IsNull() || UnwrapSingleSolid(shape).ShapeType() != TopAbs_SOLID
         || !(std::abs(ClosedVolume(shape) - originalVolume) <= epsilon)) return {};
     const auto large = BRepBuilderAPI_Transform(shape, scale, true).Shape();
@@ -172,6 +179,59 @@ TopoDS_Shape ElevatePatches(const TopoDS_Shape& shape)
     return copy;
 }
 } // namespace
+
+TopoDS_Shape RetryKnotCommon(const TopoDS_Shape& a, const TopoDS_Shape& b,
+    const gp_Pnt& witness, double toleranceMm)
+{
+    try {
+        auto first = UnwrapSingleSolid(a), second = UnwrapSingleSolid(b);
+        if (first.ShapeType() != TopAbs_SOLID || second.ShapeType() != TopAbs_SOLID) return {};
+        const bool firstPanel = Classify(first) == Panel::Composite;
+        if (firstPanel == (Classify(second) == Panel::Composite)) return {};
+        // Always intersect in the same order, regardless of pick order.
+        if (firstPanel) std::swap(first, second);
+        const auto other = BRepBuilderAPI_Copy(first, true, false).Shape();
+        const auto panel = BRepBuilderAPI_Copy(second, true, false).Shape();
+        const auto divided = DividePanel(panel);
+        if (divided.IsNull() || UnwrapSingleSolid(divided).ShapeType() != TopAbs_SOLID
+            || !BRepCheck_Analyzer(divided, true, false, true).IsValid()) return {};
+        const double volume = ClosedVolume(panel);
+        if (!(volume > 0 && std::abs(ClosedVolume(divided) - volume) <= std::max(1.e-7, volume * 1.e-8))) return {};
+
+        NCollection_List<TopoDS_Shape> arguments, tools;
+        arguments.Append(other);
+        tools.Append(divided);
+        BRepAlgoAPI_Common op;
+        op.SetArguments(arguments);
+        op.SetTools(tools);
+        op.SetNonDestructive(true);
+        op.Build();
+        if (!op.IsDone() || op.HasErrors() || op.HasWarnings() || op.Shape().IsNull()) return {};
+        const auto result = UnwrapSingleSolid(op.Shape());
+        if (result.ShapeType() != TopAbs_SOLID || !BRepCheck_Analyzer(result, true, false, true).IsValid()) return {};
+
+        // The edge sample that contradicted an empty Common must still be on
+        // the boundary. Reject any result vertex outside either original.
+        const double tol = std::max(toleranceMm, precision);
+        if (BRepClass3d_SolidClassifier(result, witness, tol).State() != TopAbs_ON) return {};
+        BRepClass3d_SolidClassifier x(other), y(panel);
+        NCollection_IndexedMap<TopoDS_Shape, TopTools_ShapeMapHasher> vertices;
+        TopExp::MapShapes(result, TopAbs_VERTEX, vertices);
+        if (vertices.IsEmpty()) return {};
+        for (const auto& vertex : vertices) {
+            const auto p = BRep_Tool::Pnt(TopoDS::Vertex(vertex));
+            for (auto* classifier : {&x, &y}) {
+                classifier->Perform(p, tol);
+                if (classifier->State() != TopAbs_IN && classifier->State() != TopAbs_ON) return {};
+            }
+        }
+        return result;
+    } catch (const Standard_Failure&) {
+        return {};
+    } catch (const std::exception&) {
+        return {};
+    }
+}
 
 bool IsRuledCutPair(const TopoDS_Shape& stock, const TopoDS_Shape& tool)
 {

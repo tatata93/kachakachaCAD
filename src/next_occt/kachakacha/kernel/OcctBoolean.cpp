@@ -86,7 +86,8 @@ gp_Pnt IntersectionReference(const TopoDS_Shape& shape)
 // cell and an empty native Common without an error flag.
 enum class OverlapEvidence { DisjointBounds, Inconclusive, InteriorPoint };
 
-OverlapEvidence CheckOverlap(const TopoDS_Shape& first,const TopoDS_Shape& second,double toleranceMm)
+OverlapEvidence CheckOverlap(const TopoDS_Shape& first,const TopoDS_Shape& second,double toleranceMm,
+    gp_Pnt* witness = nullptr)
 {
     Bnd_Box a,b;BRepBndLib::Add(first,a,false);BRepBndLib::Add(second,b,false);
     const double tolerance=std::max(toleranceMm,1e-7);
@@ -116,7 +117,10 @@ OverlapEvidence CheckOverlap(const TopoDS_Shape& first,const TopoDS_Shape& secon
                 otherClassifier.Perform(point,tolerance);
                 if(otherClassifier.State()!=TopAbs_IN)continue;
                 sourceClassifier.Perform(point,tolerance);
-                if(sourceClassifier.State()==TopAbs_ON)return OverlapEvidence::InteriorPoint;
+                if (sourceClassifier.State() == TopAbs_ON) {
+                    if (witness) *witness = point;
+                    return OverlapEvidence::InteriorPoint;
+                }
             }
         }
     }
@@ -326,7 +330,7 @@ struct PanelRecovery {
 
 static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
     KernelShapeHandle first, KernelShapeHandle second, double toleranceMm, PanelRecovery* recovery,
-    bool* contradictoryCut = nullptr)
+    bool* contradictoryCut = nullptr, bool* usedKnots = nullptr)
 {
     using Out = Result<BooleanBuildResult>;
     TopoDS_Shape base;
@@ -370,14 +374,25 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
                 "足し引きの結果の体積が入力と矛盾するため、変更しませんでした。",
                 "接合部の隙間・重なり・自己交差を確認してください。"));
         }
+        bool retried = false;
         if (after <= 0.0) {
-            if(operation==BooleanOperation::Intersection
-                &&CheckOverlap(base,other,toleranceMm)==OverlapEvidence::InteriorPoint)
-                return Out::Failure(MakeError(kBooleanFailed,
-                    "重なりの検査と演算結果が一致しないため、変更しませんでした。",
-                    "入力部品は保持しています。重なりがないと断定できないため、空の結果を採用しません。"));
-            // 引き切った・重ならないものを交差させた。消えた部品を持ち続けない。
-            return Out::Failure(NothingLeft(operation));
+            gp_Pnt witness;
+            if (!common || CheckOverlap(base, other, toleranceMm, &witness) != OverlapEvidence::InteriorPoint)
+                return Out::Failure(NothingLeft(operation));
+            if (usedKnots && after == 0 && !TopExp_Explorer(made, TopAbs_SOLID).More()) {
+                auto candidate = detail::RetryKnotCommon(base, other, witness, toleranceMm);
+                if (!candidate.IsNull()) {
+                    const double volume = VolumeOf(candidate, IntersectionReference(candidate));
+                    if (volume > volumeTolerance && volume <= std::min(before, added) + volumeTolerance) {
+                        made = candidate;
+                        after = volume;
+                        retried = true;
+                    }
+                }
+            }
+            if (!retried) return Out::Failure(MakeError(kBooleanFailed,
+                "重なりの検査と演算結果が一致しないため、変更しませんでした。",
+                "入力部品は保持しています。重なりがないと断定できないため、空の結果を採用しません。"));
         }
         if(operation==BooleanOperation::Union&&!ConnectedUnion(made))
             return Out::Failure(DisconnectedAddition());
@@ -427,6 +442,7 @@ static Result<BooleanBuildResult> BuildSingle(BooleanOperation operation,
         }
         built.volumeMm3 = after;
         built.previousVolumeMm3 = before;
+        if (usedKnots) *usedKnots = retried;
         return Out::Success(built);
     } catch (const Standard_Failure& failure) {
         return Out::Failure(MakeError(kBooleanFailed,
@@ -591,6 +607,17 @@ Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
 }
 
 #endif // KACHACAD_V2_WITH_OCCT
+
+Result<BooleanBuildResult> detail::BuildPanelIntersection(KernelShapeHandle first,
+    KernelShapeHandle second, double toleranceMm, bool& usedKnots)
+{
+    usedKnots = false;
+#ifdef KACHACAD_V2_WITH_OCCT
+    return BuildSingle(BooleanOperation::Intersection, first, second, toleranceMm, nullptr, nullptr, &usedKnots);
+#else
+    return BuildBoolean(BooleanOperation::Intersection, first, second, toleranceMm);
+#endif
+}
 
 Result<BooleanBuildResult> detail::BuildPanelCuts(KernelShapeHandle stock,
     const std::vector<KernelShapeHandle>& tools, double toleranceMm, bool& usedRecovery, bool* usedSeam)

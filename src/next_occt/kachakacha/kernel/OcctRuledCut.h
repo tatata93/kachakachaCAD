@@ -1,6 +1,10 @@
 #pragma once
 #include "kachakacha/kernel/OcctBoolean.h"
 namespace kachakacha::v2::kernel::detail {
+// New intersection previews and histories that explicitly require this retry.
+[[nodiscard]] base::Result<BooleanBuildResult> BuildPanelIntersection(
+    modeling::KernelShapeHandle first, modeling::KernelShapeHandle second,
+    double toleranceMm, bool& usedKnots);
 // Explicitly opted-in history only. Legacy callers use BuildBooleans.
 [[nodiscard]] base::Result<BooleanBuildResult> BuildPanelCuts(
     modeling::KernelShapeHandle stock, const std::vector<modeling::KernelShapeHandle>& tools,
@@ -8,7 +12,10 @@ namespace kachakacha::v2::kernel::detail {
 }
 #ifdef KACHACAD_V2_WITH_OCCT
 #include <TopoDS_Shape.hxx>
+class gp_Pnt;
 namespace kachakacha::v2::kernel::detail {
+[[nodiscard]] TopoDS_Shape RetryKnotCommon(const TopoDS_Shape& a, const TopoDS_Shape& b,
+    const gp_Pnt& witness, double toleranceMm);
 // A scheduling hint only. Never used to establish actual interference.
 [[nodiscard]] bool IsRuledCutPair(const TopoDS_Shape& stock, const TopoDS_Shape& tool);
 // Single tool only, explicitly versioned separately from ruled band cuts.

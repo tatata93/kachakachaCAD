@@ -49,6 +49,63 @@
 
 namespace kachakacha::v2::selftest {
 namespace {
+bool ExplicitPlanarLoops(V2MainWindow& w)
+{
+    w.RunCommand("file.new");
+    app::SurfaceInputState input;
+    input.method = modeling::GuideSurfaceMethod::PlanarBoundary;
+    auto& wires = input.boundaries;
+    for (double r : {4., 2.}) {
+        const geometry::Vector3 points[]{{-r,-r,0},{r,-r,0},{r,r,0},{-r,r,0}};
+        for (int i = 0; i < 4; ++i) {
+            const auto edge = geometry::CurveSegment::MakeLine(points[i], points[(i+1)%4]);
+            if (!edge.HasValue()) return false;
+            const auto id = w.AddPlainWire({edge.Value()}, "窓枠の辺", false);
+            if (id.IsNil()) return false;
+            wires.push_back(id);
+        }
+    }
+    auto& doc = w.Session().GetDocument();
+    if (!doc.Run(document::SetVisibilityCommand({wires[0], wires[5]}, domain::Visibility::Hidden)).committed)
+        return false;
+    w.RunCommand("edit.undo");
+    w.RunCommand("edit.redo");
+    w.Viewport().SetSelection(app::SelectionSet{wires});
+    const auto revision = doc.Revision();
+    if (!Explain("Hidden edges stay out of the picking scene", w.Session().Scene().curves.size() == 6))
+        return false;
+    const auto full = w.SurfaceTableFromInput(input);
+    if (!Explain("Explicit input includes both complete loops",
+            full.HasValue() && full.Value().rows.size() == 2)) return false;
+    const auto& rows = full.Value().rows;
+    if (!Explain("Frame and aperture retain their original edges",
+            rows[0].role == modeling::ChainRole::OuterBoundary && rows[0].sourceWireIds.size() == 4
+            && rows[1].role == modeling::ChainRole::HoleBoundary && rows[1].sourceWireIds.size() == 4))
+        return false;
+    wires.pop_back();
+    if (!Explain("An incomplete opening must not become a filled plate",
+            !w.SurfaceTableFromInput(input).HasValue())) return false;
+    wires.resize(4);
+    const auto outer = w.SurfaceTableFromInput(input);
+    if (!Explain("Only the requested loop, no changes to visibility or document",
+        outer.HasValue() && outer.Value().rows.size() == 1 && doc.Revision() == revision
+        && w.Session().Scene().curves.size() == 6)) return false;
+    w.RunCommand("surface.create");
+    if (!w.SurfaceDock().ClickMethodCard(modeling::GuideSurfaceMethod::PlanarBoundary))
+        return false;
+    const auto text = w.SurfaceDock().SlotTextJa(modeling::ChainRole::BoundarySide);
+    const bool correct = w.SurfacePreviewShown() && text.contains(QStringLiteral("外周1・穴1"))
+        && w.Viewport().ToolPreviewFaceCount() > 0 && !w.Viewport().ToolPreview().empty();
+    const auto& roles = w.SurfaceInput();
+    const auto details = QStringLiteral("Frame preview=%1, slot=%2, selection=%3, status=%4, sections=%5 guides=%6 boundaries=%7 centers=%8")
+        .arg(w.SurfacePreviewShown()).arg(text)
+        .arg(w.Viewport().Selection().entityIds.size()).arg(w.StatusText())
+        .arg(roles.sections.size()).arg(roles.guides.size()).arg(roles.boundaries.size())
+        .arg(roles.centerlines.size());
+    w.HandleToolKey(Qt::Key_Escape, nullptr);
+    return Explain(details.toStdString().c_str(), correct && !w.Viewport().ToolPreviewFaceCount());
+}
+
 bool AccessibleTreeRows(V2MainWindow& window) {
     V2EntityTree tree(&window);tree.resize(230,700);tree.setColumnCount(2);tree.setColumnHidden(1,true);
     auto* root=new QTreeWidgetItem(&tree,{QStringLiteral("文書")});
@@ -873,6 +930,7 @@ std::vector<SelfTestCase> ExplorerUpdateCases(){return {{"HP-PERF-04 mesh displa
     {"HP-XP-GENERATED type folders preserve other outputs Undo and reload",GeneratedCategories},
     {"HP-XP-06 bulk categories preserve selection and Undo",Categories},
     {"HP-UX-TREE selected checkbox and small pointer motion preserve selection",SelectedVisibilityClicks},
+    {"HP-XP-PLANE explicit hidden frame edges and incomplete openings",ExplicitPlanarLoops},
     {"HP-XP-07 sibling buttons and hidden descendant preservation",GroupButtons},{"HP-XP-08 generated curve compaction preserves geometry",Compact},
     {"HP-XP-BOUNDARY smooth thickness curves preserve geometry and whole UI picks",SmoothBoundaryRuns},
     {"HP-XP-MIXED smooth curved spans keep neighboring straight segments editable",SmoothMixedWire},

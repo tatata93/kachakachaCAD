@@ -11,6 +11,7 @@
 #include "V2RevolveOutput.h"
 
 #include "V2SurfaceDock.h"
+#include "V2SurfaceInputCurves.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/GuideTableBuild.h"
@@ -22,6 +23,7 @@
 #include "kachakacha/app/SurfaceRoleAssist.h"
 #include "kachakacha/app/ToolFooter.h"
 #include "kachakacha/geometry/CurveSampling.h"
+#include "kachakacha/kernel/OcctTessellate.h"
 #include "kachakacha/modeling/GuideSurfaceTable.h"
 #include "kachakacha/modeling/SurfaceDeviationLimit.h"
 
@@ -85,9 +87,25 @@ kachakacha::v2::base::Result<kachakacha::v2::modeling::GuideTable> AddRegionBoun
 kachakacha::v2::base::Result<kachakacha::v2::modeling::GuideTable> AddPlanarRegions(
     kachakacha::v2::modeling::GuideTable table,
     const std::vector<kachakacha::v2::app::ProfileRegion>& regions,
-    const kachakacha::v2::document::Document& document)
+    const kachakacha::v2::document::Document& document,
+    const std::vector<kachakacha::v2::base::EntityId>* required)
 {
     using Out = kachakacha::v2::base::Result<kachakacha::v2::modeling::GuideTable>;
+    // 区画の内点を選んだ場合だけ、他の区画を意図的に除外できる。
+    if (required) {
+        using namespace kachakacha::v2;
+        std::unordered_set<base::EntityId> used;
+        for (const auto& region : regions)
+            for (const auto id : app::ProfileRegionEntityIds(region)) used.insert(id);
+        for (const auto id : *required) {
+            if (used.count(id)) continue;
+            const auto* entity = document.FindEntity(id);
+            const std::string name = entity ? entity->displayName : id.ToString();
+            return Out::Failure(base::MakeError("UI-R011",
+                "選んだ線の一部が閉じた輪郭に入りません。",
+                "「" + name + "」の端点と、外周や穴が同じ平面上で閉じているかを確認してください。"));
+        }
+    }
     for (const auto& region : regions) {
         auto added = AddRegionBoundary(std::move(table), region.outer, ChainRole::OuterBoundary, document);
         if (!added.HasValue()) return added;
@@ -129,6 +147,19 @@ kachakacha::v2::base::Result<kachakacha::v2::modeling::GuideTable> AddPlanarRegi
     return table;
 }
 
+void CountPlanarLoops(V2SurfaceDock::SlotNames& names, const V2SurfaceSnapshot& preview)
+{
+    const auto countLoops = [&names](const auto& table) {
+        if (table.method != GuideSurfaceMethod::PlanarBoundary) return;
+        for (const auto& row : table.rows) {
+            if (row.role == ChainRole::OuterBoundary) ++names.planarOuters;
+            if (row.role == ChainRole::HoleBoundary) ++names.planarHoles;
+        }
+    };
+    countLoops(preview.table);
+    for (const auto& part : preview.batch) countLoops(part.first);
+}
+
 } // namespace
 
 //! 選んだものから分かる事実。作り方を薦めるのに使う。
@@ -153,7 +184,7 @@ kachakacha::v2::app::SurfaceSelectionFacts V2MainWindow::SurfaceFactsNow() const
         wireIds.push_back(id);
     }
     const auto regions = kachakacha::v2::app::DetectProfileRegions(
-        session_->Scene(), wireIds, tolerance);
+        v2ui::SurfaceInputCurves(document, session_->Scene(), wireIds), tolerance);
     std::vector<kachakacha::v2::base::EntityId> used;
     for (const auto& region : regions) {
         ++facts.closedWires;
@@ -221,18 +252,15 @@ void V2MainWindow::RefreshSurfaceDock()
         return surfaceInput_.autoRoles ? kachakacha::v2::app::WireRoleOverrideOf(surfaceInput_, id)
                                        : kachakacha::v2::app::RoleOfEntry(surfaceInput_, id);
     };
-    for (const auto& id : kachakacha::v2::app::SurfaceSectionOrder(surfaceInput_)) {
-        names.sections.push_back(nameOf(id));
-        names.sectionRoles.push_back(roleOf(id));
-    }
-    for (const auto& id : surfaceInput_.guides) {
-        names.guides.push_back(nameOf(id));
-        names.guideRoles.push_back(roleOf(id));
-    }
-    for (const auto& id : surfaceInput_.centerlines) {
-        names.centerlines.push_back(nameOf(id));
-        names.centerlineRoles.push_back(roleOf(id));
-    }
+    const auto append = [&](const auto& ids, auto& titles, auto& roles) {
+        for (const auto& id : ids) {
+            titles.push_back(nameOf(id));
+            roles.push_back(roleOf(id));
+        }
+    };
+    append(kachakacha::v2::app::SurfaceSectionOrder(surfaceInput_), names.sections, names.sectionRoles);
+    append(surfaceInput_.guides, names.guides, names.guideRoles);
+    append(surfaceInput_.centerlines, names.centerlines, names.centerlineRoles);
     for (const auto& id : surfaceInput_.boundaries) {
         names.boundaryRoles.push_back(roleOf(id));
         const auto condition = kachakacha::v2::app::EdgeConditionOf(surfaceInput_, id);
@@ -254,6 +282,7 @@ void V2MainWindow::RefreshSurfaceDock()
     // 作り方の内訳。下見が出ないときも出す(曲線網の「こちらなら作れます」など)。
     QString solver = QString::fromStdString(surfaceSolverNote_);
     if (surfaceSnapshot_.has_value()) {
+        CountPlanarLoops(names, *surfaceSnapshot_);
         const auto request = kachakacha::v2::modeling::ToGuideSurfaceRequest(
             surfaceSnapshot_->table, session_->GetDocument().Snapshot().settings.tolerance);
         const auto note = request.HasValue()
@@ -325,6 +354,7 @@ void V2MainWindow::RefreshSurfacePreview()
     // **どれか 1 つでも作れなければ、下見を出さない**(半分だけ作れたことにしない)。
     std::optional<SurfaceSnapshot> snapshot;
     std::vector<std::vector<kachakacha::v2::geometry::Vector3>> lines;
+    std::vector<std::vector<kachakacha::v2::geometry::Vector3>> faces;
     auto tables = surfaceInput_.autoRoles ? surfaceRoles_.networkTables
         : std::vector<kachakacha::v2::modeling::GuideTable>{};
     for (auto& table : tables) table = WithReversedRows(std::move(table), surfaceInput_);
@@ -343,9 +373,25 @@ void V2MainWindow::RefreshSurfacePreview()
             v2ui::ReleaseSurfacePreview(snapshot);
             return;
         }
-        const auto preview = kachakacha::v2::app::SurfacePreviewLines(built->samples,
-            built->boundary);
-        lines.insert(lines.end(), preview.begin(), preview.end());
+        // 元の平面の標本格子は穴の中も通る。穴付きなら確定する面の縁と塗りを使う。
+        if (table.method == GuideSurfaceMethod::PlanarBoundary
+            && std::any_of(table.rows.begin(), table.rows.end(),
+                [](const auto& row) { return row.role == ChainRole::HoleBoundary; })) {
+            const auto mesh = kachakacha::v2::kernel::BuildShapeMesh(built->handle);
+            if (!mesh.HasValue() || mesh.Value().triangles.empty()) {
+                kachakacha::v2::kernel::ReleaseShape(built->handle);
+                v2ui::ReleaseSurfacePreview(snapshot);
+                return;
+            }
+            const auto& edges = mesh.Value().edges;
+            lines.insert(lines.end(), edges.begin(), edges.end());
+            for (const auto& t : mesh.Value().triangles)
+                faces.push_back({t.points[0], t.points[1], t.points[2]});
+        } else {
+            const auto preview = kachakacha::v2::app::SurfacePreviewLines(built->samples,
+                built->boundary);
+            lines.insert(lines.end(), preview.begin(), preview.end());
+        }
         if (!snapshot.has_value()) {
             snapshot = SurfaceSnapshot{table, *built, {}};
         } else {
@@ -369,7 +415,8 @@ void V2MainWindow::RefreshSurfacePreview()
         surfaceInput_.adoptedOrder = surfaceAdoptedSections_;
     }
     if (viewport_ != nullptr && surfaceSnapshot_.has_value()) {
-        viewport_->ShowToolPreview(lines);
+        viewport_->ShowToolPreview(std::move(lines));
+        if (!faces.empty()) viewport_->SetToolPreviewFaces(std::move(faces));
     }
 }
 
@@ -429,6 +476,18 @@ void V2MainWindow::RunSurfaceCreate()
 //! 作り方を変える。**入れたものは捨てない**(§11)。
 void V2MainWindow::ChooseSurfaceMethod(GuideSurfaceMethod method)
 {
+    // 二重の輪をおまかせが外周と通過線に振り分けることがある。
+    // 平面に切り替えたら自動で分けた線を境界として再判定し、手動の役割は保つ。
+    if (method == GuideSurfaceMethod::PlanarBoundary && surfaceInput_.autoRoles
+        && !surfaceInput_.slotChosenByUser && !surfaceRoles_.wires.empty()) {
+        kachakacha::v2::app::SurfaceMethodCandidate planar;
+        planar.method = method;
+        planar.wires = surfaceRoles_.wires;
+        for (auto& wire : planar.wires) {
+            if (!wire.fixedByUser) wire.role = kachakacha::v2::app::WireRoleChoice::Boundary;
+        }
+        surfaceInput_ = kachakacha::v2::app::WithCandidateRoles(surfaceInput_, planar);
+    }
     surfaceInput_.method = method;
     surfaceInput_.methodChosenByUser = true;
     // 人が作り方を決めた。おまかせは切る(入れた線はそのまま。「おまかせに戻す」で戻せる)。
@@ -558,14 +617,18 @@ V2MainWindow::SurfaceTableFromInput(
     table.fourEdgeStyle = input.fourEdgeStyle;
     table.offsetDistanceMm = input.offsetDistanceMm;
     if (input.method == GuideSurfaceMethod::PlanarBoundary) {
-        auto regions = kachakacha::v2::app::DetectProfileRegions(session_->Scene(),
-            input.boundaries,
-            session_->GetDocument().Snapshot().settings.tolerance);
-        kachakacha::v2::app::FilterProfileRegions(regions,
-            kachakacha::v2::app::SelectedProfileSeeds(viewport_->Selection()),
-            session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm);
+        using namespace kachakacha::v2;
+        const auto& document = session_->GetDocument();
+        const auto& tolerance = document.Snapshot().settings.tolerance;
+        const auto seeds = app::SelectedProfileSeeds(viewport_->Selection());
+        auto regions = seeds.empty()
+            ? app::DetectProfileRegions(v2ui::SurfaceInputCurves(document, session_->Scene(),
+                  input.boundaries), tolerance)
+            : app::DetectProfileRegions(session_->Scene(), input.boundaries, tolerance);
+        app::FilterProfileRegions(regions, seeds, tolerance.modelLinearMm);
         if (!regions.empty()) {
-            return AddPlanarRegions(std::move(table), regions, session_->GetDocument());
+            return AddPlanarRegions(std::move(table), regions, document,
+                seeds.empty() ? &input.boundaries : nullptr);
         }
     }
     const auto addRows = [&](ChainRole role,

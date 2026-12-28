@@ -8,6 +8,7 @@
 //! 決め方は core(app/SurfaceRoleAssist)。ここは場面の曲線を集めて渡し、欄・3D の色・棚を合わせる。
 
 #include "V2MainWindow.h"
+#include "V2SurfaceInputCurves.h"
 
 #include "V2SurfaceDock.h"
 #include "V2Viewport.h"
@@ -56,6 +57,7 @@ void V2MainWindow::ReclassifySurfaceRoles()
     std::sort(entries.begin(), entries.end(),
         [](const EntityId& l, const EntityId& r) { return l.ToString() < r.ToString(); });
     std::vector<kachakacha::v2::app::RoleWire> wires;
+    const auto selected = v2ui::SurfaceInputCurves(document, session_->Scene(), entries);
     for (const EntityId& id : entries) {
         const auto* entity = document.FindEntity(id);
         if (entity == nullptr || entity->kind != kachakacha::v2::domain::EntityKind::Wire) {
@@ -64,7 +66,7 @@ void V2MainWindow::ReclassifySurfaceRoles()
         kachakacha::v2::app::SelectionSet one;
         one.entityIds.push_back(id);
         kachakacha::v2::app::RoleWire wire{id,
-            kachakacha::v2::app::SelectedCurves(one, session_->Scene())};
+            kachakacha::v2::app::SelectedCurves(one, selected)};
         if (!wire.segments.empty()) {
             wires.push_back(std::move(wire));
         }

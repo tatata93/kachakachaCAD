@@ -431,6 +431,9 @@ void V2Viewport::DrawProfileRegions(QPainter& painter) const
         }
         const bool hovered = hoveredProfileRegion_ == index;
         const bool selected = ProfileRegionSelected(index);
+        // 非表示の外周を明示したとき、表示線だけの候補は穴を単独の面とみなす。
+        // 実際の面を下見中は塗りを重ねない。候補の縁・ホバー・クリックは保つ。
+        const bool previewed = profileRegionWiresFirst_ && !toolPreviewFaces_.empty() && selected;
         QColor ink = selected ? palette_.selected : palette_.preview;
         if (hovered) {
             ink = palette_.hover;
@@ -438,7 +441,7 @@ void V2Viewport::DrawProfileRegions(QPainter& painter) const
         QColor fill = ink;
         fill.setAlpha(hovered ? 82 : (selected ? 62 : 30));
         painter.setPen(QPen(ink, hovered ? 2.5 : 1.5, Qt::DashLine));
-        painter.setBrush(QBrush(fill));
+        painter.setBrush(previewed ? QBrush(Qt::NoBrush) : QBrush(fill));
         painter.drawPath(path);
     }
     painter.restore();

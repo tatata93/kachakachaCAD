@@ -453,6 +453,14 @@ void V2SurfaceDock::FillSlotRow(SlotRow& row,
                                                   : QStringLiteral("(選んでいません)"));
             return;
         }
+        if (row.key == ChainRole::BoundarySide && previewShown
+            && state.method == GuideSurfaceMethod::PlanarBoundary
+            && (shownNames_.planarHoles > 0 || shownNames_.planarOuters > 1)) {
+            row.value->setText(QStringLiteral("%1本 → 外周%2・穴%3")
+                .arg(static_cast<int>(view.count)).arg(shownNames_.planarOuters)
+                .arg(shownNames_.planarHoles));
+            return;
+        }
         if (row.key == ChainRole::BoundarySide
             && (state.method == GuideSurfaceMethod::PlanarBoundary
                 || state.method == GuideSurfaceMethod::BoundaryFill)

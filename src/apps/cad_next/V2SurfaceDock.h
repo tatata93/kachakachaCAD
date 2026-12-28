@@ -49,6 +49,8 @@ public:
         std::vector<kachakacha::v2::app::WireRoleChoice> guideRoles;
         std::vector<kachakacha::v2::app::WireRoleChoice> centerlineRoles;
         std::vector<kachakacha::v2::app::WireRoleChoice> boundaryRoles;
+        int planarOuters = 0;
+        int planarHoles = 0;
     };
 
     //! いまの入力を映す。作り方・役割・順序・状態を一度に書き直す。

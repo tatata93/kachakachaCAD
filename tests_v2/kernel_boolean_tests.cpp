@@ -360,6 +360,65 @@ void SamePanelResult(const TopoDS_Shape& serial, const TopoDS_Shape& concurrent)
 }
 }
 
+namespace {
+// Two cubic panels meeting along z = -u^2. They are tangent at u=0,
+// with opposite cross slopes away from that end. No saved model required.
+TopoDS_Shape SharedSeamPanel(double spread, double rise, bool rear, double thickness)
+{
+    using namespace kachakacha::v2;
+    NCollection_Array2<gp_Pnt> poles(1, 4, 1, 4);
+    for (int i = 0; i <= 3; ++i) {
+        const double u2 = i * (i - 1) / 6.;
+        for (int j = 0; j <= 3; ++j) {
+            const double v = rear ? j / 3. : (j - 3) / 3.;
+            poles(i + 1, j + 1) = gp_Pnt(i * 4., v * 9., -u2 * (rise + spread * std::abs(v)));
+        }
+    }
+    NCollection_Array1<double> knots(1, 2);
+    knots(1) = 0.; knots(2) = 1.;
+    NCollection_Array1<int> mults(1, 2);
+    mults(1) = mults(2) = 4;
+    const occ::handle<Geom_BSplineSurface> patch = new Geom_BSplineSurface(poles, knots, knots, mults, mults, 3, 3);
+    const auto source = kernel::StoreShape(BRepBuilderAPI_MakeFace(patch, 1.e-7).Face());
+    auto solid = kernel::ThickenSurface(source, thickness, fabrication::ThicknessPlacement::Inside, Tolerance());
+    kernel::ReleaseShape(source);
+    TopoDS_Shape result;
+    if (!solid.HasValue()) return {};
+    const bool found = kernel::LookupShape(solid.Value().handle, result);
+    kernel::ReleaseShape(solid.Value().handle);
+    return found ? result : TopoDS_Shape{};
+}
+}
+
+KACHA_V2_TEST(kernel_boolean, tangent_seam_preserves_operands_and_checks_the_removed_wedge)
+{
+    namespace kernel = kachakacha::v2::kernel;
+    const auto baseline = kernel::CachedShapeCount();
+    for (const double depth : {.25, .3, .6}) {
+        const auto a = SharedSeamPanel(1.5, 1., false, depth);
+        const auto b = SharedSeamPanel(1.5, 1., true, depth);
+        Require(!a.IsNull() && !b.IsNull(), "two solid panels");
+        const auto stock = kernel::StoreShape(a), tool = kernel::StoreShape(b);
+        const auto first = kernel::CaptureOutputShape(stock).Value();
+        const auto second = kernel::CaptureOutputShape(tool).Value();
+        bool ruled = false, seam = false;
+        const auto old = kernel::detail::BuildPanelCuts(stock, {tool}, 1.e-6, ruled);
+        const auto made = kernel::detail::BuildPanelCuts(stock, {tool}, 1.e-6, ruled, &seam);
+        Require(made.HasValue() && !ruled && seam == !old.HasValue(), "only record a necessary recovery");
+        const auto& cut = made.Value();
+        // First-order wedge volume: integral 12 * (1.5 / 9) u^2 du * depth^2.
+        const double delta = cut.previousVolumeMm3 - cut.volumeMm3;
+        Require(delta > .65 * depth * depth && delta < .68 * depth * depth, "actual wedge removed");
+        Require(first == kernel::CaptureOutputShape(stock).Value()
+            && second == kernel::CaptureOutputShape(tool).Value(), "original panels untouched");
+        if (old.HasValue()) kernel::ReleaseShape(old.Value().handle);
+        kernel::ReleaseShape(cut.handle);
+        kernel::ReleaseShape(stock);
+        kernel::ReleaseShape(tool);
+    }
+    Require(kernel::CachedShapeCount() == baseline, "no retained operands");
+}
+
 KACHA_V2_TEST(kernel_boolean, ordinary_panel_result_still_uses_the_legacy_history)
 {
     namespace kernel = kachakacha::v2::kernel;
@@ -368,9 +427,9 @@ KACHA_V2_TEST(kernel_boolean, ordinary_panel_result_still_uses_the_legacy_histor
     const auto original = kernel::CaptureOutputShape(stock).Value();
     const auto other = kernel::CaptureOutputShape(tool).Value();
     const auto legacy = kernel::BuildBooleans(BooleanOperation::Difference, stock, {tool}, 1.e-6);
-    bool used = true;
-    const auto preview = kernel::detail::BuildPanelCuts(stock, {tool}, 1.e-6, used);
-    Require(legacy.HasValue() && preview.HasValue() && !used, "ordinary cut keeps the old method");
+    bool used = true, seam = true;
+    const auto preview = kernel::detail::BuildPanelCuts(stock, {tool}, 1.e-6, used, &seam);
+    Require(legacy.HasValue() && preview.HasValue() && !used && !seam, "ordinary cut keeps the old method");
     Require(kernel::CaptureOutputShape(legacy.Value().handle).Value()
         == kernel::CaptureOutputShape(preview.Value().handle).Value(), "legacy replay matches preview");
     Require(original == kernel::CaptureOutputShape(stock).Value()

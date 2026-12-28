@@ -274,6 +274,38 @@ Result<std::vector<KernelShapeHandle>> BooleanSolidComponents(KernelShapeHandle 
     }
 }
 
+// The original operation must already have rejected a single cut. Recompute
+// from the two untouched operands, never from a partly cut or invalid shape.
+static std::optional<BooleanBuildResult> RecoverSeam(KernelShapeHandle target,
+    KernelShapeHandle cutter, double toleranceMm)
+{
+    TopoDS_Shape stock, tool;
+    if (!LookupShape(target, stock) || !LookupShape(cutter, tool)) return {};
+    try {
+        const auto reference = VolumeReference(stock);
+        const double before = VolumeOf(stock, reference), available = VolumeOf(tool, reference);
+        if (!(before > 0 && available > 0 && std::isfinite(before + available))
+            || CheckOverlap(stock, tool, toleranceMm) != OverlapEvidence::InteriorPoint) return {};
+        const double epsilon = std::max(std::pow(std::max(toleranceMm, 1.e-6), 3.), before * 1.e-7);
+        const auto result = detail::RetrySeamCut(stock, tool, before, available, epsilon, toleranceMm);
+        if (result.IsNull()) return {};
+        const double kept = VolumeOf(result, reference);
+        if (!(kept > epsilon && before - kept > epsilon && before - kept <= available + epsilon)
+            || CheckOverlap(tool, result, toleranceMm) == OverlapEvidence::InteriorPoint) return {};
+        const auto handle = StoreShape(result);
+        const auto checked = CheckSolidForExport(handle, toleranceMm);
+        if (!checked.HasValue() || !checked.Value().Ok()) {
+            ReleaseShape(handle);
+            return {};
+        }
+        return BooleanBuildResult{handle, kept, before};
+    } catch (const Standard_Failure&) {
+        return {};
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 struct PanelRecovery {
     bool parallel = false;
     bool used = false;
@@ -547,9 +579,10 @@ Result<BooleanBuildResult> BuildBooleans(BooleanOperation operation,
 #endif // KACHACAD_V2_WITH_OCCT
 
 Result<BooleanBuildResult> detail::BuildPanelCuts(KernelShapeHandle stock,
-    const std::vector<KernelShapeHandle>& tools, double toleranceMm, bool& usedRecovery)
+    const std::vector<KernelShapeHandle>& tools, double toleranceMm, bool& usedRecovery, bool* usedSeam)
 {
     usedRecovery = false;
+    if (usedSeam) *usedSeam = false;
 #ifdef KACHACAD_V2_WITH_OCCT
     // Limit concurrent intersections to the versioned panel case. Do not
     // change the global OCCT policy or save a parallel preview as a legacy
@@ -573,6 +606,13 @@ Result<BooleanBuildResult> detail::BuildPanelCuts(KernelShapeHandle stock,
     PanelRecovery serial;
     auto result = BuildBatch(BooleanOperation::Difference, stock, tools, toleranceMm, &serial);
     usedRecovery = result.HasValue() && serial.used;
+    if (usedSeam && tools.size() == 1 && !result.HasValue()
+        && result.Diagnostics().size() == 1 && result.Diagnostics().front().code == kBooleanFailed) {
+        if (const auto cut = RecoverSeam(stock, tools.front(), toleranceMm)) {
+            *usedSeam = true;
+            return Result<BooleanBuildResult>::Success(*cut);
+        }
+    }
     return result;
 #else
     return BuildBooleans(BooleanOperation::Difference, stock, tools, toleranceMm);

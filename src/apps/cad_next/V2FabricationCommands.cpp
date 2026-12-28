@@ -13,6 +13,7 @@
 #include "V2PlanarCurves.h"
 #include "V2FabricationSources.h"
 #include "V2FabricationMaterial.h"
+#include "V2FabricationLabels.h"
 #include "V2GptFabricationTool.h"
 
 #include "kachakacha/app/FabricationOptions.h"
@@ -874,12 +875,13 @@ void V2MainWindow::RefreshFabricationDock()
                            .arg(QString::fromStdString(entity->manufacturing->materialName))
                            .arg(entity->manufacturing->layerCount);
         }
+        const auto model = fabricationModels_.find(modelId.ToString());
+        const auto label = model != fabricationModels_.end()
+            ? v2ui::PanelMethodLabel(model->second)
+            : QString::fromStdString(std::string(kachakacha::v2::app::FabricationMethodNameJa(
+                kachakacha::v2::app::FabricationMethodOf(*definition))));
         fabricationDock_->SetModelText(QStringLiteral("近似モデル: %1(%2)%3")
-                .arg(QString::fromStdString(entity->displayName),
-                    QString::fromUtf8(std::string(kachakacha::v2::app::FabricationMethodNameJa(
-                        kachakacha::v2::app::FabricationMethodOf(*definition)))
-                                          .c_str()),
-                    material));
+                .arg(QString::fromStdString(entity->displayName), label, material));
         fabricationDock_->SetAssemblyPercent(definition->masterPercent);
         return;
     }

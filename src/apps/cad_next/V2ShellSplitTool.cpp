@@ -165,11 +165,10 @@ void V2ShellSplitTool::Begin(std::string_view commandId)
     window_.viewport_->SetToolPickToggle(true);
     MirrorToSelection();
     Refresh();
-    window_.SetStatus(Text(method == 1
-            ? std::string("分割: 分けたい部品を 3D で押してください。いまの作業平面で 2 つに分けます"
-                          "(位置は右の棚の「ずらす」で動かせます)。Enter で確定、Esc でやめます。")
-            : std::string("シェル: 3Dビューか左一覧の「部分を指定」で抜く面を選んでください(選択済みの面を押すと"
-                          "外れます)。肉厚は右の棚で決めます。Enter で確定、Esc でやめます。")));
+    if (method == 0) {
+        window_.SetStatus(QStringLiteral("シェル: 3Dビューか左一覧の「部分を指定」で抜く面を選んでください"
+                                         "(選択済みの面を押すと外れます)。肉厚は右の棚で決めます。"));
+    }
 }
 
 void V2ShellSplitTool::End(bool keepTool)
@@ -340,6 +339,17 @@ void V2ShellSplitTool::Refresh()
 {
     RefreshPreview();
     RefreshDock();
+    if (!active_ || input_.method != 1) return;
+    if (input_.part.IsNil()) {
+        window_.SetStatus(QStringLiteral("分割　3Dビューか左一覧で分けたい部品を選んでください。"));
+    } else if (!built_ || !builtOther_ || !outcome_.available) {
+        window_.SetStatus(QStringLiteral("分割　") + (outcome_.refusalJa.empty()
+                ? QStringLiteral("分割できません。部品と作業平面の位置を確認してください。")
+                : Text(outcome_.refusalJa)));
+    } else {
+        window_.SetStatus(QStringLiteral("分割　%1を2つに分けます。「ずらす」で位置を調整し、Enter で確定します。")
+            .arg(Text(NameOf(input_.part))));
+    }
 }
 
 void V2ShellSplitTool::RefreshPreview()

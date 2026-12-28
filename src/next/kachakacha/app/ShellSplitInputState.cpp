@@ -131,7 +131,13 @@ std::vector<std::string> ShellSplitStatusLinesJa(const ShellSplitInputState& sta
     const ShellSplitOutcome& outcome, bool previewShown)
 {
     std::vector<std::string> lines;
-    lines.push_back("▶ " + ShellSplitHintJa(state));
+    if (IsSplit(state) && !state.part.IsNil() && !outcome.available) {
+        lines.push_back(outcome.evaluated
+            ? "▶ 作業平面の位置や向きを確認し、必要に応じて「ずらす」で調整してください。"
+            : "▶ 部品と作業平面を確認してください。");
+    } else {
+        lines.push_back("▶ " + ShellSplitHintJa(state));
+    }
     lines.push_back(std::string("部品: ") + (state.part.IsNil() ? "× まだ" : "✓ 入っている"));
     if (IsSplit(state)) {
         lines.push_back("平面: ✓ いまの作業平面から " + SignedMillimeters(state.splitOffsetMm));

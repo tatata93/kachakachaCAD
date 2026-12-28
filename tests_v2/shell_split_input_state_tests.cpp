@@ -125,8 +125,11 @@ KACHA_V2_TEST(shell_split_state, 命令と一行と状態が作り方を言う)
     ShellSplitOutcome refused;
     refused.evaluated = true;
     refused.refusalJa = "分ける平面が部品を通っていないので、2 つに分かれません。";
-    Require(AnyLineHas(ShellSplitStatusLinesJa(split, refused, false), "× 分ける平面が部品を通っていない"),
+    const auto refusedLines = ShellSplitStatusLinesJa(split, refused, false);
+    Require(AnyLineHas(refusedLines, "× 分ける平面が部品を通っていない"),
         "作れない理由をそのまま出す");
+    Require(AnyLineHas(lines, "Enter") && !AnyLineHas(refusedLines, "Enter")
+        && AnyLineHas(refusedLines, "ずらす"), "分割できない部品に確定を促さない");
     const auto waiting = ShellSplitFooterLine(ShellSplitInputState{}, "", ShellSplitOutcome{}, false);
     Require(waiting.find("NEXT=PART") != std::string::npos, "最初は部品待ち: " + waiting);
     const auto needFace = ShellSplitFooterLine(WithShellSplitPick(ShellSplitInputState{}, Id(4), std::nullopt,

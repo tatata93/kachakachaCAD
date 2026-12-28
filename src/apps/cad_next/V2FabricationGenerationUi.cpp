@@ -42,6 +42,8 @@ QWidget* V2FabricationDock::BuildFreezeSection(QWidget* body)
     freeze_->addItem(QStringLiteral("部品のみ"));
     freeze_->addItem(QStringLiteral("ワイヤー＋厚み付き部品"));
     freeze_->addItem(QStringLiteral("ワイヤー＋近似面"));
+    freeze_->setItemData(1, QStringLiteral("生成した部品だけを表示します。再計算用の線と面は左一覧から再表示できます。"),
+        Qt::ToolTipRole);
     freeze_->setObjectName(QStringLiteral("fabricationGenerationOutput"));
     auto* freezeOutputRow = new QWidget(freezeButtons);
     auto* freezeOutputLayout = new QHBoxLayout(freezeOutputRow);

@@ -212,6 +212,42 @@ bool GenerationSeparateDocument(V2MainWindow& window)
     return Explain("exported approximation face rebuilds",CountOfKind(window,domain::EntityKind::GuideSurface)==1
         && CountOfKind(window,domain::EntityKind::Wire)==4 && window.FabricationModelCount()==0);
 }
+bool GenerationPartsOnly(V2MainWindow& window)
+{
+    if (!Prepare(window, 0)) return false;
+    auto* output = window.findChild<QComboBox*>("fabricationGenerationOutput");
+    if (!output) return false;
+    window.FabricationDock().SetPartNumbersText(QStringLiteral("2"));
+    output->setCurrentIndex(1);
+    const auto inputs = window.Session().GetDocument().Snapshot().entities;
+    const auto check = [&] {
+        const auto& doc = window.Session().GetDocument();
+        for (const auto& src : inputs) {
+            const auto* now = doc.FindEntity(src.id);
+            if (!now || now->visibility != src.visibility) return false;
+        }
+        int parts = 0, wires = 0, surfaces = 0;
+        for (const auto& e : Generated(window)) {
+            const bool part = e.kind == domain::EntityKind::Part;
+            if (e.visibility != (part ? domain::Visibility::Visible : domain::Visibility::Hidden))
+                return false;
+            if (part) ++parts;
+            if (e.kind == domain::EntityKind::Wire) ++wires;
+            if (e.kind == domain::EntityKind::GuideSurface) ++surfaces;
+        }
+        return parts == 1 && wires == 4 && surfaces == 1;
+    };
+    window.RunCommand("fabrication.freeze_state");
+    Note(window.StatusText().toStdString().c_str());
+    if (!Explain("Only the part is visible, dependencies survive", check())) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("Undo removes only the generated set", Generated(window).empty())) return false;
+    window.RunCommand("edit.redo");
+    if (!Explain("Redo keeps helpers hidden", check())) return false;
+    return Explain("Hidden dependencies survive reload",
+        window.SaveAndReopen(QStringLiteral("generated-part-only.kcd2")) && check());
+}
+
 bool GenerationBendStates(V2MainWindow& window)
 {
     if(!MakeGptHeadFixture(window)) { return false; }

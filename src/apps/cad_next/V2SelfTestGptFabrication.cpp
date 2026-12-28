@@ -23,6 +23,7 @@ bool GenerationKeepsPartsPairedWithTheirModels(V2MainWindow& window);
 bool GenerationSeparateDocument(V2MainWindow& window);
 bool GenerationGptAutomatic(V2MainWindow& window);
 bool GenerationBendStates(V2MainWindow& window);
+bool GenerationPartsOnly(V2MainWindow& window);
 bool MakeCurvedGuideSurface(V2MainWindow& window);
 namespace {
 bool ClickGpt(V2MainWindow& window,const char* name)
@@ -236,6 +237,7 @@ std::vector<SelfTestCase> GptFabricationCases()
         {"HP-GEN mixed model part picks preserve each owner",GenerationKeepsPartsPairedWithTheirModels},
         {"HP-GEN-01 自動生成・選択部材・短辺・近似面・保存",GenerationSelectedSurface},
         {"HP-GEN-02 選択部材の別文書生成・保存取消",GenerationSeparateDocument},
+        {"HP-GEN-03 部品のみは補助線と面を保持して隠す",GenerationPartsOnly},
         {"HP-GEN-04 選択部材の0・37・100%生成形状",GenerationBendStates}};
 }
 }

@@ -191,8 +191,11 @@ struct FreezeJob {
 //! 下の「生成物」に並ぶ)。由来は依存ではないので、近似モデルを消しても固定したものは残る。
 template <class Freeze>
 [[nodiscard]] bool FreezeEachModel(kachakacha::v2::document::Document& document,
-    const std::string& label, const std::vector<FreezeJob>& jobs, Freeze&& freeze)
+    const std::string& label, const std::vector<FreezeJob>& jobs,
+    kachakacha::v2::fabrication::FreezeOutput output, Freeze&& freeze)
 {
+    using kachakacha::v2::domain::EntityKind;
+    using kachakacha::v2::domain::Visibility;
     kachakacha::v2::document::Document::Transaction transaction(document, label);
     for (const FreezeJob& job : jobs) {
         std::set<std::string> before;
@@ -203,11 +206,19 @@ template <class Freeze>
             return false;   // まとめごと無かったことにする
         }
         std::vector<EntityId> made;
+        std::vector<EntityId> helpers;
+        bool hasPart = false;
         for (const auto& entity : document.Snapshot().entities) {
             if (before.count(entity.id.ToString()) == 0
                 && entity.kind != kachakacha::v2::domain::EntityKind::FabricationModel
                 && entity.kind != kachakacha::v2::domain::EntityKind::WorkPlane) {
                 made.push_back(entity.id);
+                hasPart |= entity.kind == EntityKind::Part;
+                if (output == kachakacha::v2::fabrication::FreezeOutput::PartsOnly
+                    && entity.visibility == Visibility::Visible
+                    && (entity.kind == EntityKind::Wire || entity.kind == EntityKind::GuideSurface)) {
+                    helpers.push_back(entity.id);
+                }
             }
         }
         if (!made.empty()
@@ -215,6 +226,10 @@ template <class Freeze>
                     .committed) {
             return false;
         }
+        // 境界と面は部品の再構築に必要。今回の生成分だけを同じ取り消し単位で隠す。
+        if (hasPart && !helpers.empty()
+            && !document.Run(kachakacha::v2::document::SetVisibilityCommand(helpers,
+                    Visibility::Hidden)).committed) return false;
     }
     return transaction.Commit();
 }
@@ -273,7 +288,7 @@ void V2MainWindow::FreezeFlatOutline()
     if(jobs.empty()) { SetStatus(QStringLiteral("先に近似モデルを選んでください。")); return; }
     const auto saved=freezeOutput_; freezeOutput_=kachakacha::v2::fabrication::FreezeOutput::WiresOnly;
     int wires=0;
-    const bool committed=FreezeEachModel(session_->GetDocument(),"展開状態の輪郭を生成",jobs,[&](const FreezeJob& job){
+    const bool committed=FreezeEachModel(session_->GetDocument(),"展開状態の輪郭を生成",jobs,freezeOutput_,[&](const FreezeJob& job){
         auto flat=job.definition; flat.masterPercent=0; flat.bandProgress.clear(); flat.creaseProgress.clear();
         if(!job.evaluated.gptPanels.empty()) { return FreezeGptContours(flat,job.evaluated,wires); }
         int w=0,s=0,p=0;
@@ -399,7 +414,8 @@ void V2MainWindow::FreezeFabricationState()
     int surfaces = 0;
     int parts = 0;
     std::string stateName = "型紙の形";
-    const bool committed = FreezeEachModel(session_->GetDocument(), "現在状態を固定", jobs,
+    const auto selection = viewport_->Selection();
+    const bool committed = FreezeEachModel(session_->GetDocument(), "現在状態を固定", jobs, freezeOutput_,
         [&](const FreezeJob& job) {
             stateName = kachakacha::v2::app::FoldStateSummaryJa(job.definition);
             if (!job.evaluated.gptPanels.empty()) {
@@ -418,12 +434,17 @@ void V2MainWindow::FreezeFabricationState()
             parts += p;
             return true;
         });
+    if (freezeOutput_ == kachakacha::v2::fabrication::FreezeOutput::PartsOnly)
+        viewport_->SetSelection(selection);
     AdoptCurrentDocument();
     if (!committed) {
         SetStatus(QStringLiteral("現在状態を固定: 作れなかったため元へ戻しました。\n") + StatusText());
         return;
     }
-    SetStatus(QStringLiteral("現在状態を固定(%1): 線 %2 本、面 %3 枚、部品 %4 個にしました%5。")
+    const bool onlyParts = parts > 0 && freezeOutput_ == kachakacha::v2::fabrication::FreezeOutput::PartsOnly;
+    SetStatus((onlyParts
+            ? QStringLiteral("現在状態を固定(%1)　部品 %4 個を表示。補助線 %2 本と面 %3 枚は非表示です%5。")
+            : QStringLiteral("現在状態を固定(%1): 線 %2 本、面 %3 枚、部品 %4 個にしました%5。"))
             .arg(QString::fromStdString(stateName))
             .arg(wires)
             .arg(surfaces)
@@ -446,7 +467,8 @@ void V2MainWindow::FreezeTargetShape()
     int wires = 0;
     int surfaces = 0;
     int parts = 0;
-    const bool committed = FreezeEachModel(session_->GetDocument(), "目標形状(100%)を固定", jobs,
+    const auto selection = viewport_->Selection();
+    const bool committed = FreezeEachModel(session_->GetDocument(), "目標形状(100%)を固定", jobs, freezeOutput_,
         [&](const FreezeJob& job) {
             if (!job.evaluated.gptPanels.empty()) {
                 auto target = job.definition; target.masterPercent = 100; target.bandProgress.clear();
@@ -468,15 +490,20 @@ void V2MainWindow::FreezeTargetShape()
             parts += p;
             return true;
         });
+    if (freezeOutput_ == kachakacha::v2::fabrication::FreezeOutput::PartsOnly)
+        viewport_->SetSelection(selection);
     AdoptCurrentDocument();
     if (!committed) {
         SetStatus(QStringLiteral(
             "目標形状(100%)を固定: 途中で作れなかったので、固定する前へ戻しました。\n") + StatusText());
         return;
     }
-    SetStatus(QStringLiteral(
+    const bool onlyParts = parts > 0 && freezeOutput_ == kachakacha::v2::fabrication::FreezeOutput::PartsOnly;
+    SetStatus((onlyParts
+        ? QStringLiteral("目標形状(100%)を固定　部品 %3 個を表示。補助線 %1 本と面 %2 枚は非表示です%4。")
+        : QStringLiteral(
         "目標形状(100%)を固定: 線 %1 本、面 %2 枚、部品 %3 個にしました%4。"
-        "近似モデルはそのまま残っています。")
+        "近似モデルはそのまま残っています。"))
             .arg(wires)
             .arg(surfaces)
             .arg(parts)
@@ -505,7 +532,7 @@ void V2MainWindow::FreezeContourWires()
     freezeOutput_ = FreezeOutput::WiresOnly;
     int wires = 0;
     std::string stateName = "型紙の形";
-    const bool committed = FreezeEachModel(session_->GetDocument(), "輪郭を線にする", jobs,
+    const bool committed = FreezeEachModel(session_->GetDocument(), "輪郭を線にする", jobs, freezeOutput_,
         [&](const FreezeJob& job) {
             stateName = kachakacha::v2::app::FoldStateSummaryJa(job.definition);
             if (!job.evaluated.gptPanels.empty()) {

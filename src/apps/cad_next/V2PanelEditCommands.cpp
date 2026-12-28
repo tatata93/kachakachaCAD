@@ -12,6 +12,7 @@
 #include "V2MainWindow.h"
 
 #include "V2FabricationDock.h"
+#include "V2FabricationLabels.h"
 #include "V2Viewport.h"
 
 #include "kachakacha/app/Selection.h"
@@ -32,6 +33,31 @@
 #include <string>
 #include <variant>
 #include <vector>
+
+namespace {
+
+// 平面をそのまま使う部材は帯の分割位置を持たない。平面と帯の混在にも対応する。
+QString PartitionProblem(const kachakacha::v2::app::FabricationEvaluation* model,
+    const std::vector<std::size_t>& numbers, bool havePartition)
+{
+    if (!model) return QStringLiteral("近似モデルを選んでください。");
+    const auto n = model->panels.size();
+    if (std::any_of(numbers.begin(), numbers.end(), [n](auto i) { return i >= n; }))
+        return QStringLiteral("対象部材の番号を確認してください。");
+    if (model->method == kachakacha::v2::app::FabricationMethod::BandApproximation
+        && std::any_of(numbers.begin(), numbers.end(),
+            [model](auto i) { return i >= model->bandPanelCount; })) {
+        return QStringLiteral("対象に独立した平面パネルが含まれます。この操作は同じ面から分けた帯専用です。"
+                              "平面の形を変えるには元の面で外周と開口を編集してください。");
+    }
+    if (!havePartition) {
+        return QStringLiteral("この近似モデルでは帯と部材が1対1で対応していません。"
+                              "同じ面から分けた帯を選んでください。");
+    }
+    return {};
+}
+
+} // namespace
 
 //! いまの製作モデルの部材の数。無ければ 0。
 std::size_t V2MainWindow::FabricationPanelCount() const
@@ -528,10 +554,11 @@ void V2MainWindow::MergeFabricationParts()
     }
     std::vector<double> rails;
     std::vector<double> widths;
-    if (!CurrentBandPartition(rails, widths)) {
-        SetStatus(QStringLiteral(
-            "部材を1つにする: 先に「製作モデルを作る」で帯近似の近似モデルを"
-            "作ってください。"));
+    const auto model = fabricationModels_.find(CurrentFabricationModelId().ToString());
+    const auto problem = PartitionProblem(model == fabricationModels_.end() ? nullptr : &model->second,
+        numbers, CurrentBandPartition(rails, widths));
+    if (!problem.isEmpty()) {
+        SetStatus(QStringLiteral("部材を1つにする　") + problem);
         return;
     }
     const std::size_t parts = rails.empty() ? 0 : rails.size() - 1;
@@ -555,10 +582,11 @@ void V2MainWindow::SplitFabricationPart()
     }
     std::vector<double> rails;
     std::vector<double> widths;
-    if (!CurrentBandPartition(rails, widths)) {
-        SetStatus(QStringLiteral(
-            "部材を分ける: 先に「製作モデルを作る」で帯近似の近似モデルを"
-            "作ってください。"));
+    const auto model = fabricationModels_.find(CurrentFabricationModelId().ToString());
+    const auto problem = PartitionProblem(model == fabricationModels_.end() ? nullptr : &model->second,
+        numbers, CurrentBandPartition(rails, widths));
+    if (!problem.isEmpty()) {
+        SetStatus(QStringLiteral("部材を分ける　") + problem);
         return;
     }
     // 細くなりすぎる分け方は core が断る。基準は近似の作り方が持つ最小幅。
@@ -646,8 +674,7 @@ void V2MainWindow::RefreshFabricationPartInfo(const kachakacha::v2::base::Entity
         return;
     }
     const auto& evaluation = found->second;
-    const QString methodJa = QString::fromUtf8(
-        std::string(kachakacha::v2::app::FabricationMethodNameJa(evaluation.method)).c_str());
+    const QString methodJa = v2ui::PanelMethodLabel(evaluation, selection.numbers.front());
     fabricationDock_->SetPartInfoText(
         QStringLiteral("部材 %1: %2 / 最大誤差 %3 mm(モデル全体)")
             .arg(static_cast<int>(selection.numbers.front()) + 1)

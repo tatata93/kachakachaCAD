@@ -337,13 +337,13 @@ void VerifyCutHistory(kachakacha::v2::domain::CutMethod method)
     part.feature.outputs = {{"part", part.entity.id, part.entity.kind}};
     domain::BooleanDefinition def;
     Require(def.cutMethod == Method::Legacy, "unchanged meaning of old history");
-    def.mode = 1;
+    def.mode = method == Method::KnotIntersectionV1 ? 2 : 1;
     def.cutMethod = method;
     def.targets = {base.entity.id};
     def.tools = {tool.entity.id};
     part.feature.definition = def;
     Require(document.Run(AddFeatureCommand(part.feature, {part.entity}, "切削")).committed,
-        "verified subtraction added");
+        "verified Boolean feature added");
     Require(document.Run(SetFeatureEnabledCommand(part.feature.id, false)).committed,
         "disable cut");
     Require(document.Run(RemoveFeatureCommand(part.feature.id, RemovePolicy::RefuseIfUsed,
@@ -359,7 +359,7 @@ void VerifyCutHistory(kachakacha::v2::domain::CutMethod method)
         auto bad = def;
         switch (i) {
         case 0: bad.mode = 0; break;
-        case 1: bad.mode = 2; break;
+        case 1: bad.mode = def.mode == 2 ? 1 : 2; break;
         case 2: bad.fragmentIndex = 0; break;
         case 3: bad.cutMethod = static_cast<Method>(77); break;
         case 4: bad.tools.clear(); break;
@@ -371,12 +371,12 @@ void VerifyCutHistory(kachakacha::v2::domain::CutMethod method)
         copy.features.back().definition = bad;
         Require(!Document::Validate(copy).empty(), "invalid disabled cut rejected");
     }
-    if (method == Method::TangentSeamV1) {
+    if (method == Method::TangentSeamV1 || method == Method::KnotIntersectionV1) {
         auto copy = document.Snapshot();
         auto& edit = copy.features.back();
         std::get<domain::BooleanDefinition>(edit.definition).tools.push_back(tool.entity.id);
         edit.inputEntityIds.push_back(tool.entity.id);
-        Require(!Document::Validate(copy).empty(), "single cutter required for a tangent seam");
+        Require(!Document::Validate(copy).empty(), "a single second operand is required");
     }
 }
 }
@@ -386,6 +386,7 @@ KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicti
     using Method = kachakacha::v2::domain::CutMethod;
     VerifyCutHistory(Method::RuledV1);
     VerifyCutHistory(Method::TangentSeamV1);
+    VerifyCutHistory(Method::KnotIntersectionV1);
 }
 
 KACHA_V2_TEST(document, folded_band_side_method_survives_history_and_rejects_invalid_modes)

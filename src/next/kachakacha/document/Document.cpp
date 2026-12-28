@@ -26,9 +26,11 @@ bool ValidCutMethod(const domain::Feature& feature, const domain::BooleanDefinit
 {
     if (cut.cutMethod == domain::CutMethod::Legacy) return true;
     const bool seam = cut.cutMethod == domain::CutMethod::TangentSeamV1;
-    if (seam && (cut.tools.size() != 1 || feature.outputs.size() != 1)) return false;
-    if ((!seam && cut.cutMethod != domain::CutMethod::RuledV1) || feature.type != domain::FeatureType::Boolean
-        || cut.mode != 1 || cut.fragmentIndex != -1 || cut.contactSide != 0
+    const bool intersection = cut.cutMethod == domain::CutMethod::KnotIntersectionV1;
+    if ((seam || intersection) && (cut.tools.size() != 1 || feature.outputs.size() != 1)) return false;
+    if ((!seam && !intersection && cut.cutMethod != domain::CutMethod::RuledV1)
+        || feature.type != domain::FeatureType::Boolean
+        || cut.mode != (intersection ? 2 : 1) || cut.fragmentIndex != -1 || cut.contactSide != 0
         || !cut.contactRemovals.empty() || cut.targets.size() != 1 || cut.tools.empty()
         || cut.targets.front().IsNil() || feature.inputEntityIds.size() != 1 + cut.tools.size()
         || feature.inputEntityIds.front() != cut.targets.front()) return false;
@@ -84,7 +86,7 @@ std::vector<Diagnostic> ValidateAndOrder(const DocumentSnapshot& snapshot, std::
         if (const auto* cut = std::get_if<domain::BooleanDefinition>(&feature.definition);
             cut && !ValidCutMethod(feature, *cut)) {
             diagnostics.push_back(MakeError(kInvalidCutMethod,
-                "切削方式が不明か、対象部品と工具の指定が一致しません。", feature.displayName));
+                "切削・交差の計算方式が不明か、部品の指定と一致しません。", feature.displayName));
         }
         if (const auto* thicken = std::get_if<domain::ThickenSurfaceDefinition>(&feature.definition);
             thicken && !ValidSideMethod(*thicken)) {

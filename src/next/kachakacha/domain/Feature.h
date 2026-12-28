@@ -268,9 +268,9 @@ struct CreatePartFromWireCageDefinition {
     int placement = 1;
 };
 
-enum class CutMethod { Legacy, RuledV1, TangentSeamV1 };
+enum class CutMethod { Legacy, RuledV1, TangentSeamV1, KnotIntersectionV1 };
 
-//! 足す・引く。
+//! 足す・引く・交差。旧図面は通常演算のまま再構築する。
 struct BooleanDefinition {
     int mode = 0; // 0 union, 1 difference, 2 intersection, 3 local trim
     std::vector<EntityId> targets;

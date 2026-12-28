@@ -210,7 +210,7 @@ bool V2MainWindow::RebuildWireCageShape(const kachakacha::v2::domain::Feature& f
 namespace {
 // Match both sides of the preview worker's BRep transfer. Using native
 // operands directly can select a different mesh diagonal on redo or reopen.
-auto RebuildPanelCut(kachakacha::v2::modeling::KernelShapeHandle stock,
+auto RebuildPanelBoolean(kachakacha::v2::modeling::KernelShapeHandle stock,
     const std::vector<kachakacha::v2::modeling::KernelShapeHandle>& tools, double tolerance,
     kachakacha::v2::domain::CutMethod method)
 {
@@ -229,11 +229,21 @@ auto RebuildPanelCut(kachakacha::v2::modeling::KernelShapeHandle stock,
     bool usedRuledCut = false;
     bool usedSeamCut = false;
     const bool seam = method == domain::CutMethod::TangentSeamV1;
-    const auto built = kernel::detail::BuildPanelCuts(copies.values.front(),
-        {copies.values.begin() + 1, copies.values.end()}, tolerance, usedRuledCut,
-        seam ? &usedSeamCut : nullptr);
+    const bool common = method == domain::CutMethod::KnotIntersectionV1;
+    if (common && tools.size() != 1)
+        return Out::Failure(base::MakeError(kernel::kBooleanFailed, "交差する相手が1個必要です。", {}));
+    bool usedKnots = false;
+    const auto built = common
+        ? kernel::detail::BuildPanelIntersection(copies.values.front(), copies.values.back(), tolerance, usedKnots)
+        : kernel::detail::BuildPanelCuts(copies.values.front(),
+            {copies.values.begin() + 1, copies.values.end()}, tolerance, usedRuledCut,
+            seam ? &usedSeamCut : nullptr);
     if (!built.HasValue()) return built;
     copies.values.push_back(built.Value().handle);
+    if (common && !usedKnots)
+        return Out::Failure(base::MakeError(kernel::kBooleanFailed,
+            "保存時の曲面板の交差を再現できませんでした。",
+            "部品の形状と位置を確認し、交差をやり直してください。"));
     if (seam && !usedSeamCut)
         return Out::Failure(base::MakeError(kernel::kBooleanFailed,
             "曲面板の継ぎ目を保存時と同じ方法で切削できませんでした。",
@@ -295,7 +305,7 @@ bool V2MainWindow::RebuildBooleanShape(const kachakacha::v2::domain::Feature& fe
     }
     const bool panel = definition->cutMethod != kachakacha::v2::domain::CutMethod::Legacy;
     const auto built = panel
-        ? RebuildPanelCut(base->second, tools, tolerance, definition->cutMethod)
+        ? RebuildPanelBoolean(base->second, tools, tolerance, definition->cutMethod)
         : kachakacha::v2::kernel::BuildBooleans(
             KernelBooleanOperation(kachakacha::v2::app::BooleanKindOfMode(definition->mode)),
             base->second, tools, tolerance);

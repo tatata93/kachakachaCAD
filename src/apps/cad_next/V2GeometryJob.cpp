@@ -276,6 +276,7 @@ int Worker(const QString& directory) {
         modeling::KernelShapeHandle result;double volume=0,thickness=0,previous=0;
         bool usedRuledCut = false;
         bool usedSeamCut = false;
+        bool usedKnots = false;
         kernel::ThickenedSolid wall;
         std::vector<base::Diagnostic> buildNotes;
         if(response.isEmpty()&&!shapes.empty()) {
@@ -310,6 +311,8 @@ int Worker(const QString& directory) {
                 const std::vector<modeling::KernelShapeHandle> tools(shapes.begin()+1, shapes.end());
                 const auto built = kind == kernel::BooleanOperation::Difference
                     ? kernel::detail::BuildPanelCuts(shapes.front(), tools, linear, usedRuledCut, &usedSeamCut)
+                    : kind == kernel::BooleanOperation::Intersection && tools.size() == 1
+                    ? kernel::detail::BuildPanelIntersection(shapes.front(), tools.front(), linear, usedKnots)
                     : kernel::BuildBooleans(kind, shapes.front(), tools, linear);
                 if(!built.HasValue())response=Diagnostic(built.FirstDiagnostic());
                 else {result=built.Value().handle;volume=built.Value().volumeMm3;previous=built.Value().previousVolumeMm3;}
@@ -322,6 +325,7 @@ int Worker(const QString& directory) {
             else response={{"ok",true},{"brep",QString::fromLatin1(QByteArray::fromStdString(captured.Value()).toBase64())},
                 {"volume",volume},{"thickness",thickness},{"previous",previous},
                 {"usedRuledCut", usedRuledCut}, {"usedSeamCut", usedSeamCut},
+                {"usedKnotIntersection", usedKnots},
                 {"corrected",wall.corrected},{"normalMin",wall.normalThicknessMinMm},{"normalMax",wall.normalThicknessMaxMm},
                 {"maxDeviation",wall.maxOffsetDeviationMm},{"rmsDeviation",wall.rmsOffsetDeviationMm}};
             if(response.value("ok").toBool()&&request.value("operation").toString()=="thicken"){
@@ -435,12 +439,15 @@ base::Result<kernel::BooleanBuildResult> Boolean(QWidget* parent,kernel::Boolean
     if(!response.HasValue())return Out::Failure(response.Diagnostics());
     const auto& data=response.Value();
     const auto ruled = data.value("usedRuledCut"), seam = data.value("usedSeamCut");
-    if (!ruled.isBool() || !seam.isBool()
+    const auto knots = data.value("usedKnotIntersection");
+    if (!ruled.isBool() || !seam.isBool() || !knots.isBool()
+        || (knots.toBool() && (tools.size() != 1 || operation != kernel::BooleanOperation::Intersection))
         || (seam.toBool() && (ruled.toBool() || tools.size() != 1))
         || ((ruled.toBool() || seam.toBool()) && operation != kernel::BooleanOperation::Difference))
         return Out::Failure(base::MakeError(kernel::kBooleanFailed, "足し引きの計算方式を確認できません。", {}));
     if (ruled.toBool()) cutMethod = Method::RuledV1;
     if (seam.toBool()) cutMethod = Method::TangentSeamV1;
+    if (knots.toBool()) cutMethod = Method::KnotIntersectionV1;
     const auto handle=kernel::RestoreOutputShape(QByteArray::fromBase64(data.value("brep").toString().toLatin1()).toStdString());
     if(!handle.HasValue())return Out::Failure(handle.Diagnostics());
     return Out::Success({handle.Value(),data.value("volume").toDouble(),data.value("previous").toDouble()});

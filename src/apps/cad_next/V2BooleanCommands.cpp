@@ -437,7 +437,9 @@ void V2MainWindow::RefreshBooleanDock()
     using Method = kachakacha::v2::domain::CutMethod;
     if (previewShown) lines.push_back(QStringLiteral("水色が結果です。元の部品は輪郭で表示しています。"));
     if (booleanPreview_ && booleanPreview_->cutMethod != Method::Legacy) {
-        lines.push_back(booleanPreview_->cutMethod == Method::TangentSeamV1
+        lines.push_back(booleanPreview_->cutMethod == Method::KnotIntersectionV1
+            ? QStringLiteral("曲面板の継ぎ目で分けて交差を再計算しました。確定後は版4で保存します。")
+            : booleanPreview_->cutMethod == Method::TangentSeamV1
             ? QStringLiteral("曲面板の継ぎ目を基準に切削を再計算しました。確定後は版4で保存します。")
             : QStringLiteral("折れ帯の切削を再計算しました。確定後は版4で保存します。"));
         lines.push_back(QStringLiteral("旧版では開けません。元の図面を残すには別名で保存してください。"));

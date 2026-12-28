@@ -1096,6 +1096,18 @@ QString TransformSelectionError(const kachakacha::v2::document::Document& docume
 
 using PartReplacements = std::unordered_map<kachakacha::v2::base::EntityId, kachakacha::v2::base::EntityId>;
 
+struct TransformedParts {
+    using Id = kachakacha::v2::base::EntityId;
+    std::vector<Id> consumed;
+    PartReplacements replacements;
+
+    void Replace(Id source, Id output)
+    {
+        consumed.push_back(source);
+        replacements.emplace(source, output);
+    }
+};
+
 // 部品の変換は部品全体に作用する。元部品の一時的な面番号や辺は新しい形に渡さない。
 void SelectTransformedParts(V2Viewport& viewport, const PartReplacements& replacements)
 {
@@ -1251,8 +1263,7 @@ void V2MainWindow::ApplyTransformPlan(
     int wires = 0;
     int parts = 0;
     int points = 0;
-    std::vector<base::EntityId> consumedParts;
-    PartReplacements replacements;
+    TransformedParts transformed;
     ReplaceSelectedWires::Commands pending;
     const auto previousProblems = rebuildProblems_;
     // 複数対象とその参照先を一度に確認し、どれかが失敗すれば文書を戻す。
@@ -1288,10 +1299,7 @@ void V2MainWindow::ApplyTransformPlan(
                 return;
             }
             ++parts;
-            if (!plan.keepsSource) {
-                consumedParts.push_back(entityId);
-                replacements.emplace(entityId, *output);
-            }
+            if (!plan.keepsSource) transformed.Replace(entityId, *output);
         } else if (TransformOneWire(definition, entityId, label, !plan.keepsSource, selection, &pending)) {
             ++wires;
         } else {
@@ -1313,7 +1321,7 @@ void V2MainWindow::ApplyTransformPlan(
             return;
         }
     }
-    if (!HideConsumedParts(consumedParts)) {
+    if (!HideConsumedParts(transformed.consumed)) {
         rollback();
         SetStatus(label + QStringLiteral(": 途中で失敗したので、何も変えていません。"));
         return;
@@ -1335,7 +1343,7 @@ void V2MainWindow::ApplyTransformPlan(
         return;
     }
     AdoptCurrentDocument(!rebuilt);
-    SelectTransformedParts(*viewport_, replacements);
+    SelectTransformedParts(*viewport_, transformed.replacements);
     SetStatus(TransformResult(plan, label, points, wires, parts));
 }
 

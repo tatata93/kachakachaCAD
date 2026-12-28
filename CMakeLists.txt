@@ -1521,6 +1521,7 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2WireJoin.cpp
         src/apps/cad_next/V2MainWindow.h
         src/apps/cad_next/V2Viewport.cpp
+        src/apps/cad_next/V2ViewportFit.cpp
         src/apps/cad_next/V2ViewportSelection.cpp
         src/apps/cad_next/V2PointPicking.cpp
         src/apps/cad_next/V2PointTarget.cpp

@@ -17,10 +17,13 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QScrollArea>
 #include <QString>
 #include <QStringList>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -31,6 +34,21 @@
 #include <utility>
 
 namespace {
+
+// The closed list changes selection on every arrow key. Keep direct picks
+// synchronous, but don't build a solid for each entry the user passes.
+class StopSelector final : public QComboBox {
+public:
+    using QComboBox::QComboBox;
+    bool navigating = false;
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        const auto key = event->key();
+        QScopedValueRollback<bool> guard(navigating, key == Qt::Key_Up || key == Qt::Key_Down
+            || key == Qt::Key_PageUp || key == Qt::Key_PageDown || key == Qt::Key_Home || key == Qt::Key_End);
+        QComboBox::keyPressEvent(event);
+    }
+};
 
 using kachakacha::v2::modeling::ExtrudeBooleanMode;
 using kachakacha::v2::modeling::ExtrudeDirectionMode;
@@ -258,6 +276,7 @@ void V2ExtrudeDock::ConnectRows()
     });
     const auto option = [this] {
         if (!loading_ && optionHandler_) {
+            CancelTargetDelay();
             optionHandler_();
         }
     };
@@ -269,7 +288,7 @@ void V2ExtrudeDock::ConnectRows()
         ApplyExtentRows();
         option();
     });
-    QObject::connect(target_, &QComboBox::currentIndexChanged, this, [option] { option(); });
+    ConnectStopSelector();
     QObject::connect(secondDistance_, &QDoubleSpinBox::valueChanged, this,
         [option](double) { option(); });
     for (QDoubleSpinBox* field : {customX_, customY_, customZ_}) {
@@ -611,7 +630,35 @@ void V2ExtrudeDock::SetSecondDistanceMm(double value)
     secondDistance_->blockSignals(blocked);
 }
 
-//! 相手に出せる作業平面。並びが同じなら触らない(選んでいるものを飛ばさない)。
+void V2ExtrudeDock::ConnectStopSelector()
+{
+    QObject::connect(targetDelay_, &QTimer::timeout, this, [this] {
+        if (!loading_ && target_->isVisible() && optionHandler_) optionHandler_();
+    });
+    QObject::connect(target_, &QComboBox::currentIndexChanged, this, [this] {
+        if (loading_ || !optionHandler_) return;
+        if (!static_cast<StopSelector*>(target_)->navigating) {
+            CancelTargetDelay();
+            optionHandler_();
+            return;
+        }
+        const bool first = !TargetPreviewPending();
+        targetDelay_->start();
+        if (first) optionHandler_(); // Invalidate the old preview immediately.
+    });
+}
+
+bool V2ExtrudeDock::TargetPreviewPending() const
+{
+    return targetDelay_ && targetDelay_->isActive();
+}
+
+void V2ExtrudeDock::CancelTargetDelay()
+{
+    if (targetDelay_) targetDelay_->stop();
+}
+
+//! 終端候補の更新時はID・線上の位置・個別フェイスを照合して選択を戻す。
 void V2ExtrudeDock::SetTargets(const std::vector<ExtrudeTargetChoice>& targets)
 {
     bool same = targets.size() == targets_.size();
@@ -1075,7 +1122,11 @@ void V2ExtrudeDock::BuildStopRows()
     stopRow_ = new QWidget(body_);
     auto* layout = new QVBoxLayout(stopRow_);
     layout->setContentsMargins(0, 0, 0, 0);
-    target_ = new QComboBox(stopRow_);
+    target_ = new StopSelector(stopRow_);
+    targetDelay_ = new QTimer(target_);
+    targetDelay_->setObjectName(QStringLiteral("extrudeTargetDelay"));
+    targetDelay_->setSingleShot(true);
+    targetDelay_->setInterval(140);
     layout->addWidget(new QLabel(QStringLiteral("③ 終端の面・線・点"), stopRow_));
     target_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     target_->setMinimumContentsLength(12);

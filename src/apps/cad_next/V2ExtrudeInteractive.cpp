@@ -457,6 +457,7 @@ void V2MainWindow::UpdateExtrudePreview(double distanceMm)
 
 void V2MainWindow::EndExtrudePreview(bool keepTool)
 {
+    extrudeDock_->CancelTargetDelay();
     if(extrudeDock_) V2StockPanel::Of(*extrudeDock_).Reset();
     V2ClearExtrudeGaps(*viewport_);
     viewport_->setProperty("explicitProfilePicking",false);
@@ -752,6 +753,14 @@ void V2MainWindow::ReselectExtrudeInput(bool target)
 //! 棚の欄が変わった。向きと距離を取り直して、下見を作り直す。
 void V2MainWindow::RefreshExtrudeFromDock()
 {
+    if (extrudeDock_->TargetPreviewPending()) {
+        if (viewport_->ExtrudeHandleShown()) {
+            viewport_->ShowExtrudeHandle({viewport_->ExtrudeHandleOrigin(), ExtrudeDirectionNow(),
+                extrudeDock_->DistanceMm()}, {});
+        }
+        extrudeDock_->ShowStatusLines({QStringLiteral("終端を選択中です。選択が止まると下見を更新します。")}, false);
+        return;
+    }
     extrudeChoice_.endCap = extrudeDock_->EndCap();
     extrudeChoice_.reversed = extrudeDock_->Reversed();
     // 範囲は棚の 5 通りをそのまま。逆側の距離と相手の面も棚から(指示書 P-02)。

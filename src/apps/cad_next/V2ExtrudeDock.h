@@ -35,6 +35,7 @@
 #include <vector>
 
 class QComboBox;
+class QTimer;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
@@ -95,6 +96,8 @@ public:
     void SetSecondDistanceMm(double value);
     //! 「選んだ面まで」の相手に出せる作業平面。棚を出すときに文書から渡す。
     void SetTargets(const std::vector<ExtrudeTargetChoice>& targets);
+    [[nodiscard]] bool TargetPreviewPending() const;
+    void CancelTargetDelay();
     void BuildStopRows();
     void SetStopPickHandler(std::function<void()> handler);
     void SetStopPicking(bool active);
@@ -175,6 +178,7 @@ private:
         const kachakacha::v2::app::ExtrudePlan& right);
     //! 欄の便りを繋ぐ。組み立てと分けてある(1関数100行の門)。
     void ConnectRows();
+    void ConnectStopSelector();
     //! 見出しと「1. 入力」を組み立てる。
     void BuildHeaderAndInputRows(class QVBoxLayout* layout);
     //! 「2. 結果」の欄を組み立てる。
@@ -197,6 +201,7 @@ private:
     QDoubleSpinBox* distance_ = nullptr;
     QDoubleSpinBox* secondDistance_ = nullptr;
     QComboBox* target_ = nullptr;
+    QTimer* targetDelay_ = nullptr;
     QWidget* stopRow_ = nullptr;
     QPushButton* stopPick_ = nullptr;
     QDoubleSpinBox* stopOffset_ = nullptr;

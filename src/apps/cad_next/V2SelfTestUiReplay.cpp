@@ -696,6 +696,18 @@ struct Replay {
         const QPointer<QComboBox> alive(field);
         for(int guard=0;alive&&field->currentIndex()!=wanted&&guard<=field->count();++guard)
             if(!Key(*field,field->currentIndex()<wanted?"Down":"Up"))return false;
+        // Let the real keyboard preview settle before inspecting the panel.
+        // Do not select by index or trigger the modeling command from the test.
+        if (alive) {
+            QPointer<QTimer> delay = field->findChild<QTimer*>("extrudeTargetDelay");
+            if (delay && delay->isActive()) {
+                QEventLoop wait;
+                QObject::connect(delay, &QTimer::timeout, &wait, &QEventLoop::quit);
+                QTimer::singleShot(2000, &wait, &QEventLoop::quit);
+                wait.exec(QEventLoop::ExcludeUserInputEvents);
+                if (!delay || delay->isActive()) return false;
+            }
+        }
         QApplication::processEvents();return alive&&field->currentIndex()==wanted;
     }
 

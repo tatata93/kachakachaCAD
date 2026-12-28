@@ -504,6 +504,11 @@ std::optional<V2MainWindow::PreparedExtrudeChoice> V2MainWindow::PrepareExtrudeC
 //! 出ている下見のとおりに作る。
 void V2MainWindow::ConfirmExtrude()
 {
+    if (extrudeDock_->TargetPreviewPending()) {
+        extrudeDock_->CancelTargetDelay();
+        RefreshExtrudeFromDock();
+        if (!extrudeDock_->CanConfirm()) return;
+    }
     if (extrudeShelfShown_ && !extrudeDock_->DirectionReady()) {
         RefreshExtrudeFromDock(); return;
     }

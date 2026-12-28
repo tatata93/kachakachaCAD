@@ -23,6 +23,10 @@
 #include <QPointF>
 #include <QApplication>
 #include <QEvent>
+#include <QEventLoop>
+#include <QKeyEvent>
+#include <QObject>
+#include <QTimer>
 #include <QImage>
 #include <QPainter>
 #include <QRgb>
@@ -30,6 +34,7 @@
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/modeling/ToolController.h"
 
+#include <algorithm>
 #include <cmath>
 #include <variant>
 #include <string>
@@ -300,6 +305,70 @@ using kachakacha::v2::modeling::ExtrudeExtentMode;
 }
 
 
+[[nodiscard]] bool CaseBrowseExtrudeTargets(V2MainWindow& window, bool cancel)
+{
+    if (!ArmExtrude(window)) return false;
+    auto& dock = window.ExtrudeDock();
+    dock.PressCancel();
+    window.RunCommand("selection.activate");
+    if (!ClickOnAnyCurve(window, Qt::NoModifier)) return false;
+    for (int i = 0; i < 10; ++i) {
+        const double start = 1. + 2*i;
+        const auto line = geometry::CurveSegment::MakeLine({-200,0,start}, {200,0,start+1});
+        if (!window.Session().AddWire({line.Value()}, false, "limit" + std::to_string(i)).committed)
+            return false;
+    }
+    if (!RefreshFixture(window)) return false;
+    window.RunCommand("part.extrude");
+    (void)dock.PickDirection(ExtrudeDirectionMode::WorldZ);
+    (void)dock.PickExtent(ExtrudeExtentMode::ToTarget);
+    auto* field = window.findChild<QComboBox*>("extrudeStopReference");
+    if (!field) return false;
+    auto* delay = field->findChild<QTimer*>("extrudeTargetDelay");
+    if (!delay) return false;
+    const auto revision = window.Session().GetDocument().Revision();
+    const auto move = [&](int key) {
+        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+        QApplication::sendEvent(field, &press);
+        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+        QApplication::sendEvent(field, &release);
+        return dock.TargetPreviewPending() && !dock.CanConfirm()
+            && window.Viewport().ExtrudePreviewFaces().empty() && window.Viewport().ExtrudeHandlePreview().empty();
+    };
+    for (int i = 0; i < (cancel ? 1 : 10); ++i) {
+        const int first = field->findText(QStringLiteral("limit%1（始点まで）").arg(i));
+        if (first < 1) return false;
+        field->setCurrentIndex(first-1);
+        for (int j = 0; j < 2; ++j) {
+            if (!Explain("連続選択中は旧結果を表示・確定しない",
+                move(Qt::Key_Down) && move(Qt::Key_Up) && move(Qt::Key_Down))) return false;
+            QEventLoop wait;
+            QObject::connect(delay, &QTimer::timeout, &wait, &QEventLoop::quit);
+            QTimer::singleShot(2000, &wait, &QEventLoop::quit);
+            wait.exec(QEventLoop::ExcludeUserInputEvents);
+            double maximum = 0;
+            for (const auto& face : window.Viewport().ExtrudePreviewFaces())
+                for (const auto& p : face) maximum = std::max(maximum, p.z);
+            if (!Explain("最後の端点までの下見だけを表示する", !dock.TargetPreviewPending()
+                && dock.CanConfirm() && field->currentIndex() == first+j && std::abs(maximum-(1.+2*i+j)) < 1.e-6
+                && revision == window.Session().GetDocument().Revision())) return false;
+        }
+    }
+    if (!move(Qt::Key_Up)) return false;
+    if (cancel) {
+        dock.PressCancel();
+        return !dock.TargetPreviewPending() && revision == window.Session().GetDocument().Revision()
+            && !window.Viewport().ExtrudeHandleShown();
+    }
+    dock.PressConfirm();
+    if (dock.TargetPreviewPending() || CountOfKind(window, domain::EntityKind::Part) != 1
+        || !window.SaveAndReopen(QStringLiteral("extrude-target-arrow.kcd2"))) return false;
+    for (const auto& shape : window.Viewport().ShapeViews()) {
+        if (!shape.surface) return shape.mesh.closed && std::abs(shape.mesh.maximum.z-19.) < 1.e-6;
+    }
+    return false;
+}
+
 [[nodiscard]] bool CheckExtrudeStopsAtCurvedFace(V2MainWindow& window, double offset, bool direct)
 {
     using namespace kachakacha::v2;
@@ -539,6 +608,10 @@ static bool CaseOpaqueMaterialPreview(V2MainWindow&)
 std::vector<SelfTestCase> PartPanelCases()
 {
     return {
+        {"HP-PA-15 終端20か所の連続選択と直後の確定・再読込", [](V2MainWindow& w) {
+            return CaseBrowseExtrudeTargets(w, false); }},
+        {"HP-PA-16 終端選択の直後に中止すると下見も取り消す", [](V2MainWindow& w) {
+            return CaseBrowseExtrudeTargets(w, true); }},
         {"HP-PA-10 不透明な下見の穴・切欠き・裏側の線を正逆20視点で検査", CaseOpaqueMaterialPreview},
         {"HP-PA-09 solid face terminal offset undo save",CaseSolidFaceTerminalOffset},
         {"HP-PA-08 direct surface stop and negative offset survive save", CaseExtrudeDirectStopOffset},

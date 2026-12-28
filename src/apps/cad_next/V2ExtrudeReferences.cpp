@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <unordered_map>
 
 namespace {
 template<class Shapes>
@@ -32,21 +33,25 @@ std::vector<ExtrudeTargetChoice> V2MainWindow::ExtrudeStopChoices() const
         const auto* entity = session_->GetDocument().FindEntity(id);
         return entity == nullptr ? QStringLiteral("対象") : QString::fromStdString(entity->displayName);
     };
-    for (const auto& point : session_->Scene().points) result.push_back({point.entityId, name(point.entityId)});
-    for (const auto& curve : session_->Scene().curves) {
-        const auto count = std::count_if(session_->Scene().curves.begin(), session_->Scene().curves.end(),
-            [&](const auto& other) { return other.entityId == curve.entityId; });
-        if (count != 1 || curve.segment.Kind() != kachakacha::v2::geometry::CurveKind::Line) continue;
-        result.push_back({curve.entityId, name(curve.entityId) + QStringLiteral("（線の傾きまで）")});
-        result.push_back({curve.entityId, name(curve.entityId) + QStringLiteral("（始点まで）"), {}, 0.0});
-        result.push_back({curve.entityId, name(curve.entityId) + QStringLiteral("（終点まで）"), {}, 1.0});
-    }
+    // Keep work planes and finite faces together, before the three choices
+    // per line. Iterate in scene order, including when names are duplicated.
     const auto plan = PlanExtrudeFromSelection();
     for (const auto& entity : session_->GetDocument().Snapshot().entities) {
         if (entity.kind == kachakacha::v2::domain::EntityKind::GuideSurface
             && std::find(plan.profiles.begin(), plan.profiles.end(), entity.id) == plan.profiles.end()) {
             result.push_back({entity.id, name(entity.id) + QStringLiteral("（面まで）")});
         }
+    }
+    const auto& scene = session_->Scene();
+    for (const auto& point : scene.points) result.push_back({point.entityId, name(point.entityId)});
+    std::unordered_map<kachakacha::v2::base::EntityId, std::size_t> counts;
+    for (const auto& curve : scene.curves) ++counts[curve.entityId];
+    for (const auto& curve : scene.curves) {
+        if (counts.at(curve.entityId) != 1 || curve.segment.Kind() != kachakacha::v2::geometry::CurveKind::Line) continue;
+        const auto label = name(curve.entityId);
+        result.push_back({curve.entityId, label + QStringLiteral("（線の傾きまで）")});
+        result.push_back({curve.entityId, label + QStringLiteral("（始点まで）"), {}, 0.0});
+        result.push_back({curve.entityId, label + QStringLiteral("（終点まで）"), {}, 1.0});
     }
     return result;
 }
@@ -109,9 +114,14 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> V2MainW
     request.reversed = choice.reversed;
     modeling::KernelShapeHandle target;
     if (choice.extent == modeling::ExtrudeExtentMode::ToTarget && choice.targetEntityId.has_value() && choice.targetFaceBrep.empty()) {
-        const auto plane = ExtrudeStopPlane(*choice.targetEntityId,
-            choice.customDirection * (choice.reversed ? -1.0 : 1.0), choice.targetParameter);
-        if (plane.has_value() && guideShapes_.find(choice.targetEntityId->ToString()) == guideShapes_.end()) {
+        // Keep the finite boundary even for a planar guide. Projecting the
+        // origin onto a dense face just to discard the pose blocks the GUI
+        // before the cancellable geometry job starts.
+        const auto found = guideShapes_.find(choice.targetEntityId->ToString());
+        if (found != guideShapes_.end()) {
+            target = found->second;
+        } else if (const auto plane = ExtrudeStopPlane(*choice.targetEntityId,
+            choice.customDirection * (choice.reversed ? -1.0 : 1.0), choice.targetParameter)) {
             request.targetKind = modeling::ExtrudeTargetKind::Plane;
             request.targetPlane = *plane;
         } else {
@@ -120,8 +130,6 @@ kachakacha::v2::base::Result<kachakacha::v2::kernel::ExtrudeBuildResult> V2MainW
                 return base::Result<kernel::ExtrudeBuildResult>::Failure(base::MakeError("EXT-003",
                     "押し出し方向に平行な線では終端の斜面を決められません。", "端点、または作業平面を選択してください。"));
             }
-            const auto found = guideShapes_.find(choice.targetEntityId->ToString());
-            if (found != guideShapes_.end()) target = found->second;
         }
     }
     if (choice.extent == modeling::ExtrudeExtentMode::ToTarget && !choice.targetFaceBrep.empty()) {

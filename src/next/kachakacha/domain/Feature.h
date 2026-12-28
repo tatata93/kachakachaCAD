@@ -268,7 +268,7 @@ struct CreatePartFromWireCageDefinition {
     int placement = 1;
 };
 
-enum class CutMethod { Legacy, RuledV1 };
+enum class CutMethod { Legacy, RuledV1, TangentSeamV1 };
 
 //! 足す・引く。
 struct BooleanDefinition {

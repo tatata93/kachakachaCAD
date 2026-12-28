@@ -314,7 +314,8 @@ KACHA_V2_TEST(document, a_feature_can_be_disabled_without_deleting_it)
     Require(document.FindFeature(made.feature.id) != nullptr, "but it still exists");
 }
 
-KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicting_operands)
+namespace {
+void VerifyCutHistory(kachakacha::v2::domain::CutMethod method)
 {
     using namespace kachakacha::v2;
     using Method = domain::CutMethod;
@@ -337,7 +338,7 @@ KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicti
     domain::BooleanDefinition def;
     Require(def.cutMethod == Method::Legacy, "unchanged meaning of old history");
     def.mode = 1;
-    def.cutMethod = Method::RuledV1;
+    def.cutMethod = method;
     def.targets = {base.entity.id};
     def.tools = {tool.entity.id};
     part.feature.definition = def;
@@ -351,7 +352,7 @@ KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicti
         Require(document.Undo(), "restore cut");
         const auto* f = document.FindFeature(part.feature.id);
         Require(f && !f->enabled && std::get<domain::BooleanDefinition>(f->definition).cutMethod
-            == Method::RuledV1, "history keeps the calculation method");
+            == method, "history keeps the calculation method");
         if (cycle < 19) Require(document.Redo(), "remove cut again");
     }
     for (int i = 0; i < 8; ++i) {
@@ -370,6 +371,21 @@ KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicti
         copy.features.back().definition = bad;
         Require(!Document::Validate(copy).empty(), "invalid disabled cut rejected");
     }
+    if (method == Method::TangentSeamV1) {
+        auto copy = document.Snapshot();
+        auto& edit = copy.features.back();
+        std::get<domain::BooleanDefinition>(edit.definition).tools.push_back(tool.entity.id);
+        edit.inputEntityIds.push_back(tool.entity.id);
+        Require(!Document::Validate(copy).empty(), "single cutter required for a tangent seam");
+    }
+}
+}
+
+KACHA_V2_TEST(document, panel_cut_method_preserves_history_and_rejects_conflicting_operands)
+{
+    using Method = kachakacha::v2::domain::CutMethod;
+    VerifyCutHistory(Method::RuledV1);
+    VerifyCutHistory(Method::TangentSeamV1);
 }
 
 KACHA_V2_TEST(document, folded_band_side_method_survives_history_and_rejects_invalid_modes)

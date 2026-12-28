@@ -25,7 +25,9 @@ constexpr const char* kInvalidCutMethod = "DOC-V008";
 bool ValidCutMethod(const domain::Feature& feature, const domain::BooleanDefinition& cut)
 {
     if (cut.cutMethod == domain::CutMethod::Legacy) return true;
-    if (cut.cutMethod != domain::CutMethod::RuledV1 || feature.type != domain::FeatureType::Boolean
+    const bool seam = cut.cutMethod == domain::CutMethod::TangentSeamV1;
+    if (seam && (cut.tools.size() != 1 || feature.outputs.size() != 1)) return false;
+    if ((!seam && cut.cutMethod != domain::CutMethod::RuledV1) || feature.type != domain::FeatureType::Boolean
         || cut.mode != 1 || cut.fragmentIndex != -1 || cut.contactSide != 0
         || !cut.contactRemovals.empty() || cut.targets.size() != 1 || cut.tools.empty()
         || cut.targets.front().IsNil() || feature.inputEntityIds.size() != 1 + cut.tools.size()

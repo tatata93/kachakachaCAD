@@ -20,7 +20,11 @@ namespace kachakacha::v2::kernel::detail {
 bool ProbeStepForRebuild(const std::vector<modeling::KernelShapeHandle>& handles, double toleranceMm);
 
 // Only the solids actually read from the final STEP are checked here.
-std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>& solids);
+std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>& solids,
+    bool* cylinderOnly = nullptr);
+
+// An export candidate. Requires strict validation against the original and read-back.
+TopoDS_Shape CylinderStepCopy(const TopoDS_Shape& original);
 
 struct StepSourceEdge {
     TopoDS_Edge locatedEdge;

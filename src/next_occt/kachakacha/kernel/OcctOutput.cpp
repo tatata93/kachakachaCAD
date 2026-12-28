@@ -748,15 +748,18 @@ bool CheckTrimCopy(const TopoDS_Shape& original, const TopoDS_Shape& copy)
     return true;
 }
 
-std::optional<std::string> RetryStepTrim(const std::vector<TopoDS_Shape>& shapes, const StepSolidFacts& source)
+std::optional<std::string> RetryStepTrim(const std::vector<TopoDS_Shape>& shapes, const StepSolidFacts& source,
+    bool cylinderOnly)
 {
     // Only a single strictly valid native solid can qualify. A failed
     // transfer must not conceal an existing trim fault or a mixed batch.
     if (shapes.size() != 1 || shapes.front().ShapeType() != TopAbs_SOLID) return std::nullopt;
     try {
         if (!BRepCheck_Analyzer(shapes.front(), true, true, true).IsValid()) return std::nullopt;
-        const auto aligned = ReparameterizeStepBoundaries(shapes);
-        if (aligned.empty() || !CheckTrimCopy(shapes.front(), aligned.front())
+        const auto aligned = cylinderOnly
+            ? std::vector<TopoDS_Shape>{detail::CylinderStepCopy(shapes.front())}
+            : ReparameterizeStepBoundaries(shapes);
+        if (aligned.empty() || aligned.front().IsNull() || !CheckTrimCopy(shapes.front(), aligned.front())
             || !BRepCheck_Analyzer(aligned.front(), true, true, true).IsValid()) return std::nullopt;
         StepReadback checked;
         auto bytes = CheckedStepText(aligned, false, source, checked,
@@ -1026,12 +1029,14 @@ Result<std::string> StepCandidate(const std::vector<KernelShapeHandle>& handles,
         // failed trim check trigger a different subdivision or looser tolerance.
         if (use == StepUse::File) {
             stage = "STEP再読込後の辺と面の照合";
-            if (auto problem = detail::StepTrimProblem(readback.solids)) {
-                if (problem->IsError()) {
-                    auto retry = RetryStepTrim(shapes, source);
-                    if (!retry) return Result<std::string>::Failure(std::move(*problem));
-                    CacheStep(key, *retry);
-                    return Result<std::string>::Success(std::move(*retry));
+            bool cylinderOnly = false;
+            if (auto problem = detail::StepTrimProblem(readback.solids, &cylinderOnly)) {
+                if (problem->IsError() || cylinderOnly) {
+                    if (auto retry = RetryStepTrim(shapes, source, cylinderOnly)) {
+                        CacheStep(key, *retry);
+                        return Result<std::string>::Success(std::move(*retry));
+                    }
+                    if (problem->IsError()) return Result<std::string>::Failure(std::move(*problem));
                 }
                 if (problem->code == "EXP-W003" && !MarkReferenceStep(*content))
                     return Result<std::string>::Failure(base::MakeError("EXP-P003",

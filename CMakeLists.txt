@@ -851,6 +851,7 @@ add_library(kachakacha_v2_occt STATIC
     src/next_occt/kachakacha/kernel/OcctImage.cpp
     src/next_occt/kachakacha/kernel/OcctOutput.cpp
     src/next_occt/kachakacha/kernel/OcctStepRoundTrip.cpp
+    src/next_occt/kachakacha/kernel/OcctCylinderStepTrim.cpp
     src/next_occt/kachakacha/kernel/OcctContact.cpp
     src/next_occt/kachakacha/kernel/OcctRegionSplit.cpp
     src/next_occt/kachakacha/kernel/OcctLocalTrim.cpp
@@ -1161,6 +1162,7 @@ kachakacha_add_v2_test(sub_document_tests tests_v2/sub_document_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_curve_round_trip_tests tests_v2/kernel_curve_round_trip_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_er_export_tests tests_v2/kernel_er_export_tests.cpp)
     kachakacha_add_v2_kernel_test(kernel_export_tests tests_v2/kernel_export_tests.cpp)
+    target_sources(kachakacha_v2_kernel_export_tests PRIVATE tests_v2/kernel_step_trim_tests.cpp)
     target_compile_definitions(kachakacha_v2_kernel_export_tests PRIVATE
         KACHACAD_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests_v2/fixtures")
 endif()

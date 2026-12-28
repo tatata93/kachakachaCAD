@@ -321,8 +321,10 @@ std::optional<MatchedStepEdges> MatchStepEdges(STEPControl_Reader& reader,
 
 }
 
-std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>& solids)
+std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>& solids, bool* cylinderOnly)
 {
+    if (cylinderOnly) *cylinderOnly = false;
+    bool allCylinders = true;
     // Keep the existing solid, volume, bounds and boundary checks mandatory.
     // The additional check targets the trimmed bilinear patches of folded
     // stock. Other surfaces can acquire a smaller tolerance in the reader;
@@ -354,6 +356,7 @@ std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>&
                 const double excess = check.MaxDistance() - tolerance;
                 if (excess <= 0.) continue;
                 measured = true;
+                if (surface.GetType() != GeomAbs_Cylinder) allCylinders = false;
                 if (!bilinear && excess <= largestExcess) continue;
                 std::ostringstream message;
                 message << "再読込した立体 " << index + 1 << " の面 " << faceIndex << "、辺 " << edgeIndex
@@ -375,6 +378,7 @@ std::optional<base::Diagnostic> StepTrimProblem(const std::vector<TopoDS_Shape>&
             return base::MakeError("EXP-P003", "STEPの厳密検査に失敗したため保存しませんでした。",
                 "再読込した立体 " + std::to_string(index + 1) + " の境界を確認してください。");
     }
+    if (cylinderOnly) *cylinderOnly = warning.has_value() && allCylinders;
     return warning;
 }
 

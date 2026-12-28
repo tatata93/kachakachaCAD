@@ -14,6 +14,7 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 
 #include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctMeshPlanarFaces.h"
 #include "kachakacha/kernel/OcctSolidTopology.h"
 
 #include <BRepBndLib.hxx>
@@ -31,7 +32,6 @@
 #include <BRepGProp.hxx>
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include <IFSelect_ReturnStatus.hxx>
-#include <BRepMesh_IncrementalMesh.hxx>
 #include <BRepTools.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
@@ -397,11 +397,9 @@ struct Triangle {
 [[nodiscard]] std::vector<Triangle> Triangulate(const TopoDS_Shape& shape,
     double deflectionMm)
 {
-    BRepMesh_IncrementalMesh mesh(shape, deflectionMm, Standard_False, 0.5,
-        Standard_True);
-    (void)mesh;
+    const auto mesh = detail::TessellatedCopy(shape, deflectionMm);
     std::vector<Triangle> triangles;
-    for (TopExp_Explorer explorer(shape, TopAbs_FACE); explorer.More(); explorer.Next()) {
+    for (TopExp_Explorer explorer(mesh, TopAbs_FACE); explorer.More(); explorer.Next()) {
         const TopoDS_Face face = TopoDS::Face(explorer.Current());
         TopLoc_Location location;
         const occ::handle<Poly_Triangulation> facets =

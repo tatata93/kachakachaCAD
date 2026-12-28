@@ -31,6 +31,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepLib.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <Geom_OffsetSurface.hxx>
 #include <Geom_BezierCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
@@ -69,6 +70,7 @@
 #include <GProp_GProps.hxx>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -935,6 +937,49 @@ KACHA_V2_TEST(kernel_export, mesh_reuse_checks_geometry_quality_and_handle_lifet
     Require(!kernel::BuildShapeMesh(duplicate,.02).HasValue(),"released handle cannot retrieve a cached mesh");
     kernel::ClearShapeCache();
     Require(kernel::detail::MeshCacheHits()==0,"document cache reset also releases meshes");
+}
+
+KACHA_V2_TEST(kernel_export, local_vertex_tolerance_must_not_coarsen_the_offset_face)
+{
+    using namespace kachakacha::v2;
+    NCollection_Array2<gp_Pnt> poles(1, 3, 1, 3);
+    for (int i = 1; i <= 3; ++i) {
+        for (int j = 1; j <= 3; ++j) {
+            poles.SetValue(i, j, gp_Pnt(2. * i, 2. * j, (i == 2 ? 1. : 0.) + (j == 2 ? .6 : 0.)));
+        }
+    }
+    occ::handle<Geom_BezierSurface> baseSurface = new Geom_BezierSurface(poles);
+    occ::handle<Geom_OffsetSurface> surface = new Geom_OffsetSurface(baseSurface, .3);
+    const auto face = BRepBuilderAPI_MakeFace(surface, 1.e-7).Face();
+    const auto original = kernel::StoreShape(face);
+    auto copy = BRepBuilderAPI_Copy(face, true, false).Shape();
+    TopExp_Explorer vertices(copy, TopAbs_VERTEX);
+    Require(vertices.More(), "offset patch has a corner");
+    // A Boolean can enlarge one corner's tolerance while leaving the support unchanged.
+    BRep_Builder().UpdateVertex(TopoDS::Vertex(vertices.Current()), .011);
+    const auto cut = kernel::StoreShape(copy);
+    const auto before = kernel::CaptureOutputShape(cut);
+    for (double deflection : {.001, .0001}) {
+        const auto reference = kernel::BuildShapeMesh(original, deflection);
+        const auto actual = kernel::BuildShapeMesh(cut, deflection);
+        Require(reference.HasValue() && actual.HasValue(), "both offset patches must tessellate");
+        const auto& wanted = reference.Value().triangles;
+        const auto& got = actual.Value().triangles;
+        Require(!wanted.empty() && got.size() == wanted.size(), "same density despite the corner tolerance");
+        double worst = 0.;
+        for (std::size_t i = 0; i < wanted.size(); ++i) {
+            for (std::size_t k = 0; k < 3; ++k) {
+                worst = std::max(worst, geometry::Distance(wanted[i].points[k], got[i].points[k]));
+            }
+        }
+        Require(worst <= 1.e-10, "same triangles on the unchanged support");
+        const auto measured = kernel::MeasureMesh(cut, deflection);
+        Require(measured.HasValue() && measured.Value().triangleCount == got.size(), "measure the export mesh");
+    }
+    const auto after = kernel::CaptureOutputShape(cut);
+    Require(before.HasValue() && after.HasValue() && before.Value() == after.Value(), "source BRep is untouched");
+    kernel::ReleaseShape(cut);
+    kernel::ReleaseShape(original);
 }
 
 KACHA_V2_TEST(kernel_export, boundary_coincidence_is_only_a_finite_trim_upper_bound)

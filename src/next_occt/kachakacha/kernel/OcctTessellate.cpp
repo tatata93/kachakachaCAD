@@ -238,7 +238,15 @@ TopoDS_Shape MakeMeshingCopy(const TopoDS_Shape& shape, double deflectionMm)
         if (!copy.IsDone()) throw Standard_Failure("Cannot copy shape for display");
         meshingShape = copy.Shape();
     }
-    BRepMesh_IncrementalMesh mesh(meshingShape, deflectionMm, false, 0.12, true);
+    IMeshTools_Parameters parameters;
+    parameters.Deflection = deflectionMm;
+    parameters.Angle = 0.12;
+    parameters.InParallel = true;
+    // A cut can give one corner a large topological tolerance. OCCT otherwise
+    // uses twice that tolerance as a lower bound for the entire face's chord
+    // error, even far from the cut. Keep the requested interior deflection.
+    parameters.ForceFaceDeflection = true;
+    BRepMesh_IncrementalMesh mesh(meshingShape, parameters);
     (void)mesh;
     return meshingShape;
 }

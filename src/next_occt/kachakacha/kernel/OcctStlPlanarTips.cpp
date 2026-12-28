@@ -361,6 +361,7 @@ TopoDS_Shape TessellateStlPlanarTips(const TopoDS_Shape& source, double deflecti
         mesher.SetShape(copy);
         auto& parameters = mesher.ChangeParameters();
         parameters.Deflection = refined;
+        parameters.ForceFaceDeflection = true;
         parameters.Angle = 0.12;
         parameters.InParallel = true;
         const occ::handle<AlignedTipContext> context = new AlignedTipContext(refined);

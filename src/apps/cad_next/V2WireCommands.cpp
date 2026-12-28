@@ -43,6 +43,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1092,6 +1094,31 @@ QString TransformSelectionError(const kachakacha::v2::document::Document& docume
     return {};
 }
 
+using PartReplacements = std::unordered_map<kachakacha::v2::base::EntityId, kachakacha::v2::base::EntityId>;
+
+// 部品の変換は部品全体に作用する。元部品の一時的な面番号や辺は新しい形に渡さない。
+void SelectTransformedParts(V2Viewport& viewport, const PartReplacements& replacements)
+{
+    using namespace kachakacha::v2;
+    if (replacements.empty()) return;
+    app::SelectionSet next;
+    std::unordered_set<base::EntityId> seen;
+    // AdoptCurrentDocument の選択整理後なので、線・点の部分選択と順序をそのまま保てる。
+    for (const auto& ref : viewport.Selection().ordered) {
+        const auto found = replacements.find(ref.entityId);
+        if (found == replacements.end()) {
+            if (seen.insert(ref.entityId).second) next.entityIds.push_back(ref.entityId);
+            next.ordered.push_back(ref);
+        } else if (seen.insert(found->second).second) {
+            next.entityIds.push_back(found->second);
+            app::SelectionRef part;
+            part.entityId = found->second;
+            next.ordered.push_back(part);
+        }
+    }
+    viewport.SetSelection(std::move(next));
+}
+
 QString TransformResult(const kachakacha::v2::modeling::TransformPlan& plan, const QString& label,
     int points, int wires, int parts)
 {
@@ -1225,6 +1252,7 @@ void V2MainWindow::ApplyTransformPlan(
     int parts = 0;
     int points = 0;
     std::vector<base::EntityId> consumedParts;
+    PartReplacements replacements;
     ReplaceSelectedWires::Commands pending;
     const auto previousProblems = rebuildProblems_;
     // 複数対象とその参照先を一度に確認し、どれかが失敗すれば文書を戻す。
@@ -1252,14 +1280,18 @@ void V2MainWindow::ApplyTransformPlan(
             ++points;
         } else if (entity->kind == domain::EntityKind::Part) {
             SetStatus(QStringLiteral("%1: 選んだ部品を変換できません。").arg(label));
-            if (!TransformOnePart(definition, entityId, label, !plan.keepsSource)) {
+            const auto output = TransformOnePart(definition, entityId, label, !plan.keepsSource);
+            if (!output) {
                 const auto problem = StatusText();
                 rollback();
                 SetStatus(problem);
                 return;
             }
             ++parts;
-            if (!plan.keepsSource) consumedParts.push_back(entityId);
+            if (!plan.keepsSource) {
+                consumedParts.push_back(entityId);
+                replacements.emplace(entityId, *output);
+            }
         } else if (TransformOneWire(definition, entityId, label, !plan.keepsSource, selection, &pending)) {
             ++wires;
         } else {
@@ -1303,6 +1335,7 @@ void V2MainWindow::ApplyTransformPlan(
         return;
     }
     AdoptCurrentDocument(!rebuilt);
+    SelectTransformedParts(*viewport_, replacements);
     SetStatus(TransformResult(plan, label, points, wires, parts));
 }
 

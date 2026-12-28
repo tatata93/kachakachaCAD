@@ -131,11 +131,14 @@ struct Box3 {
         return false;
     }
     auto& viewport = window.Viewport();
-    window.RunCommand("part.move");
-    viewport.SetSnapSuppressed(true);   // 部品の角へ吸い付かせない(動かす量をきっちり見る)
-    viewport.ClickAt(QPointF(viewport.width() * 0.50, viewport.height() * 0.50));
-    viewport.ClickAt(QPointF(viewport.width() * 0.65, viewport.height() * 0.50));
-    viewport.SetSnapSuppressed(false);
+    const auto moveRight = [&] {
+        window.RunCommand("part.move");
+        viewport.SetSnapSuppressed(true);   // 部品の角へ吸い付かせない
+        viewport.ClickAt(QPointF(viewport.width() * 0.50, viewport.height() * 0.50));
+        viewport.ClickAt(QPointF(viewport.width() * 0.65, viewport.height() * 0.50));
+        viewport.SetSnapSuppressed(false);
+    };
+    moveRight();
     const auto visible = VisibleParts(window);
     if (!Explain((std::string("動かすと見える部品は 1 つ(") + window.StatusText().toStdString() + ")")
                      .c_str(),
@@ -152,6 +155,19 @@ struct Box3 {
                 && Near(after->minimum.y, before.minimum.y) && Near(after->maximum.z, before.maximum.z))) {
         return false;
     }
+    if (!Explain("部品全体を移動した後の選択は移動先だけ",
+            viewport.Selection().entityIds == visible && viewport.Selection().ordered.size() == 1
+                && viewport.Selection().ordered.front().entityId == visible.front()
+                && !viewport.Selection().ordered.front().pickedFaceIndex)) return false;
+    moveRight();
+    const auto twice = VisibleParts(window);
+    const auto second = twice.size() == 1 ? BoundsOf(window, twice.front()) : std::nullopt;
+    if (!Explain("選び直さず続けて移動すると同じ箱がさらに右へ動く",
+            second && twice != visible && viewport.Selection().entityIds == twice
+                && Near(second->minimum.x, before.minimum.x + 2.0 * dx)
+                && Near(second->maximum.x, before.maximum.x + 2.0 * dx))) return false;
+    window.RunCommand("edit.undo");
+    if (!Explain("2回目だけを取り消せる", VisibleParts(window) == visible)) return false;
     window.RunCommand("edit.undo");
     const auto undone = VisibleParts(window);
     if (!Explain("1回の取り消しで元の部品だけが見える", undone.size() == 1 && undone.front() == box)) {
@@ -201,7 +217,7 @@ struct Box3 {
     const auto visible = VisibleParts(window);
     if (!Explain((std::string("鏡に写すと見える部品は 2 つ(") + window.StatusText().toStdString() + ")")
                      .c_str(),
-            visible.size() == 2)) {
+            visible.size() == 2 && viewport.Selection().entityIds == std::vector<EntityId>{box})) {
         return false;
     }
     const EntityId copy = visible.front() == box ? visible.back() : visible.front();

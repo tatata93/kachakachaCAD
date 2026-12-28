@@ -16,6 +16,7 @@
 
 #include <QString>
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,7 +74,7 @@ using kachakacha::v2::domain::WireTransformMethod;
 //! replacesSource: 動かす・回す(元を置き換える)なら真。
 //! 名前: 動かす・回すは元の名前のまま、写す・鏡・並べるは「〜 コピー」「〜 鏡」。
 //! 用途と材料は引き継ぐ。置換は元の所属、新しい複製は確定時の作業先を使う。
-bool V2MainWindow::TransformOnePart(const TransformWireDefinition& definition,
+std::optional<EntityId> V2MainWindow::TransformOnePart(const TransformWireDefinition& definition,
     const EntityId& partId, const QString& labelJa, bool replacesSource)
 {
     using kachakacha::v2::document::AddFeatureCommand;
@@ -86,13 +87,13 @@ bool V2MainWindow::TransformOnePart(const TransformWireDefinition& definition,
     const auto* source = session_->GetDocument().FindEntity(partId);
     const auto shape = partShapes_.find(partId.ToString());
     if (source == nullptr || source->kind != EntityKind::Part || shape == partShapes_.end()) {
-        return false;
+        return std::nullopt;
     }
     const auto built = kachakacha::v2::kernel::TransformShape(shape->second,
         KernelTransformFor(definition));
     if (!built.HasValue()) {
         ReportDiagnostics(built.Diagnostics());
-        return false;
+        return std::nullopt;
     }
     kachakacha::v2::domain::TransformPartDefinition place;
     place.method = PartMethodFor(definition.method);
@@ -133,11 +134,11 @@ bool V2MainWindow::TransformOnePart(const TransformWireDefinition& definition,
         replacesSource ? OutputGroup::PreserveExplicit : OutputGroup::ActiveByDefault));
     if (!added.committed) {
         ReportDiagnostics(added.diagnostics);
-        return false;
+        return std::nullopt;
     }
     partShapes_[entity.id.ToString()] = built.Value().handle;
     partEdges_[entity.id.ToString()] = std::move(edges);
-    return true;
+    return entity.id;
 }
 
 //! 開き直したときの作り直し: 元の部品(先に作り直してある)に同じ変換を掛ける。

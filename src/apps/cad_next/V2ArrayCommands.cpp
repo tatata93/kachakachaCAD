@@ -113,7 +113,7 @@ bool V2MainWindow::TransformOneEntity(
         return result.committed;
     }
     if (entity != nullptr && entity->kind == kachakacha::v2::domain::EntityKind::Part) {
-        return TransformOnePart(definition, entityId, labelJa, false);
+        return TransformOnePart(definition, entityId, labelJa, false).has_value();
     }
     return TransformOneWire(definition, entityId, labelJa, false, viewport_->Selection());
 }

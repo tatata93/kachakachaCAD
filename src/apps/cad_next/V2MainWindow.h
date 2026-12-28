@@ -533,7 +533,7 @@ public:
         kachakacha::v2::base::EntityId entityId, const QString& labelJa, bool replacesSource,
         const kachakacha::v2::app::SelectionSet& selection,
         std::vector<std::unique_ptr<kachakacha::v2::document::DocumentCommand>>* pending = nullptr);
-    [[nodiscard]] bool TransformOnePart(
+    [[nodiscard]] std::optional<kachakacha::v2::base::EntityId> TransformOnePart(
         const kachakacha::v2::domain::TransformWireDefinition& definition,
         const kachakacha::v2::base::EntityId& partId, const QString& labelJa, bool replacesSource);
     bool RebuildTransformPartShape(const kachakacha::v2::domain::Feature& feature,

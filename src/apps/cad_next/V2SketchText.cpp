@@ -2,6 +2,7 @@
 #include <QObject>
 #include <QString>
 #include "V2SketchText.h"
+#include "V2PlanePreview.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "kachakacha/app/Selection.h"
@@ -139,7 +140,6 @@ void OpenSketchText(V2MainWindow& w,std::function<void()> refresh)
     using namespace kachakacha::v2;
     if(auto* old=w.findChild<QDialog*>("sketchText")){old->raise();return;}
     auto& view=w.Viewport();
-    const auto plane=view.WorkPlane();
     Path path;
     const auto revision=w.Session().GetDocument().Revision();
     const auto selected=app::SelectedCurves(view.Selection(),w.Session().Scene());
@@ -176,7 +176,7 @@ void OpenSketchText(V2MainWindow& w,std::function<void()> refresh)
         auto f=font->currentFont();f.setBold(bold->isChecked());f.setItalic(italic->isChecked());
         std::vector<Loop> loops;
         auto problem=MakeText({input->text(),f,size->value(),u->value(),v->value(),
-            a->value()*std::acos(-1.)/180.,offset->value(),use,reverse->isChecked()},plane,path,loops);
+            a->value()*std::acos(-1.)/180.,offset->value(),use,reverse->isChecked()},w.Viewport().WorkPlane(),path,loops);
         if(w.Session().GetDocument().Revision()!=revision)problem=QStringLiteral("図面が変わりました。文字を開き直してください。");
         ok->setEnabled(problem.isEmpty());
         if(!problem.isEmpty()){w.Viewport().HideToolPreview();status->setText(problem);return;}
@@ -203,6 +203,7 @@ void OpenSketchText(V2MainWindow& w,std::function<void()> refresh)
         d->accept();refresh();w.Viewport().SetSelection(added);
     };
     auto update=[build]{build(false);};
+    V2PlanePreview::Watch(view,*d,update);
     QObject::connect(input,&QLineEdit::textChanged,d,update);
     QObject::connect(font,&QFontComboBox::currentFontChanged,d,update);
     for(auto* b:{bold,italic,along,reverse})QObject::connect(b,&QCheckBox::toggled,d,update);

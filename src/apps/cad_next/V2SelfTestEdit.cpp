@@ -27,6 +27,9 @@
 #include <QPointF>
 #include <QString>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QKeyEvent>
 #include <QListWidget>
 #include <QDir>
@@ -733,11 +736,52 @@ bool CaseOwnerSectionDisplay(V2MainWindow& w) {
     Note(("owner mesh counts original="+std::to_string(count)+" clipped="+std::to_string(clipped)).c_str());
     return Explain("owner model section changes only displayed geometry",clipped>0&&clipped!=count&&w.Viewport().ShapeTriangleCount()==count&&w.Session().GetDocument().Revision()==revision);
 }
+
+bool CaseDrawingPlaneSwitch(V2MainWindow& w, bool gear)
+{
+    w.RunCommand("file.new");
+    auto& view = w.Viewport();
+    auto* plane = w.findChild<QComboBox*>(QStringLiteral("drawingPlane"));
+    if (!plane || plane->count() < 3) return false;
+    plane->setCurrentIndex(0);
+    w.RunCommand(gear ? "sketch.gear" : "sketch.text");
+    if (!gear) {
+        auto* input = w.findChild<QLineEdit*>(QStringLiteral("sketchTextValue"));
+        if (!input) return false;
+        input->setText(QStringLiteral("L"));
+    }
+    auto* create = w.findChild<QPushButton*>(gear ? QStringLiteral("gearCreate") : QStringLiteral("textCreate"));
+    if (!create || !create->isEnabled() || view.ToolPreview().empty()) return false;
+    const auto revision = w.Session().GetDocument().Revision();
+    for (int index : {1, 2}) {
+        plane->setCurrentIndex(index);
+        const auto& frame = view.WorkPlane();
+        if (view.ToolPreview().empty() || w.Session().GetDocument().Revision() != revision) return false;
+        for (const auto& line : view.ToolPreview()) {
+            if (line.empty()) return false;
+            for (const auto& p : line) {
+                if (std::abs(frame.SignedDistance(p)) > 1.e-8) return false;
+            }
+        }
+    }
+    const auto target = view.WorkPlane();
+    if (std::abs(target.normal.x) < .99) return false;
+    create->click();
+    if (!view.ToolPreview().empty() || CountOfKind(w, EntityKind::Wire) != (gear ? 2 : 1)) return false;
+    const auto& curves = w.Session().Scene().curves;
+    if (curves.empty()) return false;
+    for (const auto& curve : curves)
+        for (const double t : {0., .25, .5, .75, 1.})
+            if (std::abs(target.SignedDistance(curve.segment.Evaluate(t))) > 1.e-8) return false;
+    return true;
+}
 } // namespace
 
 std::vector<SelfTestCase> EditCases()
 {
     std::vector<SelfTestCase> cases={
+        {"HP-GEAR changing work plane updates preview and saved outline", [](auto& w){ return CaseDrawingPlaneSwitch(w, true); }},
+        {"HP-TEXT changing work plane updates preview and saved outline", [](auto& w){ return CaseDrawingPlaneSwitch(w, false); }},
         {"HP-MOVE-01 ワイヤー移動で立体の参照を保ち、輪郭を壊す変更を戻す", CaseMoveWireWithDependentPart},
         {"HP-DEL-10 source edge deletion removes dependent solid after confirmation",CaseDependentPartialWire},
         {"HP-DEL-08 dependent deletion shows preview and supports cancel Undo Redo",CaseDependentDeletePreview},

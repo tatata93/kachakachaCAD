@@ -3,6 +3,7 @@
 #include "V2ToolSelection.h"
 #include "V2GeneratedWirePicking.h"
 #include "V2Viewport.h"
+#include "V2PlanePreview.h"
 #include "V2DocumentTiming.h"
 #include "V2TransformPreview.h"
 #include "V2DrawingCommit.h"
@@ -229,6 +230,7 @@ void V2Viewport::SetWorkPlane(const WorkPlaneFrame& plane)
     scene.workPlane.normal = plane.normal;
     scene.workPlane.uDirection = plane.uAxis;
     session_->SetScene(std::move(scene));
+    V2PlanePreview::Notify(*this);
     update();
 }
 

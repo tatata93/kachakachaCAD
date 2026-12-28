@@ -1,4 +1,5 @@
 #include "V2SpurGear.h"
+#include "V2PlanePreview.h"
 #include "V2MainWindow.h"
 #include "V2Viewport.h"
 #include "kachakacha/app/Selection.h"
@@ -21,7 +22,6 @@ void OpenSpurGear(V2MainWindow& window, std::function<void(double)> refresh)
     auto& viewport = window.Viewport();
     auto& doc = window.Session().GetDocument();
     const auto revision = doc.Revision();
-    const auto plane = viewport.WorkPlane();
     auto* dialog = new QDialog(&window, Qt::Tool);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setObjectName("spurGear");
@@ -59,7 +59,7 @@ void OpenSpurGear(V2MainWindow& window, std::function<void(double)> refresh)
     const auto build = [=, &doc, &viewport, &window](bool save) {
         const modeling::SpurGearInput in{module->currentData().toDouble(), int(teeth->value()), bore->value(), width->value()};
         width->setEnabled(solid->isChecked());
-        auto p = modeling::MakeSpurGear(in, plane);
+        auto p = modeling::MakeSpurGear(in, viewport.WorkPlane());
         if (doc.Revision() != revision) p.error = "図面が変更されました。開き直してください。";
         create->setEnabled(p.error.empty());
         if (!p.error.empty()) { summary->setText(QString::fromStdString(p.error)); viewport.HideToolPreview(); return; }
@@ -93,6 +93,7 @@ void OpenSpurGear(V2MainWindow& window, std::function<void(double)> refresh)
         if (makeSolid) refresh(in.widthMm);
     };
     auto update = [build] { build(false); };
+    V2PlanePreview::Watch(viewport, *dialog, update);
     QObject::connect(module, &QComboBox::currentIndexChanged, dialog, update);
     for (auto* spin : {teeth, bore, width}) QObject::connect(spin, &QDoubleSpinBox::valueChanged, dialog, update);
     QObject::connect(solid, &QCheckBox::toggled, dialog, update);

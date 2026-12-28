@@ -9,7 +9,20 @@
 #include "kachakacha/kernel/OcctShapeTransfer.h"
 #include "kachakacha/modeling/ExtrudeInput.h"
 
+#ifdef KACHACAD_V2_WITH_OCCT
+#include "kachakacha/geometry/Units.h"
+#include "kachakacha/kernel/OcctShapeCache.h"
+#include "kachakacha/kernel/OcctSurfaceExtrude.h"
+#include <BRepBuilderAPI_MakeFace.hxx>
+#include <IntCurvesFace_ShapeIntersector.hxx>
+#include <TopoDS_Shape.hxx>
+#include <gp_Lin.hxx>
+#include <gp_Pln.hxx>
+#endif
+
 #include <algorithm>
+#include <cmath>
+#include <string>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -235,5 +248,59 @@ KACHA_V2_TEST(extrude_topology, separate_vertices_of_short_profile_edges_survive
         kernel::ReleaseShape(part.handle);
     }
 }
+
+#ifdef KACHACAD_V2_WITH_OCCT
+KACHA_V2_TEST(extrude_topology, finite_face_preserves_both_holes_for_all_loop_windings)
+{
+    using namespace kernel;
+    const auto tolerance = geometry::GeometryTolerance::Default();
+    // Two independently drawn openings. The plane inferred for the outer loop
+    // can flip even when neither circle has been edited.
+    for (int winding = 0; winding < 8; ++winding) {
+        for (const double height : {0.10, -0.60, 3.60}) {
+            ClearShapeCache();
+            modeling::ExtrudeRequest request;
+            request.outputs.part = true;
+            Append(request, (winding & 1) ? Rectangle(6, -3, -6, 3) : Rectangle(-6, -3, 6, 3));
+            const auto addHole = [&](int bit, double x, double radius) {
+                app::ProfileBoundary opening;
+                const double normal = (winding & bit) ? -1. : 1.;
+                opening.segments = {geometry::CurveSegment::MakeCircle({x, 0, 0},
+                    {0, 0, normal}, {1, 0, 0}, radius).Value()};
+                Append(request, opening);
+            };
+            addHole(2, -2, 1.32);
+            addHole(4, 2, 1.48);
+            request.directionMode = modeling::ExtrudeDirectionMode::CustomXYZ;
+            request.customDirection = {height == 3.60 ? .25 : 0., 0., 1.};
+            request.reversed = height < 0;
+            request.extent = modeling::ExtrudeExtentMode::ToTarget;
+            const auto stop = StoreShape(BRepBuilderAPI_MakeFace(
+                gp_Pln(gp_Pnt(0, 0, height), gp_Dir(0, 0, 1)), -9, 9, -4, 4).Face());
+            const auto made = BuildExtrudeToFace(request, {}, stop, tolerance);
+            Require(made.HasValue(), "winding " + std::to_string(winding) + ", height "
+                + std::to_string(height) + ": " + made.FirstSummaryJa());
+            Require(made.Value().parts.size() == 1, "Only one body, both holes open");
+            const double area = 72.0 - geometry::kPi * (1.32 * 1.32 + 1.48 * 1.48);
+            test::RequireNear(made.Value().totalVolumeMm3, area * std::abs(height), 1e-5,
+                "Volume must exclude both holes even for oblique travel");
+            const auto handle = made.Value().parts.front().handle;
+            const auto valid = CheckSolidForExport(handle, tolerance.modelLinearMm);
+            Require(valid.HasValue() && valid.Value().Ok(), "Closed solid for export");
+            TopoDS_Shape shape;
+            Require(LookupShape(handle, shape), "Output handle retained");
+            IntCurvesFace_ShapeIntersector hits;
+            hits.Load(shape, 1e-7);
+            for (double x : {-2., 0., 2.}) {
+                hits.Perform(gp_Lin(gp_Pnt(x, 0, 0), gp_Dir(height == 3.60 ? .25 : 0., 0., 1.)), -8, 8);
+                Require(hits.IsDone() && hits.NbPnt() == (x == 0 ? 2 : 0),
+                    "The web remains between two clear bores");
+            }
+        }
+    }
+    ClearShapeCache();
+}
+#endif
+
 KACHA_V2_TEST_MAIN("kernel_extrude_topology_tests")
 

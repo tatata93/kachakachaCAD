@@ -51,6 +51,7 @@
 #include <cmath>
 #include <string>
 #include <utility>
+#include <vector>
 
 using kachakacha::v2::geometry::CurveKind;
 using kachakacha::v2::geometry::CurveSegment;
@@ -279,6 +280,48 @@ void V2Viewport::RebuildMapping()
     session_->SetMapping(mapping_);
 }
 
+namespace {
+
+// 選択にフィットした直後に端点を押せるようにする。操作板の当たり判定は変えない。
+void KeepFitPointsClearOfNavigator(const V2Viewport& view, const std::vector<Vector3>& points,
+    double horizontal, double vertical, Vector3& center, double& visibleWidth)
+{
+    if (points.empty() || view.width() <= 0 || view.height() <= 0) return;
+    const auto nav = view.ViewGadgets();
+    if (nav.gadgets.empty()) return;
+    constexpr double margin = 10.0; // 端点を拾う余白（論理ピクセル）
+    const double w = view.width(), h = view.height();
+    const QRectF covered = QRectF(nav.xPx, nav.yPx, nav.widthPx, nav.heightPx)
+        .adjusted(-margin, -margin, margin, margin);
+    const auto right = kachakacha::v2::view::RightOf(view.Orientation());
+    const auto up = kachakacha::v2::view::UpOf(view.Orientation());
+    const double pxPerMm = w / visibleWidth;
+    const auto obscured = [&](const Vector3& p) {
+        return covered.contains(w * .5 + Dot(p - center, right) * pxPerMm,
+            h * .5 - Dot(p - center, up) * pxPerMm);
+    };
+    if (std::none_of(points.begin(), points.end(), obscured)) return;
+
+    // 操作板の左か下に収める。倍率を保てる方、同じなら画面移動が短い方を選ぶ。
+    const double roomLeft = covered.left() - margin;
+    const double roomBelow = h - covered.bottom() - margin;
+    if (std::max(roomLeft, roomBelow) <= 0.) return;
+    const auto fit = [pxPerMm](double room, double extent) {
+        if (room <= 0.) return 0.;
+        return extent > 0. ? std::min(pxPerMm, room / extent) : pxPerMm;
+    };
+    const double leftScale = fit(roomLeft, horizontal);
+    const double lowerScale = fit(roomBelow, vertical);
+    const double scale = std::max(leftScale, lowerScale);
+    const double dx = std::max(0., (w + horizontal * scale) * .5 - covered.left());
+    const double dy = std::max(0., covered.bottom() - (h - vertical * scale) * .5);
+    const bool moveLeft = leftScale > lowerScale || (leftScale == lowerScale && dx < dy);
+    center = center + (moveLeft ? right * (dx / scale) : up * (dy / scale));
+    visibleWidth = w / scale;
+}
+
+} // namespace
+
 void V2Viewport::FitToDocument(bool selectedOnly)
 {
     const auto& scene = session_->Scene();
@@ -286,6 +329,7 @@ void V2Viewport::FitToDocument(bool selectedOnly)
     bool any = false;
     Vector3 minimum{};
     Vector3 maximum{};
+    std::vector<Vector3> fitPoints;
     const auto include = [&](const Vector3& point) {
         if (!any) {
             minimum = point;
@@ -302,13 +346,19 @@ void V2Viewport::FitToDocument(bool selectedOnly)
     };
     for (const auto& curve : scene.curves) {
         if(!shown(curve.entityId))continue;
+        if (selectedOnly) {
+            fitPoints.push_back(curve.segment.StartPoint());
+            fitPoints.push_back(curve.segment.EndPoint());
+        }
         for (const Vector3& point :
             kachakacha::v2::geometry::SampleChain({curve.segment}, 0.05)) {
             include(point);
         }
     }
     for (const auto& point : scene.points) {
-        if(shown(point.entityId))include(point.position);
+        if (!shown(point.entityId)) continue;
+        include(point.position);
+        if (selectedOnly) fitPoints.push_back(point.position);
     }
     for (const auto& image : imageViews_) if(shown(image.entityId)) for (const auto& triangle : image.triangles)
         for (const auto& point : triangle.mesh.points) include(point);
@@ -334,6 +384,8 @@ void V2Viewport::FitToDocument(bool selectedOnly)
         const double vertical=extent(kachakacha::v2::view::UpOf(orientation_));
         const double aspect=static_cast<double>(std::max(1,width()))/std::max(1,height());
         visibleWidthMm_=std::max({horizontal,vertical*aspect,1.0})*1.2;
+        if (selectedOnly) KeepFitPointsClearOfNavigator(*this, fitPoints, horizontal, vertical,
+            center_, visibleWidthMm_);
     }
     RebuildMapping();
     update();

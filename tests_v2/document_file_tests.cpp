@@ -1054,7 +1054,7 @@ KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_o
     using namespace kachakacha::v2;
     using Cut = domain::BooleanDefinition;
     using Method = domain::CutMethod;
-    for (auto version : {Method::RuledV1, Method::TangentSeamV1})
+    for (auto version : {Method::RuledV1, Method::TangentSeamV1, Method::KnotIntersectionV1})
     for (auto side : {Side::Legacy, Side::RuledV1}) {
         for (bool enabled : {true, false}) for (bool hidden : {true, false}) {
             for (int extra : {0, 1, 2}) {
@@ -1067,13 +1067,13 @@ KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_o
                     auto& f = snapshot.features.back();
                     f.type = FeatureType::Boolean;
                     Cut cut;
-                    cut.mode = 1;
+                    cut.mode = method == Method::KnotIntersectionV1 ? 2 : 1;
                     cut.targets = {a};
                     cut.tools = {b};
-                    if (method != Method::TangentSeamV1) cut.tools.push_back(c);
+                    if (method == Method::RuledV1 || method == Method::Legacy) cut.tools.push_back(c);
                     cut.cutMethod = method;
                     f.inputEntityIds = {a, b};
-                    if (method != Method::TangentSeamV1) f.inputEntityIds.push_back(c);
+                    if (cut.tools.size() == 2) f.inputEntityIds.push_back(c);
                     f.definition = cut;
                 };
                 if (extra == 1) add(Method::Legacy);
@@ -1091,13 +1091,17 @@ KACHA_V2_TEST(documentFile, explicit_ruled_cuts_are_versioned_even_when_hidden_o
                     if (auto* cut = std::get_if<Cut>(&f.definition)) cut->cutMethod = Method::Legacy;
                 VerifyBandFile(test.file, side == Side::RuledV1);
                 if (extra || !enabled || hidden) continue;
-                const std::string key = version == Method::RuledV1
-                    ? "\"cutMethod\": \"ruled_v1\"" : "\"cutMethod\": \"tangent_seam_v1\"";
+                const bool common = version == Method::KnotIntersectionV1;
+                const std::string key = common ? "\"cutMethod\": \"knot_intersection_v1\""
+                    : version == Method::RuledV1 ? "\"cutMethod\": \"ruled_v1\"" : "\"cutMethod\": \"tangent_seam_v1\"";
                 RequireRejects(Replace(json, key, "\"cutMethod\": \"unknown\""), "KCD2-D003",
                     "new method must not be guessed");
                 RequireRejects(Replace(json, key, "\"cutMethod\": 0"), "KCD2-D002", "wrong type");
                 RequireRejects(Replace(json, key, "\"removed\": true"), "KCD2-D002", "missing marker");
-                RequireRejects(Replace(json, "\"mode\": 1", "\"mode\": 1.5"), "KCD2-D002", "fractional mode");
+                const auto mode = common ? "\"mode\": 2" : "\"mode\": 1";
+                RequireRejects(Replace(json, mode, "\"mode\": 1.5"), "KCD2-D002", "fractional mode");
+                RequireRejects(Replace(json, mode, common ? "\"mode\": 1" : "\"mode\": 2"),
+                    "KCD2-D002", "intersection and subtraction are not interchangeable");
                 RequireRejects(Replace(json, "\"schemaVersion\": 4", "\"schemaVersion\": 3"), "KCD2-D002",
                     "no silent downgrade");
                 RequireRejects(Replace(json, key, "\"cutMethod\": \"legacy\""), "KCD2-D001",

@@ -868,11 +868,12 @@ void ReadCutMethod(Loader& loader, Feature& feature, const JsonValue& definition
     }
     cut->cutMethod = loader.ParseEnum(kCutMethods, field->AsString(),
         where + ".cutMethod", domain::CutMethod::Legacy);
+    const int mode = cut->cutMethod == domain::CutMethod::KnotIntersectionV1 ? 2 : 1;
     if (cut->cutMethod != domain::CutMethod::Legacy &&
-        (loader.Number(definition, "mode", where) != 1
+        (loader.Number(definition, "mode", where) != mode
         || loader.Number(definition, "fragmentIndex", where) != -1
         || loader.Number(definition, "contactSide", where) != 0))
-        loader.Fail(kBadValue, "この切削方式は部品を引く操作でのみ使えます。", where);
+        loader.Fail(kBadValue, "切削・交差の計算方式が操作と一致しません。", where);
 }
 
 // 版3以降の混在文書で1個だけ方式欄が欠けても、旧方式に戻してしまわない。

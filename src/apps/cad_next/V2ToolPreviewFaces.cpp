@@ -28,8 +28,8 @@ void V2Viewport::SetToolPreviewFaces(
 
 void V2Viewport::DrawToolPreviewFaces(QPainter& painter) const
 {
-    if (toolPreviewMesh_.triangles.empty()) { return; }
-    // DrawToolPreview composites thickness once, after document wires.
+    // DrawToolPreview composites native solids and thickness once, after document wires.
+    if (toolPreviewMesh_.triangles.empty() || toolPreviewFaces_.empty()) return;
     if (!toolPreview_.empty() && v2preview::HasThicknessArrow(toolRoleLabels_)) return;
     using namespace kachakacha::v2;
     view::SurfaceRaster raster(width(), height());

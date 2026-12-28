@@ -326,7 +326,7 @@ void V2MainWindow::RefreshBooleanForSelectionChange()
     }
 }
 
-//! 土台と相手がそろっていれば **実際に足し引きして** 稜線を下見に出す。文書へは書かない。
+//! 確定時に渡す部品の面と稜線を下見に出す。文書へは書かない。
 void V2MainWindow::RefreshBooleanPreview()
 {
     booleanOutcome_ = kachakacha::v2::app::BooleanPreviewOutcome{};
@@ -379,19 +379,41 @@ void V2MainWindow::RefreshBooleanPreview()
     }
     auto preview = std::make_unique<v2ui::BooleanPreview>(parts.Value());
     preview->cutMethod = cutMethod;
+    kachakacha::v2::modeling::ShapeMesh combined;
     std::vector<std::vector<kachakacha::v2::geometry::Vector3>> lines;
     for (std::size_t i = 0; i < preview->parts.values.size(); ++i) {
         auto mesh = kachakacha::v2::kernel::BuildShapeMesh(preview->parts.values[i]);
-        if (!mesh.HasValue()) continue;
+        if (!mesh.HasValue() || mesh.Value().triangles.empty()) {
+            booleanOutcome_.refusalJa = "結果のすべての部品を下見できないため、確定できません。";
+            if (!mesh.HasValue()) booleanOutcome_.refusalJa += "\n" + mesh.FirstSummaryJa();
+            return;
+        }
         preview->meshes[i] = std::move(mesh.Value());
+        if (preview->meshes.size() > 1) {
+            const auto& triangles = preview->meshes[i].triangles;
+            combined.triangles.insert(combined.triangles.end(), triangles.begin(), triangles.end());
+        }
         const auto& edges = preview->meshes[i].edges;
         lines.insert(lines.end(), edges.begin(), edges.end());
+    }
+    if (preview->meshes.empty()) {
+        booleanOutcome_.refusalJa = "結果に下見できる部品がありません。";
+        return;
     }
     booleanOutcome_.available = true;
     booleanOutcome_.volumeMm3 = built.Value().volumeMm3;
     booleanOutcome_.previousVolumeMm3 = built.Value().previousVolumeMm3;
     booleanPreview_ = std::move(preview);
     viewport_->ShowToolPreview(std::move(lines));
+    // Native triangles already have normals. Do not expand them into a
+    // second array of polygons or re-mesh the solid on each view change.
+    viewport_->SetToolPreviewFaces({}, booleanPreview_->meshes.size() == 1
+        ? &booleanPreview_->meshes.front() : &combined);
+    // Keep the original shapes pickable but avoid z-fighting between the
+    // consumed solids and their coincident guide surfaces during preview.
+    std::vector<V2Viewport::FaceReference> sources{{booleanInput_.target, std::nullopt}};
+    for (const auto& id : booleanInput_.tools) sources.emplace_back(id, std::nullopt);
+    viewport_->SetFaceRoleColors({}, std::move(sources));
 }
 
 //! 棚・札・一番下の一行を、いまの入力に合わせる。
@@ -406,13 +428,14 @@ void V2MainWindow::RefreshBooleanDock()
         return entity != nullptr && !entity->displayName.empty() ? entity->displayName
                                                                  : std::string("名前のないもの");
     };
-    const bool previewShown = !viewport_->ToolPreview().empty();
+    const bool previewShown = booleanPreview_ != nullptr;
     std::vector<QString> lines;
     for (const std::string& line : kachakacha::v2::app::BooleanStatusLinesJa(booleanInput_,
              booleanOutcome_, previewShown)) {
         lines.push_back(QString::fromStdString(line));
     }
     using Method = kachakacha::v2::domain::CutMethod;
+    if (previewShown) lines.push_back(QStringLiteral("水色が結果です。元の部品は輪郭で表示しています。"));
     if (booleanPreview_ && booleanPreview_->cutMethod != Method::Legacy) {
         lines.push_back(booleanPreview_->cutMethod == Method::TangentSeamV1
             ? QStringLiteral("曲面板の継ぎ目を基準に切削を再計算しました。確定後は版4で保存します。")
@@ -458,6 +481,7 @@ void V2MainWindow::RefreshBooleanDock()
 void V2MainWindow::RefreshBooleanAll()
 {
     using namespace kachakacha::v2::app;
+    if (booleanPreview_) viewport_->SetFaceRoleColors({});
     const bool contact = RefreshContactPreview();
     if (!contact) {
         RefreshBooleanPreview();
@@ -514,6 +538,7 @@ void V2MainWindow::EndBoolean(bool keepTool)
     contactBase_.reset();
     contactBuilt_.reset();
     booleanShelfShown_ = keepTool;
+    if (booleanPreview_ && viewport_) viewport_->SetFaceRoleColors({});
     booleanPreview_.reset();
     booleanOutcome_ = kachakacha::v2::app::BooleanPreviewOutcome{};
     const auto kind=booleanInput_.kind;

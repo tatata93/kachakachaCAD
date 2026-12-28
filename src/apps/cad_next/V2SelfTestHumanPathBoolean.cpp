@@ -164,6 +164,8 @@ using kachakacha::v2::domain::EntityKind;
             status.find("生成可能") != std::string::npos
                 && status.find("mm3") != std::string::npos)
         || !Explain("下見が 3D に出ている", !window.Viewport().ToolPreview().empty())
+        || !Explain("下見の間は両方の入力を輪郭だけにする",
+            window.Viewport().FaceOutlineOnly(first, 0) && window.Viewport().FaceOutlineOnly(second, 1))
         || !Explain("下見の間、部品は増えない", CountOfKind(window, EntityKind::Part) == 2)
         || !Explain("一番下の一行は Preview only",
             window.ToolFooterTextJa().contains(QStringLiteral("Preview only")))) {
@@ -175,6 +177,8 @@ using kachakacha::v2::domain::EntityKind;
         || !Explain("足した部品が1つできる(元の2つは隠れる)",
             CountOfKind(window, EntityKind::Part) == 3)
         || !Explain("確定すると構えが解ける", !window.BooleanShelfShown())
+        || !Explain("確定後の入力には下見の輪郭指定が残らない",
+            !window.Viewport().FaceOutlineOnly(first, 0) && !window.Viewport().FaceOutlineOnly(second, 1))
         || !Explain("文書が変わっている", window.Session().GetDocument().Revision() != before)) {
         return false;
     }

@@ -146,7 +146,7 @@ void V2Viewport::ShowToolPreview(
 
 void V2Viewport::HideToolPreview()
 {
-    if (toolPreview_.empty() && toolPreviewFaces_.empty()) {
+    if (toolPreview_.empty() && toolPreviewFaces_.empty() && toolPreviewMesh_.triangles.empty()) {
         return;
     }
     toolPreview_.clear();
@@ -169,16 +169,16 @@ void V2Viewport::DrawToolPreview(QPainter& painter) const
         }
         DrawAnalysisLines(painter, view);
     }
-    if (toolPreview_.empty()) {
-        return;
-    }
-    painter.setBrush(Qt::NoBrush);
     const bool thick = v2preview::HasThicknessArrow(toolRoleLabels_);
-    if (thick && !toolPreviewMesh_.triangles.empty()) {
+    // A mesh-only preview is a finished solid. Draw its visible edges in
+    // the same depth pass as the material, just like a thickness preview.
+    if (!toolPreviewMesh_.triangles.empty() && (toolPreviewFaces_.empty() || (thick && !toolPreview_.empty()))) {
         v2preview::DrawMaterial(painter, mapping_, kachakacha::v2::view::ForwardOf(orientation_),
             toolPreview_, toolPreviewFaces_, &toolPreviewMesh_);
         return;
     }
+    if (toolPreview_.empty()) return;
+    painter.setBrush(Qt::NoBrush);
     painter.setPen(thick ? QPen(QColor(137,12,147),2.) : QPen(palette_.preview, 1.0, Qt::DashLine));
     for (const auto& line : toolPreview_) {
         QPolygonF path;

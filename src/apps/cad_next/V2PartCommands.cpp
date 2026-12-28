@@ -60,6 +60,17 @@ using kachakacha::v2::geometry::CurveSegment;
 using kachakacha::v2::modeling::ExtrudeDirectionMode;
 using kachakacha::v2::modeling::SnapCurve;
 
+QString ExtrudeExtentText(const kachakacha::v2::app::ExtrudeChoice& choice)
+{
+    using namespace kachakacha::v2::app;
+    QString text = QString::fromStdString(std::string(ExtrudeExtentNameJa(choice.extent)));
+    if (ExtentUsesDistance(choice.extent))
+        text += QStringLiteral(" %1 mm").arg(choice.distanceMm);
+    if (ExtentUsesSecondDistance(choice.extent))
+        text += QStringLiteral(" と %1 mm").arg(choice.secondDistanceMm);
+    return text;
+}
+
 //! 選んでいるワイヤーを、押し出しの輪郭にまとめる。
 //! Entity ごとに1つの輪郭にする。選んだ順は保つ。
 [[nodiscard]] std::vector<kachakacha::v2::modeling::ExtrudeProfile> ProfilesOfImpl(
@@ -893,6 +904,7 @@ bool V2MainWindow::AdoptExtrudeResult(const kachakacha::v2::app::ExtrudeChoice& 
     // A split result can have shared input loops, and the flat wire arrays do
     // not identify their individual owners. Never associate those by order.
     if(partCount==1&&!boundaries.Attach(session_->GetDocument(),partId))return false;
+    const auto extentText = ExtrudeExtentText(choice);
     // 作り終えたら下見と矢印を片付ける。残すと、もう作られない形が画面に残る。
     EndExtrudePreview();
     if (partCount == 0) {
@@ -900,9 +912,9 @@ bool V2MainWindow::AdoptExtrudeResult(const kachakacha::v2::app::ExtrudeChoice& 
                 .arg(wires));
         return true;
     }
-    SetStatus(QStringLiteral("押し出し: 厚み %1 mm の部品を %2 個"
+    SetStatus(QStringLiteral("押し出し（%1）で部品を %2 個"
                              "、ワイヤーを %3 本作りました(体積 %4 mm3)。")
-            .arg(choice.distanceMm)
+            .arg(extentText)
             .arg(static_cast<int>(partCount))
             .arg(wires)
             .arg(built.totalVolumeMm3));

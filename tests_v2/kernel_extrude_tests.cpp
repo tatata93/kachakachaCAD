@@ -942,6 +942,55 @@ KACHA_V2_TEST(kernel_extrude, CurvedStopExtremaBetweenSourceMeshSamples)
 }
 
 
+KACHA_V2_TEST(kernel_extrude, FiniteFacePreservesBothHolesForAllLoopWindings)
+{
+    using namespace kachakacha::v2::kernel;
+    // Two independently drawn openings. The plane inferred for the outer loop
+    // can flip even when neither circle has been edited.
+    for (int winding = 0; winding < 8; ++winding) {
+        for (const double height : {0.10, -0.60, 3.60}) {
+            ClearShapeCache();
+            const auto hole = [&](int bit, double x, double radius) {
+                auto profile = Circle({x, 0, 0}, radius);
+                if (winding & bit) {
+                    profile.segments = {CurveSegment::MakeCircle({x, 0, 0},
+                        {0, 0, -1}, {1, 0, 0}, radius).Value()};
+                }
+                return profile;
+            };
+            auto request = BasicRequest();
+            request.profiles = {Rectangle(-6, -3, 6, 3), hole(2, -2, 1.32), hole(4, 2, 1.48)};
+            if (winding & 1) request.profiles.front() = Rectangle(6, -3, -6, 3);
+            request.directionMode = ExtrudeDirectionMode::CustomXYZ;
+            request.customDirection = {height == 3.60 ? .25 : 0., 0., 1.};
+            request.reversed = height < 0;
+            request.extent = ExtrudeExtentMode::ToTarget;
+            const auto stop = StoreShape(BRepBuilderAPI_MakeFace(
+                gp_Pln(gp_Pnt(0, 0, height), gp_Dir(0, 0, 1)), -9, 9, -4, 4).Face());
+            const auto made = BuildExtrudeToFace(request, {}, stop, Tolerance());
+            Require(made.HasValue(), "winding " + std::to_string(winding) + ", height "
+                + std::to_string(height) + ": " + made.FirstSummaryJa());
+            Require(made.Value().parts.size() == 1, "Only one body, both holes open");
+            const double area = 72.0 - kPi * (1.32 * 1.32 + 1.48 * 1.48);
+            RequireNear(made.Value().totalVolumeMm3, area * std::abs(height), 1e-5,
+                "Volume must exclude both holes even for oblique travel");
+            const auto handle = made.Value().parts.front().handle;
+            const auto valid = CheckSolidForExport(handle, 1e-6);
+            Require(valid.HasValue() && valid.Value().Ok(), "Closed solid for export");
+            TopoDS_Shape shape;
+            Require(LookupShape(handle, shape), "Output handle retained");
+            IntCurvesFace_ShapeIntersector hits;
+            hits.Load(shape, 1e-7);
+            for (double x : {-2., 0., 2.}) {
+                hits.Perform(gp_Lin(gp_Pnt(x, 0, 0), gp_Dir(height == 3.60 ? .25 : 0., 0., 1.)), -8, 8);
+                Require(hits.IsDone() && hits.NbPnt() == (x == 0 ? 2 : 0),
+                    "The web remains between two clear bores");
+            }
+        }
+    }
+    ClearShapeCache();
+}
+
 KACHA_V2_TEST(kernel_extrude, HeadlightReachesExtendedCentralPlane)
 {
     using namespace kachakacha::v2::kernel;

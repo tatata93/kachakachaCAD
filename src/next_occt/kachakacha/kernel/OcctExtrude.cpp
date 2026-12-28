@@ -9,6 +9,7 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 
 #include "kachakacha/kernel/OcctCurveConversion.h"
+#include "kachakacha/kernel/OcctExtrudeProfile.h"
 #include "kachakacha/kernel/OcctShapeCache.h"
 
 #include <BRepAlgoAPI_Common.hxx>
@@ -125,8 +126,10 @@ template<class Function>
         + (z1 - z0) * (z1 - z0));
 }
 
+} // namespace
+
 //! 外周1つと、それに属する穴から、輪郭の面を1枚作る。
-[[nodiscard]] Result<TopoDS_Face> ProfileFace(const ExtrudeRequest& request,
+Result<TopoDS_Face> detail::ProfileFace(const ExtrudeRequest& request,
     const ExtrudeAnalysis& analysis, const modeling::ExtrudeLoop& loop,
     const GeometryTolerance& tolerance)
 {
@@ -164,6 +167,8 @@ template<class Function>
     }
     return Result<TopoDS_Face>::Success(maker.Face());
 }
+
+namespace {
 
 [[nodiscard]] TopoDS_Shape MovedAlong(const TopoDS_Shape& shape, const Vector3& direction,
     double distance)
@@ -427,7 +432,7 @@ Result<ExtrudeBuildResult> BuildExtrude(const ExtrudeRequest& request,
             if (loop.isHole) {
                 continue;
             }
-            auto face = ProfileFace(request, analysis, loop, tolerance);
+            auto face = detail::ProfileFace(request, analysis, loop, tolerance);
             if (!face.HasValue()) {
                 return Out::Failure(face.Diagnostics());
             }

@@ -7,6 +7,7 @@
 #ifdef KACHACAD_V2_WITH_OCCT
 #include "kachakacha/kernel/OcctShapeCache.h"
 #include "kachakacha/kernel/OcctCurveConversion.h"
+#include "kachakacha/kernel/OcctExtrudeProfile.h"
 #include "kachakacha/kernel/OcctExtrudeWires.h"
 #include "kachakacha/kernel/OcctPlanarExtrudeClosure.h"
 #include <BRepAlgoAPI_Common.hxx>
@@ -36,7 +37,6 @@
 #include <TopoDS_Face.hxx>
 #include <TopoDS_Shape.hxx>
 #include <TopoDS_Solid.hxx>
-#include <TopoDS_Wire.hxx>
 #include <gp_Lin.hxx>
 #include <gp_Pln.hxx>
 #endif
@@ -66,19 +66,11 @@ Result<KernelShapeHandle> ProfileSource(const ExtrudeRequest& original, const Ge
     TopoDS_Compound compound;
     BRep_Builder builder;
     builder.MakeCompound(compound);
-    const auto& plane = analysis.Value().profilePlane;
     for (const auto& loop : analysis.Value().loops) {
         if (loop.isHole) continue;
-        const auto wire = ToWire(request.profiles[loop.profileIndex].segments, tolerance.modelLinearMm);
-        if (!wire.HasValue()) return Result<KernelShapeHandle>::Failure(wire.Diagnostics());
-        BRepBuilderAPI_MakeFace face(gp_Pln(ToPoint(plane.origin), gp_Dir(ToVector(plane.normal))), wire.Value(), true);
-        for (const auto hole : loop.holes) {
-            const auto inner = ToWire(request.profiles[hole].segments, tolerance.modelLinearMm);
-            if (!inner.HasValue()) return Result<KernelShapeHandle>::Failure(inner.Diagnostics());
-            auto reversed = inner.Value(); reversed.Reverse(); face.Add(reversed);
-        }
-        if (!face.IsDone()) return Result<KernelShapeHandle>::Failure(MakeError("EXT-008", "輪郭の面を作れません。", {}));
-        builder.Add(compound, face.Face());
+        const auto face = detail::ProfileFace(request, analysis.Value(), loop, tolerance);
+        if (!face.HasValue()) return Result<KernelShapeHandle>::Failure(face.Diagnostics());
+        builder.Add(compound, face.Value());
     }
     return Result<KernelShapeHandle>::Success(StoreShape(compound));
 }

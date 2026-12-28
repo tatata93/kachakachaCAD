@@ -4,6 +4,7 @@
 #include "kachakacha/kernel/OcctMassProperties.h"
 #include "kachakacha/kernel/OcctSolidTopology.h"
 
+#include <BOPAlgo_Operation.hxx>
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Common.hxx>
@@ -13,19 +14,27 @@
 #include <BRepLib_CheckCurveOnSurface.hxx>
 #include <BRep_Tool.hxx>
 #include <GProp_GProps.hxx>
+#include <GeomAbs_CurveType.hxx>
+#include <GeomAbs_SurfaceType.hxx>
+#include <NCollection_IndexedMap.hxx>
 #include <NCollection_List.hxx>
 #include <ShapeAnalysis_ShapeTolerance.hxx>
 #include <Standard_Failure.hxx>
+#include <TopAbs_ShapeEnum.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
-#include <NCollection_IndexedMap.hxx>
 #include <TopTools_ShapeMapHasher.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Shape.hxx>
 #include <TopoDS_Vertex.hxx>
+#include <gp_Ax2.hxx>
 #include <gp_Ax3.hxx>
+#include <gp_Dir.hxx>
+#include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
+#include <gp_Vec.hxx>
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -107,13 +116,13 @@ std::optional<gp_Trsf> SeamFrame(const Shape& stock, const Shape& tool, double e
     gp_Trsf frame;
     frame.SetTransformation(gp_Ax3(origin, thickness, gp_Dir(tangent)));
     // Orient mirrored panels consistently, including the handedness.
-    double far = 0.;
+    double farthestY = 0.;
     for (TopExp_Explorer v(stock, TopAbs_VERTEX); v.More(); v.Next()) {
         const auto y = BRep_Tool::Pnt(TopoDS::Vertex(v.Current())).Transformed(frame).Y();
-        if (std::abs(y) > std::abs(far)) far = y;
+        if (std::abs(y) > std::abs(farthestY)) farthestY = y;
     }
-    if (!(std::abs(far) > epsilon)) return {};
-    if (far > 0) {
+    if (!(std::abs(farthestY) > epsilon)) return {};
+    if (farthestY > 0) {
         gp_Trsf reflect;
         reflect.SetMirror(gp_Ax2(gp_Pnt(), gp_Dir(0, 1, 0)));
         frame.PreMultiply(reflect);

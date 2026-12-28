@@ -5,6 +5,7 @@
 #include "V2TransformPreview.h"
 #include "V2PointTarget.h"
 #include "V2ExtrudeGapFeedback.h"
+#include "V2NavigatorHelp.h"
 //! マウスとキーの土台(V1同等、docs/v2/v1-input-parity.md)。
 //!
 //! ここに集めたのは、V1にあって V2 に無かったものである。
@@ -1309,10 +1310,10 @@ void V2Viewport::mouseMoveEvent(QMouseEvent* event)
         update();
     }
     if (gadget.has_value()) {
+        if (v2nav::KeepOperationHint(*this)) return;
         const auto layout = ViewGadgets();
         if (*gadget < layout.gadgets.size() && statusCallback_) {
-            statusCallback_(kachakacha::v2::view::ViewGadgetTooltipJa(
-                layout.gadgets[*gadget]));
+            statusCallback_(kachakacha::v2::view::ViewGadgetTooltipJa(layout.gadgets[*gadget]));
         }
         return; // 操作板の上ではスナップを探さない。
     }

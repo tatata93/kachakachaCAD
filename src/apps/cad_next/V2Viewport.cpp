@@ -4,6 +4,7 @@
 #include "V2GeneratedWirePicking.h"
 #include "V2Viewport.h"
 #include "V2PlanePreview.h"
+#include "V2NavigatorHelp.h"
 #include "V2DocumentTiming.h"
 #include "V2TransformPreview.h"
 #include "V2DrawingCommit.h"
@@ -899,9 +900,9 @@ void V2Viewport::HoverAt(const QPointF& position)
             ? "選択済みの輪郭領域です。クリックすると入力から外します。"
             : "閉じた輪郭の内側です。クリックすると入力へ追加します。";
     }
-    // A generic selection hover must not overwrite the current extrusion
-    // operation. Keep the more specific region and reference-pick prompts.
-    if (statusCallback_ && (!ExtrudeHandleShown() || ReferencePickPending() || hoveredProfileRegion_)) {
+    // Keep the material operation visible during navigation. Region and
+    // reference-pick prompts still take priority over that operation.
+    if (statusCallback_ && (!v2nav::KeepOperationHint(*this) || ReferencePickPending() || hoveredProfileRegion_)) {
         statusCallback_(status_);
     }
     // カーソルの下の候補を覚える。覚えないと、押すまで「どれに当たるか」が分からない。
@@ -1342,6 +1343,7 @@ void V2Viewport::keyReleaseEvent(QKeyEvent* event)
 
 bool V2Viewport::event(QEvent* event)
 {
+    if (v2nav::ShowToolTip(*this, event)) return true;
     if (event->type() == QEvent::Leave && !candidateMenuOpen_) {
         hoveredProfileRegion_.reset();
         ForgetPickCycle();

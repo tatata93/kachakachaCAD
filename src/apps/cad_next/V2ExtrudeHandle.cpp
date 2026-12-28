@@ -55,9 +55,47 @@ constexpr double kGrabPx = 12.0;
 }
 
 
+QRectF NavigatorBounds(const V2Viewport& view)
+{
+    const auto layout = view.ViewGadgets();
+    if (layout.gadgets.empty()) return {};
+    return QRectF(layout.xPx, layout.yPx, layout.widthPx, layout.heightPx).adjusted(-5., -5., 5., 5.);
+}
+
+QRectF ClearOfNavigator(QRectF box, const QRectF& nav, const QRectF& area, const QRectF& arrow)
+{
+    if (!nav.intersects(box)) return box;
+    auto left = box, below = box;
+    left.moveRight(nav.left() - 2.);
+    below.moveTop(nav.bottom() + 2.);
+    const bool preferLeft = box.right() - left.right() < below.top() - box.top();
+    for (const bool avoidArrow : {true, false}) {
+        for (auto candidate : {preferLeft ? left : below, preferLeft ? below : left}) {
+            if (area.contains(candidate) && (!avoidArrow || !arrow.intersects(candidate))) return candidate;
+        }
+    }
+    return box;
+}
+
+// A small cue inside the caption remains visible even if the real handle is
+// behind the navigator. It is not a second handle and has no mouse target.
+void CaptionArrow(QPainter& p, QPointF center, QPointF unit, bool both)
+{
+    const QPointF wing(-unit.y() * 3., unit.x() * 3.);
+    p.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
+    p.drawLine(center - unit * 6., center + unit * 6.);
+    for (double sign : {1., -1.}) {
+        const auto tip = center + unit * (6. * sign);
+        const auto base = center + unit * (2. * sign);
+        p.drawLine(tip, base + wing);
+        p.drawLine(tip, base - wing);
+        if (!both) break;
+    }
+}
+
 // Screen decoration only. Drag hit testing continues to use the actual dimensional segment.
 QRectF DirectionGlyph(QPainter& p, QPointF start, QPointF delta, double depth, QString title,
-    bool both, double travel = 0.)
+    bool both, const QRectF& nav, double travel = 0.)
 {
     p.save();
     p.setRenderHint(QPainter::Antialiasing);
@@ -100,21 +138,25 @@ QRectF DirectionGlyph(QPainter& p, QPointF start, QPointF delta, double depth, Q
     } else {
         p.setBrush(ink);p.drawEllipse(start,1.5,1.5);
     }
-    const double w=p.fontMetrics().horizontalAdvance(title)+16,h=p.fontMetrics().height()+6;
-    auto mid=axial ? start+QPointF(0.,-19.-h/2)
-        : start+unit*(length*.58) + (std::abs(unit.x())>.65 ?
-              QPointF(0.,-16.-h/2) : QPointF(17.+w/2,0.));
-    QRectF box(std::clamp(mid.x()-w/2,3.,std::max(3.,p.viewport().width()-w-3.)),
-        std::clamp(mid.y()-h/2,3.,std::max(3.,p.viewport().height()-h-3.)),w,h);
-    p.setPen(QPen(Qt::white,1.5));p.setBrush(ink);p.drawRoundedRect(box,4.,4.);
-    p.drawText(box,Qt::AlignCenter,title);
-    p.restore();
     const QPointF radius(r + 4., r + 4.);
     QRectF glyph(start - radius, start + radius);
     if (!axial) {
         const auto shaft = QRectF(both ? start - unit * length : start, start + unit * length);
         glyph = glyph.united(shaft.normalized().adjusted(-9., -9., 9., 9.));
     }
+    const bool cue = !axial && glyph.intersects(nav);
+    const double pad = cue ? 18. : 0.;
+    const double w=p.fontMetrics().horizontalAdvance(title)+16+pad,h=p.fontMetrics().height()+6;
+    auto mid=axial ? start+QPointF(0.,-19.-h/2)
+        : start+unit*(length*.58) + (std::abs(unit.x())>.65 ?
+              QPointF(0.,-16.-h/2) : QPointF(17.+w/2,0.));
+    QRectF box(std::clamp(mid.x()-w/2,3.,std::max(3.,p.viewport().width()-w-3.)),
+        std::clamp(mid.y()-h/2,3.,std::max(3.,p.viewport().height()-h-3.)),w,h);
+    box = ClearOfNavigator(box, nav, QRectF(p.viewport()).adjusted(2., 2., -2., -2.), glyph);
+    p.setPen(QPen(Qt::white,1.5));p.setBrush(ink);p.drawRoundedRect(box,4.,4.);
+    p.drawText(box.adjusted(pad,0.,0.,0.),Qt::AlignCenter,title);
+    if (cue) CaptionArrow(p, QPointF(box.left()+12., box.center().y()), unit, both);
+    p.restore();
     return glyph.united(box.adjusted(-3., -3., 3., 3.));
 }
 
@@ -147,12 +189,17 @@ void DrawExtrusionRole(QPainter& p, QPointF point, QString text, const QRectF& g
         if (!chosen.isEmpty()) break;
     }
     if (chosen.isEmpty()) {
-        // A dense group can fill the immediate neighbourhood of the handle.
-        for (double y : {glyph.bottom() + 5., glyph.top() - h - 5.}) {
-            const auto candidate = boxAt(point.x() - w / 2, y);
-            if (candidate.intersects(glyph) || used.intersects(candidate.toAlignedRect())) continue;
-            chosen = candidate;
-            break;
+        // When the handle is behind the navigator the visible space can be
+        // below the caption. Leave room there for both target and profile.
+        for (int row : {0, 1, 2}) {
+            const double shift = row * (h + 4.);
+            for (double y : {glyph.bottom() + 5. + shift, glyph.top() - h - 5. - shift}) {
+                const auto candidate = boxAt(point.x() - w / 2, y);
+                if (candidate.intersects(glyph) || used.intersects(candidate.toAlignedRect())) continue;
+                chosen = candidate;
+                break;
+            }
+            if (!chosen.isEmpty()) break;
         }
         if (chosen.isEmpty()) return;
     }
@@ -332,7 +379,11 @@ void V2Viewport::HideToolRoleLabels()
 //! 役割の札。白フチを下に敷いてから色を重ねる。どんな背景でも読める。
 void V2Viewport::DrawToolRoleLabels(QPainter& painter, const QRectF& extrusion) const
 {
+    if (toolRoleLabels_.empty()) return;
+    const auto nav = extrudeHandle_.shown || v2preview::HasThicknessArrow(toolRoleLabels_)
+        ? NavigatorBounds(*this) : QRectF{};
     QRegion used;
+    if (!nav.isEmpty()) used += nav.toAlignedRect();
     for (const auto& label : toolRoleLabels_) {
         const auto screen = ToScreen(label.at);
         if (!screen.has_value()) {
@@ -351,7 +402,7 @@ void V2Viewport::DrawToolRoleLabels(QPainter& painter, const QRectF& extrusion) 
             const auto depth=kachakacha::v2::geometry::Dot(axis,kachakacha::v2::view::ForwardOf(orientation_));
             const auto text=label.text.mid(7)+(label.bidirectional ? QStringLiteral(" 両側") : QStringLiteral(" 厚み"));
             DirectionGlyph(painter,*screen,*toward-*screen,depth,
-                text.trimmed()+(toolPreview_.empty()?QStringLiteral("・下見なし"):QString()),label.bidirectional);
+                text.trimmed()+(toolPreview_.empty()?QStringLiteral("・下見なし"):QString()),label.bidirectional,nav);
             continue;
         }
         if (label.arrowToward.has_value()) {
@@ -516,6 +567,6 @@ QRectF V2Viewport::DrawExtrudeHandle(QPainter& painter) const
     const auto label=extrudeHandle_.preview.empty() && extrudeHandle_.faces.empty() ? QStringLiteral("下見なし") :
         limited ? (hint==ExtentHint::Target ? QStringLiteral("面まで") : QStringLiteral("接触停止")) :
         (both ? QStringLiteral("両側  ") : QString()) + QString::fromStdString(ExtrudeDistanceLabel(h.distanceMm));
-    return DirectionGlyph(painter,*base,*toward-*base,depth,label,both,
+    return DirectionGlyph(painter,*base,*toward-*base,depth,label,both,NavigatorBounds(*this),
         limited || both ? 0. : std::hypot(tip->x()-base->x(),tip->y()-base->y()));
 }

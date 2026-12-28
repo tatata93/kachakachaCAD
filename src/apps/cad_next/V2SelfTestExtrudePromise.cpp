@@ -19,6 +19,7 @@
 #include "kachakacha/domain/Feature.h"
 #include "kachakacha/modeling/ExtrudeInput.h"
 #include "kachakacha/modeling/ToolController.h"
+#include "kachakacha/view/ViewOrientation.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -27,6 +28,7 @@
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMouseEvent>
 #include <QPointF>
 #include <QLabel>
 #include <QListWidget>
@@ -225,6 +227,17 @@ namespace {
     const auto beforeModeChange = window.Session().GetDocument().Revision();
     for (const auto mode : {Mode::AddToPart, Mode::NewPart, Mode::SubtractFromPart}) {
         window.ExtrudeDock().ChooseBoolean(mode);
+        const auto nav = viewport.ViewGadgets();
+        const auto button = std::find_if(nav.gadgets.begin(), nav.gadgets.end(), [](const auto& item) {
+            return item.kind == view::ViewGadgetKind::Orbit && item.direction == view::ViewGadgetDirection::Right;
+        });
+        if (!Explain("the right orbit button is available", button != nav.gadgets.end())) return false;
+        const QPointF pos(button->CenterXPx(), button->CenterYPx());
+        if (!Explain("the orbit button can still be hit",
+                viewport.ViewGadgetAt(pos) == static_cast<std::size_t>(button - nav.gadgets.begin()))) return false;
+        QMouseEvent hover(QEvent::MouseMove, pos, QPointF(viewport.mapToGlobal(pos.toPoint())),
+            Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&viewport, &hover);
         const auto name = mode == Mode::AddToPart ? QStringLiteral("選んだ部品へ足す")
             : mode == Mode::NewPart ? QStringLiteral("新しい部品") : QStringLiteral("選んだ部品から引く");
         if (!Explain("操作変更だけで文書を変えず、案内と選択結果が一致する",

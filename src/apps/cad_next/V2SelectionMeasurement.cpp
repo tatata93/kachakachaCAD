@@ -135,6 +135,28 @@ struct WireApproach {
     bool exact = true;
 };
 
+// A circle's axis-aligned box includes corners outside the disk. Project
+// the control hull onto a unit direction from the centre. If even its
+// nearest support lies past the circle plus the current distance, this
+// pair cannot win. Keep ties and uncertain projections for normal solving.
+bool BeyondCircle(const CurveSegment& circle, const CurveSegment& curve, double best)
+{
+    if (circle.Kind() != CurveKind::Circle || !std::isfinite(best)) return false;
+    if (curve.Kind() != CurveKind::Line && curve.Kind() != CurveKind::CubicBezier
+        && curve.Kind() != CurveKind::CubicBSpline) return false;
+    const auto& control = curve.ControlPoints();
+    if (control.empty()) return false;
+    const auto center = circle.Center();
+    const auto axis = geometry::Normalized(control.front() - center);
+    const double limit = circle.Radius() + best;
+    const double scale = 1. + center.Length() + limit;
+    for (const auto& p : control) {
+        const double slack = 128. * std::numeric_limits<double>::epsilon() * (scale + p.Length());
+        if (!(geometry::Dot(p - center, axis) > limit + slack)) return false;
+    }
+    return true;
+}
+
 WireApproach ClosestWires(const SelectedMeasureItem& first, const SelectedMeasureItem& second)
 {
     const auto boundsOf = [](const SelectedMeasureItem& item) {
@@ -169,6 +191,8 @@ WireApproach ClosestWires(const SelectedMeasureItem& first, const SelectedMeasur
                     line.firstParameter, line.secondParameter};
             } else {
                 exact = false;
+                if (BeyondCircle(*a, *b, best.points.distanceMm)
+                    || BeyondCircle(*b, *a, best.points.distanceMm)) continue;
                 between = geometry::MeasureCurveToCurve(*a, *b);
                 const auto reverse = geometry::MeasureCurveToCurve(*b, *a);
                 if (reverse.distanceMm < between.distanceMm)

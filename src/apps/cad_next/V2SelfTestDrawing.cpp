@@ -1233,7 +1233,33 @@ bool ChooseExplorerEndpoint(V2MainWindow& window, base::EntityId entity, const Q
             && view.LiveMeasureOverlay().lines.empty())) return false;
     click((otherStart+otherEnd)*.5,Qt::NoModifier);
     window.RunCommand("file.new");
-    return Explain("opening a new document clears measurement", view.LiveMeasureOverlay().rows.empty());
+    if (!Explain("opening a new document clears measurement", view.LiveMeasureOverlay().rows.empty())) return false;
+
+    // The middle curve stays outside the circle but its box overlaps the disk's
+    // box. The final edge starts far away and approaches the bore at its end.
+    using geometry::CurveSegment;
+    const auto bore = window.AddPlainWire(
+        {CurveSegment::MakeCircle({0,0,0}, {0,0,1}, {1,0,0}, 1).Value()}, "軸穴", false);
+    const auto rim = window.AddPlainWire({
+        CurveSegment::MakeLine({1.25,0,0}, {1.25,1.25,0}).Value(),
+        CurveSegment::MakeCubicBezier({{1.25,1.25,0}, {1.2,1.21,0}, {1.14,1.12,0}, {1.1,1.1,0}}).Value(),
+        CurveSegment::MakeLine({1.1,1.1,0}, {0,1.1,0}).Value()}, "外周", false);
+    if (bore.IsNil() || rim.IsNil() || !window.SaveAndReopen("measured-bore.kcd2")) return false;
+    window.SelectTool(DrawingTool::Select);
+    for (bool boreFirst : {false, true}) {
+        app::SelectionSet pair;
+        pair.entityIds = {boreFirst ? bore : rim, boreFirst ? rim : bore};
+        view.SetSelection(pair);
+        const auto& points = view.LiveMeasureOverlay().points;
+        if (!Explain("the closest rim segment and both endpoints survive either selection order",
+                measurement("最短距離（近似）",app::FormatMillimetersJa(.1))
+                && measurement("最短点での接線角",app::FormatDegreesJa(0))
+                && points.size() == 2
+                && geometry::Distance(points[boreFirst ? 0 : 1], {0,1,0}) < 1e-6
+                && geometry::Distance(points[boreFirst ? 1 : 0], {0,1.1,0}) < 1e-6)) return false;
+    }
+    window.RunCommand("file.new");
+    return true;
 }
 
 } // namespace

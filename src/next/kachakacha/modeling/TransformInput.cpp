@@ -1,5 +1,6 @@
 #include "kachakacha/modeling/TransformInput.h"
 
+#include <charconv>
 #include <cmath>
 
 namespace kachakacha::v2::modeling {
@@ -16,6 +17,15 @@ using geometry::Vector3;
     std::string detailJa)
 {
     return Result<TransformPlan>::Failure({MakeError(code, summaryJa, std::move(detailJa))});
+}
+
+// A measured displacement is often the difference of two large coordinates.
+// Suppress subtraction noise without snapping sub-hundredth travel to zero.
+[[nodiscard]] std::string TravelMm(double distance)
+{
+    char text[64];
+    const auto result = std::to_chars(text, text + sizeof(text), distance, std::chars_format::general, 10);
+    return result.ec == std::errc{} ? std::string(text, result.ptr) : "—";
 }
 
 //! 小数を、桁を落として読める形にする。帯に出すためだけに使う。
@@ -142,7 +152,7 @@ Result<TransformPlan> PlanTransform(DrawingTool tool, const std::vector<Vector3>
         plan.keepsSource = tool == DrawingTool::Copy;
         plan.summaryJa = (tool == DrawingTool::Move ? std::string("移動: ")
                                                     : std::string("コピー: "))
-            + Rounded(delta.Length()) + "mm";
+            + TravelMm(delta.Length()) + "mm";
         return Result<TransformPlan>::Success(std::move(plan));
     }
 

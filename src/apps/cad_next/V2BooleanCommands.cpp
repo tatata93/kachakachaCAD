@@ -33,6 +33,7 @@
 #include "V2Viewport.h"
 
 #include "kachakacha/app/BooleanInputState.h"
+#include "kachakacha/app/BooleanVolumeText.h"
 #include "kachakacha/app/Selection.h"
 #include "kachakacha/app/ToolRoleLabels.h"
 #include "kachakacha/document/Commands.h"
@@ -592,8 +593,9 @@ void V2MainWindow::ConfirmBoolean()
     }
     EndBoolean();
     AdoptCurrentDocument();
-    SetStatus(QStringLiteral("%1: 体積が %2 mm3 から %3 mm3 になりました。")
+    using kachakacha::v2::app::detail::BooleanVolumeText;
+    SetStatus(QStringLiteral("%1: 体積が %2 から %3 になりました。")
             .arg(QString::fromStdString(label))
-            .arg(outcome.previousVolumeMm3, 0, 'f', 4)
-            .arg(outcome.volumeMm3, 0, 'f', 4));
+            .arg(QString::fromStdString(BooleanVolumeText(outcome.previousVolumeMm3)))
+            .arg(QString::fromStdString(BooleanVolumeText(outcome.volumeMm3))));
 }

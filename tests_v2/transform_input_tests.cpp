@@ -222,4 +222,19 @@ KACHA_V2_TEST(transform_input, スケールは中心と倍率か中心と基準�
         std::string("UI-X005"), "中心と重なる基準は断る");
 }
 
+KACHA_V2_TEST(transform_input, sub_hundredth_travel_is_preserved_in_move_and_copy_summaries)
+{
+    for (const auto tool : {DrawingTool::Move, DrawingTool::Copy}) {
+        const double sign = tool == DrawingTool::Move ? -1. : 1.;
+        for (const std::string value : {"0.001", "0.0025", "0.01", "0.015", "0.025", "0.035",
+                 "0.075", "0.125", "0.225", "0.505", "0.805", "1.125"}) {
+            const double dy = sign * std::stod(value);
+            const auto plan = PlanTransform(tool, {{22, 18, 34.6}, {22, 18 + dy, 34.6}}, UpNormal(), Tolerance());
+            Require(plan.HasValue(), "two distinct endpoints");
+            Require(std::abs(plan.Value().vectorArgument.y - dy) < 1.e-12, "displacement is unchanged");
+            Require(plan.Value().summaryJa.ends_with(" " + value + "mm"), plan.Value().summaryJa);
+        }
+    }
+}
+
 KACHA_V2_TEST_MAIN("transform_input_tests")

@@ -1,27 +1,9 @@
 #include "kachakacha/app/BooleanInputState.h"
+#include "kachakacha/app/BooleanVolumeText.h"
 
 #include <algorithm>
-#include <cstdlib>
 
 namespace kachakacha::v2::app {
-
-namespace {
-
-[[nodiscard]] std::string Cubic4(double value)
-{
-    // mm3 を小数4桁で。既存の状態文と同じ桁(RunBoolean の文言)。
-    const long long scaled =
-        static_cast<long long>(value * 10000.0 + (value < 0 ? -0.5 : 0.5));
-    const long long whole = scaled / 10000;
-    const long long rest = std::llabs(scaled % 10000);
-    std::string tail = std::to_string(rest);
-    while (tail.size() < 4) {
-        tail = "0" + tail;
-    }
-    return std::to_string(whole) + "." + tail + " mm3";
-}
-
-} // namespace
 
 std::string_view BooleanSlotKey(BooleanSlot slot) noexcept
 {
@@ -184,8 +166,8 @@ std::vector<std::string> BooleanStatusLinesJa(const BooleanInputState& state,
                                                            : outcome.refusalJa));
         return lines;
     }
-    lines.push_back("✓ 生成可能: 体積 " + Cubic4(outcome.previousVolumeMm3) + " → "
-        + Cubic4(outcome.volumeMm3));
+    lines.push_back("✓ 生成可能: 体積 " + detail::BooleanVolumeText(outcome.previousVolumeMm3) + " → "
+        + detail::BooleanVolumeText(outcome.volumeMm3));
     lines.push_back(previewShown ? "✓ 下見を表示中(まだ文書へ保存していません)"
                                  : "× 下見が作れませんでした");
     return lines;
@@ -201,7 +183,7 @@ std::string BooleanFooterLine(const BooleanInputState& state, const std::string&
         line += " / NEXT=" + std::string(BooleanSlotKey(NextBooleanSlot(state)));
     }
     if (outcome.evaluated && outcome.available) {
-        line += " / VOLUME=" + Cubic4(outcome.volumeMm3);
+        line += " / VOLUME=" + detail::BooleanVolumeText(outcome.volumeMm3);
     }
     line += previewShown ? " / Preview only" : " / no preview";
     return line;

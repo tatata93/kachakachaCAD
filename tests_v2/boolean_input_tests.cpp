@@ -4,6 +4,8 @@
 #include "kachakacha/base/TestHarness.h"
 
 #include <array>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -202,6 +204,36 @@ KACHA_V2_TEST(boolean_input, 交差も作り方の1つで文書の数と行き�
     state.kind = BooleanKind::Intersect;
     const auto footer = BooleanFooterLine(state, "", "", BooleanPreviewOutcome{}, false);
     Require(footer.rfind("交差: ", 0) == 0, "一番下の一行も交差と言う: " + footer);
+}
+
+KACHA_V2_TEST(boolean_input, small_positive_intersections_are_readable_in_the_panel_and_footer)
+{
+    BooleanInputState state;
+    state.kind = kachakacha::v2::app::BooleanKind::Intersect;
+    state = WithBooleanPick(WithBooleanPick(state, Id(1)), Id(2));
+    BooleanPreviewOutcome outcome;
+    outcome.evaluated = outcome.available = true;
+    outcome.previousVolumeMm3 = 19.117;
+    for (double v : {1.e-18, 5.e-16, 2.e-14, 1.e-12, 1.e-10, 8.3771245e-8,
+             9.99e-8, 1.e-7, 1.e-6, 1.e-5, 4.1343366e-5, 4.999999e-5,
+             5.e-5, 8.e-5, .0001, .0002943017, .001, .0026170706, .009999,
+             .01, .1, 19.1169, 750.5, 1.e16}) {
+        outcome.volumeMm3 = v;
+        const auto footer = BooleanFooterLine(state, "A", "B", outcome, true);
+        const auto at = footer.find("VOLUME=");
+        const auto unit = footer.find(" mm3", at);
+        Require(at != std::string::npos && unit != std::string::npos, "footer volume and units");
+        const auto text = footer.substr(at + 7, unit - at - 7);
+        double parsed = 0;
+        const auto end = text.data() + text.size();
+        const auto result = std::from_chars(text.data(), end, parsed);
+        Require(result.ec == std::errc{} && result.ptr == end && parsed > 0
+            && std::abs(parsed - v) <= v * .0005, "readable positive volume: " + text);
+        bool same = false;
+        for (const auto& line : BooleanStatusLinesJa(state, outcome, true))
+            same |= line.find("19.1170 mm3 → " + text + " mm3") != std::string::npos;
+        Require(same, "panel and footer report the same value");
+    }
 }
 
 KACHA_V2_TEST_MAIN("boolean_input_tests")

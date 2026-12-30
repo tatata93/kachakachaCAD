@@ -31,6 +31,15 @@ inline constexpr const char* kFormatName = "kachakachaCAD";
 inline constexpr int kLegacySchema = 2;
 inline constexpr int kSideMethodSchema = 3;
 inline constexpr int kCutMethodSchema = 4;
+inline constexpr int kJoinedSheetSchema = 5;
+
+[[nodiscard]] inline bool NeedsJoinedSheet(const std::vector<domain::Feature>& features)
+{
+    return std::any_of(features.begin(), features.end(), [](const domain::Feature& feature) {
+        const auto* model = std::get_if<domain::CreateFabricationModelDefinition>(&feature.definition);
+        return model && model->method == 3;
+    });
+}
 
 [[nodiscard]] inline bool NeedsCutMethods(const std::vector<domain::Feature>& features)
 {

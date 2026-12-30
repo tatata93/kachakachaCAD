@@ -324,7 +324,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
     } else if (const auto* boolean =
                    std::get_if<domain::BooleanDefinition>(&feature.definition)) {
         definition["mode"] = JsonValue::Number(static_cast<double>(boolean->mode));
-        if (schema == kCutMethodSchema)
+        if (schema >= kCutMethodSchema)
             definition["cutMethod"] = JsonValue::String(NameOf(kCutMethods, boolean->cutMethod));
         definition["fragmentIndex"] = JsonValue::Number(static_cast<double>(boolean->fragmentIndex));
         definition["contactSide"] = JsonValue::Number(boolean->contactSide);
@@ -340,6 +340,7 @@ void WriteDimensionExtras(JsonObject& object, const ReferenceDimension& dim)
         definition["targetMaxDeviation"] = WriteExpression(fabrication->targetMaxDeviation);
         definition["fidelity"] = JsonValue::Number(static_cast<double>(fabrication->fidelity));
         definition["method"] = JsonValue::Number(static_cast<double>(fabrication->method));
+        if (fabrication->method == 3) definition["sheetRule"] = JsonValue::String("straight_edges_v1");
         definition["splitAxis"] = JsonValue::Number(
             static_cast<double>(fabrication->splitAxis));
         definition["automaticBoundaries"] = JsonValue::Bool(fabrication->automaticBoundaries);
@@ -586,7 +587,8 @@ std::string WriteDocumentJson(const DocumentFile& file)
     const DocumentSnapshot& snapshot = file.snapshot;
     JsonObject root;
     root["format"] = JsonValue::String(kFormatName);
-    const int schema = NeedsCutMethods(snapshot.features) ? kCutMethodSchema
+    const int schema = NeedsJoinedSheet(snapshot.features) ? kJoinedSheetSchema
+        : NeedsCutMethods(snapshot.features) ? kCutMethodSchema
         : (NeedsSideMethods(snapshot.features) ? kSideMethodSchema : kLegacySchema);
     root["schemaVersion"] = JsonValue::Number(schema);
     root["documentId"] = WriteId(snapshot.id);

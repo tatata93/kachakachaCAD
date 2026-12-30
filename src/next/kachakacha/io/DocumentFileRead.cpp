@@ -651,7 +651,14 @@ void ReadDefinition(Loader& loader, Feature& feature, const JsonValue& definitio
         made.targetMaxDeviation = loader.ReadExpression(definition, "targetMaxDeviation",
             where);
         made.fidelity = static_cast<int>(loader.NumberOr(definition, "fidelity", 6.0));
-        made.method = static_cast<int>(loader.NumberOr(definition, "method", 0.0));
+        const auto method = loader.NumberOr(definition, "method", 0.);
+        if (!(method == 0. || method == 1. || method == 2. || method == 3.))
+            loader.Fail(kBadValue, "この近似方式を読み取れません。", where + ".method");
+        else made.method = static_cast<int>(method);
+        const auto* rule = definition.Find("sheetRule");
+        if (made.method == 3 ? (!rule || rule->Type()!=JsonType::String || rule->AsString()!="straight_edges_v1")
+                             : rule != nullptr)
+            loader.Fail(kBadValue, "1枚板の折り方と近似方式が一致しません。", where + ".sheetRule");
         made.splitAxis = static_cast<int>(loader.NumberOr(definition, "splitAxis", 1.0));
         made.automaticBoundaries = loader.BoolOr(definition, "automaticBoundaries", true);
         made.maximumPartCount =
@@ -926,11 +933,12 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
         return Result<DocumentFile>::Failure(loader.Take());
     }
     const double schemaVersion = loader.Number(root, "schemaVersion", "$");
-    const bool explicitCuts = schemaVersion == kCutMethodSchema;
+    const bool joinedSheet = schemaVersion == kJoinedSheetSchema;
+    const bool explicitCuts = schemaVersion == kCutMethodSchema || joinedSheet;
     const bool explicitMethods = schemaVersion == kSideMethodSchema || explicitCuts;
     if (schemaVersion != kLegacySchema && !explicitMethods) {
         loader.Fail(kNotOurFile, "対応していない版の文書です。",
-            "schemaVersion=" + std::to_string(schemaVersion) + " (対応する版は2、3、4です)");
+            "schemaVersion=" + std::to_string(schemaVersion) + " (対応する版は2、3、4、5です)");
         return Result<DocumentFile>::Failure(loader.Take());
     }
 
@@ -1158,7 +1166,10 @@ Result<DocumentFile> ReadDocumentJson(std::string_view text)
         }
     }
 
-    if (explicitCuts && !NeedsCutMethods(snapshot.features)) {
+    if (joinedSheet != NeedsJoinedSheet(snapshot.features)) {
+        loader.Fail(kNotOurFile, "1枚板の近似履歴と図面の版が一致しません。", "$.schemaVersion");
+    }
+    if (schemaVersion == kCutMethodSchema && !NeedsCutMethods(snapshot.features)) {
         loader.Fail(kNotOurFile, "版4の切削履歴がありません。", "$.schemaVersion");
     }
     if (schemaVersion == kSideMethodSchema && !NeedsSideMethods(snapshot.features)) {

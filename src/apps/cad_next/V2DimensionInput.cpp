@@ -13,8 +13,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMouseEvent>
+#include <QPointF>
 #include <QPushButton>
+#include <QString>
 #include <QVBoxLayout>
+#include <QWidget>
 #include <algorithm>
 #include <cmath>
 

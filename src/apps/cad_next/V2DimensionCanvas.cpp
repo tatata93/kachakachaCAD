@@ -4,9 +4,12 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QPointF>
 #include <QSignalBlocker>
+#include <QString>
 #include <algorithm>
 #include <cmath>
 

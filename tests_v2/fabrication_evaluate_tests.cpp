@@ -418,6 +418,94 @@ KACHA_V2_TEST(fabrication_evaluate, 3Dで押した物体から部材番号が引
         "知らない物体は見つからない");
 }
 
+namespace {
+std::vector<FabricationSource> WindowBank(double turn, double gap = 0.)
+{
+    using namespace kachakacha::v2;
+    base::DeterministicIdGenerator ids;
+    std::vector<FabricationSource> faces;
+    Vector3 at{};
+    for (int i=0;i<7;++i) {
+        const double width=i==3?1.:4.;
+        const Vector3 top{0,0,8};
+        const Vector3 dir{std::cos(turn*(i-3)),std::sin(turn*(i-3)),0};
+        if (i==4) at=at+dir*gap;
+        const auto next=at+dir*width;
+        FabricationSource part;
+        part.entityId=ids.NextTyped<base::IdKind::Entity>();
+        auto& loop=part.flatBoundary.emplace();
+        std::vector<Vector3> points{at,next,next+top,at+top};
+        if (i%2==1) std::reverse(points.begin(),points.end());
+        for (int k=0;k<4;++k) loop.push_back(CurveSegment::MakeLine(points[k],points[(k+1)%4]).Value());
+        if (i!=3) part.flatOpenings.push_back({CurveSegment::MakeCircle(at+dir*2.+top*.5,
+            Cross(dir,top),dir,1.5).Value()});
+        faces.push_back(std::move(part));
+        at=next;
+    }
+    return faces;
+}
+} // namespace
+
+KACHA_V2_TEST(fabrication_evaluate, joined_sheet_keeps_windows_and_omits_shared_cuts)
+{
+    using namespace kachakacha::v2;
+    for (int i=0;i<24;++i) {
+        const double turn=(i%2?1.:-1.)*(.08+i*.009);
+        auto input=WindowBank(turn);
+        auto permuted=input;
+        std::rotate(permuted.begin(),permuted.begin()+(i%6)+1,permuted.end());
+        if (i%2) std::reverse(permuted.begin(),permuted.end());
+        const auto one=EvaluateFabrication(Definition(3),input,{},.01);
+        const auto two=EvaluateFabrication(Definition(3),permuted,{},.01);
+        Require(one.HasValue(),one.FirstMessageJa());
+        Require(two.HasValue(),two.FirstMessageJa());
+        const auto& panel=one.Value().panels.front();
+        Require(one.Value().panels.size()==1 && panel.openings.size()==6 && panel.folds.size()==6,"one cut and six holes");
+        Require(std::abs(std::abs(geometry::SignedArea(panel.outline))-200.)<1.e-7,"no overlap or loss of pillar");
+        Require(one.Value().maximumDeviationMm<1.e-7,"assembly matches the seven original faces");
+        for (const auto& fold:panel.folds)
+            Require(std::abs(std::abs(fold.angleRad)-std::abs(turn))<1.e-8,"actual fold angle");
+        for (double progress:{0.,.25,.5,.75,1.}) {
+            const auto a=app::SheetPaths(one.Value(),progress),b=app::SheetPaths(two.Value(),progress);
+            Require(a.size()==13 && b.size()==13 && a.front().size()==16,"shared edges not double cut");
+            for (std::size_t j=0;j<a.size();++j) {
+                Require(a[j].size()==b[j].size(),"stable order");
+                if (j>0 && j<7) Require(a[j].front().Kind()==geometry::CurveKind::Circle,"keep circular cut");
+                for (std::size_t k=0;k<a[j].size();++k) {
+                    Require(Distance(a[j][k].StartPoint(),b[j][k].StartPoint())<1.e-8,"same placement");
+                    if (j<7) Require(Distance(a[j][k].EndPoint(),a[j][(k+1)%a[j].size()].StartPoint())<1.e-7,"closed");
+                }
+            }
+        }
+        Require(!EvaluateFabrication(Definition(3),WindowBank(turn,.00001*(i+1)),{},.01).HasValue(),
+            "joining must not bridge gaps even below the approximation allowance");
+    }
+    const auto flat=EvaluateFabrication(Definition(3),WindowBank(0.),{},.01);
+    Require(flat.HasValue() && flat.Value().panels[0].folds.empty(),"omit zero angles");
+    auto duplicate=WindowBank(.1);
+    duplicate.push_back(duplicate[3]);
+    Require(!EvaluateFabrication(Definition(3),duplicate,{},.01).HasValue(),"ambiguous shared edges");
+    auto tooWide=WindowBank(.1);
+    tooWide[0].flatOpenings.push_back(tooWide[0].flatOpenings.front());
+    Require(!EvaluateFabrication(Definition(3),tooWide,{},.01).HasValue(),"overlapping holes");
+    // Two wings each extend past the top of the web. They are on different
+    // planes in the assembly but occupy the same paper above the web.
+    auto wings=WindowBank(.1);
+    wings.resize(3);
+    auto outline=[&](int i,std::vector<Vector3> points) {
+        wings[i].flatOpenings.clear();
+        auto& border=wings[i].flatBoundary.emplace();
+        for (std::size_t j=0;j<points.size();++j)
+            border.push_back(CurveSegment::MakeLine(points[j],points[(j+1)%points.size()]).Value());
+    };
+    outline(0,{{0,0,0},{1,0,0},{1,1,0},{0,1,0}});
+    outline(1,{{0,0,0},{0,0,2},{0,4,2},{0,4,-2},{0,2,-2},{0,2,0},{0,1,0}});
+    outline(2,{{1,0,0},{1,0,2},{1,3,2},{1,3,0},{1,1,0}});
+    Require(!EvaluateFabrication(Definition(3),wings,{},.01).HasValue(),"unfolded wings overlap");
+    wings.pop_back();
+    Require(EvaluateFabrication(Definition(3),wings,{},.01).HasValue(),"each wing alone is usable");
+}
+
 KACHA_V2_TEST_MAIN("fabrication_evaluate_tests")
 
 KACHA_V2_TEST(fabrication_evaluate, planar_trim_keeps_native_openings_in_both_methods)

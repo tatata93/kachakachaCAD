@@ -500,6 +500,7 @@ std::string_view FabricationMethodNameJa(FabricationMethod method) noexcept
 {
     switch (method) {
     case FabricationMethod::GptApproximation: return "GPT版（柱面近似）";
+    case FabricationMethod::JoinedSheet: return "共有辺で折る1枚板";
     case FabricationMethod::ClassifyFaces:     return "面を分類して展開(V2方式)";
     case FabricationMethod::BandApproximation: return "帯へ近似し直す(V1方式)";
     }
@@ -510,6 +511,7 @@ FabricationMethod FabricationMethodOf(
     const domain::CreateFabricationModelDefinition& definition) noexcept
 {
     if (definition.method == 2) { return FabricationMethod::GptApproximation; }
+    if (definition.method == 3) return FabricationMethod::JoinedSheet;
     return definition.method == 1 ? FabricationMethod::BandApproximation
                                   : FabricationMethod::ClassifyFaces;
 }
@@ -522,6 +524,8 @@ std::optional<std::size_t> PanelIndexForPick(const FabricationEvaluation& evalua
         if (!(origin.entityId == entityId)) {
             continue;
         }
+        if (evaluation.sheet && (!origin.faceIndex || !pickedFaceIndex || origin.faceIndex==pickedFaceIndex))
+            return 0;
         if (origin.faceIndex.has_value()) {
             // 立体を面ごとに分けた部材。押した面の番号が合って初めて、その部材。
             if (pickedFaceIndex.has_value() && *origin.faceIndex == *pickedFaceIndex) {
@@ -587,6 +591,17 @@ Result<FabricationEvaluation> EvaluateFabrication(
     }
     // 面の範囲(V1 の板材の「範囲」)。曲がった面の標本を範囲の中だけにしてから近似する。
     // 平らな部品(輪郭)には範囲は無い。
+    if (definition.method == 3) {
+        if (!markings.openings.empty() || !markings.folds.empty() || !markings.reliefCuts.empty()
+            || !definition.connectionWires.empty() || definition.rangeUMin!=0. || definition.rangeUMax!=1.
+            || definition.rangeVMin!=0. || definition.rangeVMax!=1.)
+            return Out::Failure(MakeError("FAB-M001","1枚板は面全体と面の開口を使います。追加の線や部分範囲を外してください。",{}));
+        FabricationEvaluation joined;
+        std::string reason;
+        if (!JoinPlanarFaces(sources,definition.targetMaxDeviation.value,joined,reason))
+            return Out::Failure(MakeError("FAB-M001",reason,{}));
+        return Out::Success(std::move(joined));
+    }
     std::vector<FabricationSource> cropped = sources;
     for (const auto& source : sources) {
         if (!source.samplingDiagnostics.empty()) { return Out::Failure(source.samplingDiagnostics); }
@@ -710,6 +725,12 @@ std::vector<std::vector<geometry::Vector3>> FoldedRailsOf(
     const domain::CreateFabricationModelDefinition& definition,
     const FabricationEvaluation& evaluation, double liftMm)
 {
+    if (evaluation.sheet) {
+        std::vector<std::vector<geometry::Vector3>> loops;
+        for (const auto& path : SheetPaths(evaluation,definition.masterPercent/100.))
+            loops.push_back(geometry::SampleChain(path,.002));
+        return loops;
+    }
     if (!evaluation.gptPanels.empty()) {
         std::vector<std::vector<geometry::Vector3>> loops;
         for (std::size_t index = 0; index < evaluation.gptPanels.size(); ++index) {

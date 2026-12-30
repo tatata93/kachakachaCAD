@@ -25,6 +25,7 @@
 #include "kachakacha/fabrication/PatternLayout.h"
 #include "kachakacha/fabrication/SurfacePatch.h"
 #include "kachakacha/fabrication/BandMaterialRegion.h"
+#include "kachakacha/app/JoinedSheet.h"
 #include "kachakacha/geometry/CurveSegment.h"
 
 #include <optional>
@@ -37,6 +38,7 @@ namespace kachakacha::v2::app {
 
 //! 近似の方式。定義の `method` と同じ並び。
 enum class FabricationMethod {
+    JoinedSheet = 3,
     GptApproximation = 2,
     ClassifyFaces = 0, //!< V2 方式
     BandApproximation = 1, //!< V1 方式
@@ -127,6 +129,7 @@ struct FabricationEvaluation {
     double maximumSeamGapMm = 0.0;
     std::vector<fabrication::GptApproxPanel> gptPanels;
     std::string summaryJa;
+    std::optional<JoinedSheet> sheet;
 };
 
 //! 3D で押した物体(と、面ごとに分けたときの面番号)から、部材番号(0始まり)を探す。

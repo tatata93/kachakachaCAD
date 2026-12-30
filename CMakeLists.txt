@@ -602,6 +602,7 @@ add_library(kachakacha_v2_core STATIC
     src/next/kachakacha/app/ExtrudeOptions.cpp
     src/next/kachakacha/app/WorkPlaneOptions.cpp
     src/next/kachakacha/app/FabricationEvaluate.cpp
+    src/next/kachakacha/app/JoinedSheet.cpp
     src/next/kachakacha/app/EntityNaming.cpp
     src/next/kachakacha/app/MeasureOverlay.cpp
     src/next/kachakacha/app/MeasurePanel.cpp

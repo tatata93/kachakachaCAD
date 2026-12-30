@@ -247,7 +247,9 @@ bool V2MainWindow::RebuildFabricationModel(const kachakacha::v2::domain::Feature
         return false;
     }
     if (definition->method == 2) { return gptFabrication_->Rebuild(feature, output); }
-    const auto sources = FabricationSourcesFor(definition->parts, definition->splitSolidFaces);
+    auto sources = FabricationSourcesFor(definition->parts, definition->splitSolidFaces);
+    if (definition->method==3 &&
+        !PrepareSheetSources(session_->GetDocument(),session_->Scene(),definition->parts,sources)) return false;
     const double tolerance =
         session_->GetDocument().Snapshot().settings.tolerance.interactiveJoinMm;
     const auto evaluated = V2Calculation::Call(nullptr, "部材近似と展開を計算しています…", [](const auto&... values) { return kachakacha::v2::app::EvaluateFabrication(values...); }, *definition, sources,
@@ -350,6 +352,15 @@ void V2MainWindow::RefreshFabricationView()
             // V1 で、プレビューと出力を別の作り方にして食い違った教訓である。
             const std::size_t before = rails.size();
             auto posed=kachakacha::v2::app::FoldedRailsOf(*definition,found->second,8.0);
+            if (found->second.sheet && !posed.empty()) {
+                // One pickable material, with even-odd holes. Creases have no area.
+                rails.push_back(posed.front());
+                rails.emplace_back();
+                materialLoops.resize(before/2+1);
+                materialLoops.back()=std::move(posed);
+                groups.push_back(FoldGroup{entity.id,1,false});
+                continue;
+            }
             materialLoops.resize((before+posed.size())/2);
             for(std::size_t band=0;band<found->second.materialBands.size();++band)
                 if(found->second.materialBands[band])materialLoops[before/2+band].emplace();
@@ -433,6 +444,11 @@ void V2MainWindow::SetAssemblyPercent(double percent, const QString& parts)
     auto definition = *current;
     definition.masterPercent = updated.Value().masterPercent;
     definition.bandProgress = updated.Value().bandProgress;
+    if (current->method==3) {
+        // Part 1 is the whole blank. A shared edge is not a separate strip.
+        definition.masterPercent=percent;
+        definition.bandProgress.clear();
+    }
     // 折り線ごとの値は、全体を動かしたときだけ捨てる(V1 と同じ)。
     if (numbers.Value().empty()) {
         definition.creaseProgress.clear();
@@ -504,10 +520,11 @@ void V2MainWindow::RunCreatePattern()
             if (panel.panelId != placement.panelId) {
                 continue;
             }
-            auto curves = PlacePanelCurves(panel, placement);
+            auto curves = model->second.sheet ? V2PlanarCurves::PlaceSheet(model->second,placement)
+                                              : PlacePanelCurves(panel, placement);
             const auto index=static_cast<std::size_t>(&panel-panels.data());
             printNumbers[index] = placement.partNumber;
-            if(index<model->second.panelOrigins.size()){
+            if(!model->second.sheet && index<model->second.panelOrigins.size()){
                 const auto& origin=model->second.panelOrigins[index];
                 const auto source=std::find_if(sources.begin(),sources.end(),[&](const auto& item){
                     return item.entityId==origin.entityId&&item.faceIndex==origin.faceIndex&&item.flatBoundary;});

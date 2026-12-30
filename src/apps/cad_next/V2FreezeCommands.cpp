@@ -413,6 +413,13 @@ void V2MainWindow::FreezeFabricationState()
     int wires = 0;
     int surfaces = 0;
     int parts = 0;
+    for (const auto& job:jobs) {
+        if (job.evaluated.sheet && job.definition.masterPercent!=0 &&
+            freezeOutput_!=kachakacha::v2::fabrication::FreezeOutput::WiresOnly) {
+            SetStatus(QStringLiteral("折った1枚板はワイヤーで生成できます。面・立体の生成は展開 0% にしてください。"));
+            return;
+        }
+    }
     std::string stateName = "型紙の形";
     const auto selection = viewport_->Selection();
     const bool committed = FreezeEachModel(session_->GetDocument(), "現在状態を固定", jobs, freezeOutput_,
@@ -574,8 +581,9 @@ bool V2MainWindow::FreezeWithDefinition(
     wires = surfaces = parts = 0;
     kachakacha::v2::document::Document::Transaction transaction(
         session_->GetDocument(), "固定(" + stateName + ")");
-    // 持ち上げ 0 で取る。画面では帯を離して見せるが、固定するのは本当の位置。
-    const auto rails = kachakacha::v2::app::FoldedRailsOf(definition, evaluated, 0.0);
+    // 折り曲げ板は帯の対ではない。下の FreezePlanarPanels で外周・窓と折り線を別々に作る。
+    const auto rails = evaluated.sheet ? std::vector<std::vector<kachakacha::v2::geometry::Vector3>>{}
+                                      : kachakacha::v2::app::FoldedRailsOf(definition, evaluated, 0.0);
     const auto assembledRails = AssembledMaterialRails(definition, evaluated);
     const double tolerance = session_->GetDocument().Snapshot().settings.tolerance.modelLinearMm;
     auto sourceShapes = guideShapes_;

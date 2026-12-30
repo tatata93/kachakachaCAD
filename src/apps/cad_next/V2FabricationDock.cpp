@@ -228,7 +228,26 @@ QWidget* V2FabricationDock::BuildApproxInput(QWidget* body)
     row->addWidget(clearSources_);
     layout->addLayout(row);
     layout->addWidget(MakeRun(box,QStringLiteral("立体の面を選ぶ"),"fabrication.from_face",this));
-    // 作り方(正本の methods)。候補はいつも全部作り、作り方は既定の候補を決める。
+    auto* sheetRow = new QHBoxLayout();
+    joinSheet_ = new QCheckBox(QStringLiteral("共有辺で折る1枚板"), box);
+    joinSheet_->setObjectName("approxJoinSheet");
+    joinSheet_->setToolTip(QStringLiteral("直線の辺でつながる平面を選択します。外周と穴は切断線、面の境目は折り線になります。"));
+    flatSheet_ = new QCheckBox(QStringLiteral("展開して下見"), box);
+    flatSheet_->setObjectName("approxSheetFlat");
+    sheetRow->addWidget(joinSheet_);
+    sheetRow->addWidget(flatSheet_);
+    layout->addLayout(sheetRow);
+    auto* plan = new QLabel(box);
+    plan->setObjectName("approxSheetPlan");
+    plan->setAlignment(Qt::AlignCenter);
+    plan->hide();
+    layout->addWidget(plan);
+    QObject::connect(joinSheet_, &QCheckBox::clicked, this, [this](bool joined) {
+        if (!loading_ && candidateHandler_) candidateHandler_(joined ? 3 : 0);
+    });
+    QObject::connect(flatSheet_, &QCheckBox::clicked, this, [this] {
+        if (!loading_ && candidateHandler_) candidateHandler_(3);
+    });
     // 共通UI: 対象を先に示し、その下に方法と条件を置く。
     auto* compare=new QWidget(box);
     auto* compareLayout=new QVBoxLayout(compare); compareLayout->setContentsMargins(0,0,0,0);
@@ -279,6 +298,21 @@ void V2FabricationDock::ShowApproxInput(const QString& sourcesJa,
 {
     loading_ = true;
     if(auto* role=parentWidget()->findChild<QWidget*>("approxSelectionRoles"))role->setVisible(active);
+    const bool joined = active && selectedCandidate == 3;
+    joinSheet_->setEnabled(active);
+    joinSheet_->setChecked(joined);
+    if (!joined) flatSheet_->setChecked(false);
+    flatSheet_->setVisible(joined);
+    if (joined) compareToggle_->setChecked(false);
+    compareToggle_->setVisible(!joined);
+    if (equalParts_) {
+        equalParts_->setEnabled(!joined);
+        splitAxis_->setEnabled(!joined);
+        adaptive_->setEnabled(!joined);
+        method_->setEnabled(!joined);
+    }
+    if (auto* plan=joinSheet_->parentWidget()->findChild<QLabel*>("approxSheetPlan"))
+        plan->setVisible(joined && canConfirm && flatSheet_->isChecked());
     for (auto* policy : policies_) policy->setEnabled(active);
     sourcesJa_ = sourcesJa;
     if (sourcesValue_ != nullptr) {
@@ -318,6 +352,11 @@ void V2FabricationDock::SetCandidateHandler(std::function<void(int)> handler)
 bool V2FabricationDock::ShowSource() const
 {
     return showSource_ == nullptr || showSource_->isChecked();
+}
+
+bool V2FabricationDock::FlatSheetPreview() const
+{
+    return flatSheet_->isChecked();
 }
 
 bool V2FabricationDock::ShowApprox() const
@@ -478,6 +517,7 @@ bool V2FabricationDock::ClickClearSources()
 
 int V2FabricationDock::SelectedCandidateShown() const
 {
+    if (joinSheet_->isChecked()) return 3;
     for (std::size_t index = 0; index < candidates_.size(); ++index) {
         if (candidates_[index]->isChecked()) {
             return static_cast<int>(index);
@@ -1418,43 +1458,6 @@ void V2FabricationDock::PressLockRadius()
 void V2FabricationDock::SetPolicyHandler(std::function<void(int)> handler)
 {
     policyHandler_ = std::move(handler);
-}
-
-void V2FabricationDock::ShowPolicy(int policy)
-{
-    for (std::size_t index = 0; index < policies_.size(); ++index) {
-        policies_[index]->setChecked(static_cast<int>(index) == policy);
-    }
-}
-
-bool V2FabricationDock::ClickPolicy(int policy)
-{
-    if(compareToggle_)compareToggle_->setChecked(true);
-    if (policy < 0 || policy >= static_cast<int>(policies_.size())
-        || !policies_[static_cast<std::size_t>(policy)]->isVisible()) {
-        return false;
-    }
-    policies_[static_cast<std::size_t>(policy)]->click();
-    return true;
-}
-
-int V2FabricationDock::SelectedPolicyShown() const
-{
-    for (std::size_t index = 0; index < policies_.size(); ++index) {
-        if (policies_[index]->isChecked()) {
-            return static_cast<int>(index);
-        }
-    }
-    return -1;
-}
-
-std::vector<QString> V2FabricationDock::PolicyLabels() const
-{
-    std::vector<QString> labels;
-    for (QPushButton* button : policies_) {
-        labels.push_back(button->text());
-    }
-    return labels;
 }
 
 bool V2FabricationDock::ClickBendPreset(int percent)

@@ -51,6 +51,7 @@ public:
     [[nodiscard]] bool ClickCancelApprox();
     //! 表示(F-04): 元の面・近似の姿を出すか。見るだけの切り替えで、文書は変えない。
     [[nodiscard]] bool ShowSource() const;
+    [[nodiscard]] bool FlatSheetPreview() const;
     [[nodiscard]] bool ShowApprox() const;
     void SetShowSource(bool shown);
     void SetShowApprox(bool shown);
@@ -280,6 +281,8 @@ private:
     //! 対象の欄の中身(空なら何も入っていない。札の「押してください」は中身ではない)。
     QString sourcesJa_;
     QPushButton* clearSources_ = nullptr;
+    QCheckBox* joinSheet_ = nullptr;
+    QCheckBox* flatSheet_ = nullptr;
     std::vector<QPushButton*> candidates_;
     std::vector<QPushButton*> policies_;
     //! 生成の「作り方」カード(現在状態 / Flat 0% / Target 100%)。正本 fabrication mock。

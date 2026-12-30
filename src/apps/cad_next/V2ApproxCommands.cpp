@@ -16,6 +16,7 @@
 #include "V2MainWindow.h"
 #include "V2ApproxPreview.h"
 #include "V2FabricationMaterial.h"
+#include "V2FabricationSources.h"
 
 #include "V2FabricationDock.h"
 #include "V2FaceActions.h"
@@ -35,6 +36,8 @@
 #include "kachakacha/io/DocumentFile.h"
 
 #include <QString>
+#include <QStringList>
+#include <QLabel>
 
 #include <algorithm>
 #include <string>
@@ -82,23 +85,35 @@ void V2MainWindow::EvaluateApproxCandidates()
     approxEvaluations_.clear();
     approxDefinitions_.clear();
     const auto& specs = kachakacha::v2::app::ApproxCandidateSpecs();
-    approxOutcomes_.resize(specs.size());
-    approxEvaluations_.resize(specs.size());
-    approxDefinitions_.resize(specs.size());
+    const bool joined=approxInput_.candidateChosenByUser && approxInput_.selectedCandidate==3;
+    const std::size_t count=joined?4:specs.size();
+    approxOutcomes_.resize(count);
+    approxEvaluations_.resize(count);
+    approxDefinitions_.resize(count);
     if (approxInput_.sources.empty()) {
         return;
     }
     const auto base = ApproxBaseDefinition();
     // Candidate definitions vary the method and split settings, not their
     // source entities/faces. Keep one immutable native region snapshot per batch.
-    const auto sources=FabricationSourcesFor(base.parts,base.splitSolidFaces);
+    auto sources=FabricationSourcesFor(base.parts,base.splitSolidFaces);
+    if (joined && !PrepareSheetSources(session_->GetDocument(),session_->Scene(),base.parts,sources)) {
+        approxOutcomes_[3].evaluated=true;
+        approxOutcomes_[3].refusalJa="各面の外周と開口を取得できません。元の面と境界線を確認してください。";
+        return;
+    }
     const double tolerance =
         session_->GetDocument().Snapshot().settings.tolerance.interactiveJoinMm;
     std::vector<std::string> definitionKeys;
     definitionKeys.reserve(specs.size());
-    for (std::size_t index = 0; index < specs.size(); ++index) {
-        const auto definition = kachakacha::v2::app::ApproxCandidateDefinition(base,
+    for (std::size_t index = joined?3:0; index < count; ++index) {
+        auto definition = joined?base:kachakacha::v2::app::ApproxCandidateDefinition(base,
             static_cast<int>(index));
+        if (joined) {
+            definition.method=3;
+            definition.adaptiveSpacing=false;
+            definition.masterPercent=fabricationDock_->FlatSheetPreview()?0:100;
+        }
         approxDefinitions_[index] = definition;
         // Compare the complete stored definition, including expressions and future
         // fields. A matching part count or similar geometry is not equivalence.
@@ -163,6 +178,12 @@ void V2MainWindow::ShowApproxPreview()
     // V1 方式(帯)なら、いまの曲げ状態での帯のレール。
     std::vector<std::vector<kachakacha::v2::geometry::Vector3>> lines =
         kachakacha::v2::app::FoldedRailsOf(definition, evaluation, 8.0);
+    if (evaluation.sheet && lines.empty()) {
+        approxOutcomes_[chosen].available=false;
+        approxOutcomes_[chosen].refusalJa="1枚板の下見を作れません。";
+        approxEvaluations_[chosen].reset();
+        return;
+    }
     if (lines.empty()) {
         // V2 方式(面ごと)はレールが無い。元の面の格子と輪郭を出す。
         for (const auto& source :
@@ -187,6 +208,9 @@ void V2MainWindow::ShowApproxPreview()
             }
         }
     }
+    if (evaluation.sheet && definition.masterPercent==0)
+        if (auto* plan=findChild<QLabel*>("approxSheetPlan"))
+            ShowSheetPlan(*plan,evaluation.panels.front());
     viewport_->ShowToolPreview(std::move(lines));
 }
 
@@ -219,21 +243,28 @@ void V2MainWindow::RefreshApproxDock()
     const bool canConfirm = chosen < approxEvaluations_.size()
         && approxEvaluations_[chosen].has_value();
     fabricationDock_->ShowApproxInput(sources, lines,
-        approxInput_.sources.empty() ? -1 : approxInput_.selectedCandidate, canConfirm);
+        approxInput_.sources.empty() && chosen!=3 ? -1 : approxInput_.selectedCandidate, canConfirm);
     fabricationDock_->ShowPolicy(static_cast<int>(approxInput_.policy));
     QString status=approxInput_.sources.empty()
         ? QStringLiteral("3Dで面や立体を選び、枚数・誤差・方向を設定してください。")
         : QStringLiteral("対象 %1つ。もう一度押すと対象から外れます。").arg(approxInput_.sources.size());
     if (canConfirm) {
         status += QStringLiteral("\n") + QString::fromStdString(approxEvaluations_[chosen]->summaryJa);
+        if (approxEvaluations_[chosen]->sheet) {
+            QStringList angles;
+            for (const auto& fold:approxEvaluations_[chosen]->panels.front().folds)
+                angles << QString::number(fold.angleRad*180./3.141592653589793,'f',2)+QStringLiteral("°");
+            if (!angles.empty()) status+=QStringLiteral("\n折り角 ")+angles.join(QStringLiteral(" / "));
+            status+=fabricationDock_->FlatSheetPreview()?QStringLiteral("\n展開 0%"):QStringLiteral("\n組立 100%");
+        }
         status += QStringLiteral("\n下見を表示中。Enterで確定します。");
     } else if(chosen<approxOutcomes_.size() && approxOutcomes_[chosen].evaluated) {
         status += QStringLiteral("\n")+QString::fromStdString(approxOutcomes_[chosen].refusalJa);
     }
     const auto refusal=fabricationDock_->property("approxInputRefusal").toString();
     fabricationDock_->SetMessage(refusal.isEmpty()?status:refusal+QStringLiteral("\n")+status);
-    ShowToolFooter(approxShelfShown_
-            ? QString::fromStdString(kachakacha::v2::app::ApproxFooterLine(approxInput_,
+    ShowToolFooter(chosen==3 && approxShelfShown_ ? QStringLiteral("近似 / 共有辺で折る1枚板  ")+status.simplified()
+            : approxShelfShown_ ? QString::fromStdString(kachakacha::v2::app::ApproxFooterLine(approxInput_,
                   approxOutcomes_, canConfirm))
             : QString());
     // 3D の札。何を対象にしているかを、名前ではなく画面で示す。
@@ -368,8 +399,12 @@ void V2MainWindow::RunFabricationCreate()
 void V2MainWindow::ChooseApproxCandidate(int candidate)
 {
     if (!approxShelfShown_) return; // Settings may also be changed before starting or after confirming.
+    const bool wasSheet=approxInput_.selectedCandidate==3;
     approxInput_.selectedCandidate = candidate;
     approxInput_.candidateChosenByUser = true;
+    if (wasSheet && candidate==3 && approxDefinitions_.size()==4)
+        approxDefinitions_[3].masterPercent=fabricationDock_->FlatSheetPreview()?0:100;
+    else if (wasSheet || candidate==3) EvaluateApproxCandidates();
     ShowApproxPreview();
     RefreshApproxDock();
 }
@@ -384,6 +419,7 @@ void V2MainWindow::ChooseApproxPolicy(int policy)
     }
     approxInput_.policy = specs[static_cast<std::size_t>(policy)].policy;
     approxInput_.candidateChosenByUser = false;
+    if (approxInput_.selectedCandidate==3) EvaluateApproxCandidates();
     const int method = ApproxBaseDefinition().method;   // 棚の方式(0 = 面ごと、1 = 帯)
     approxInput_.selectedCandidate =
         kachakacha::v2::app::CandidateForPolicy(approxInput_.policy, approxOutcomes_, method);
@@ -398,7 +434,7 @@ void V2MainWindow::ChooseApproxPolicy(int policy)
 void V2MainWindow::ClearApproxSources()
 {
     approxInput_.sources.clear();
-    approxInput_.candidateChosenByUser = false;
+    if (approxInput_.selectedCandidate!=3) approxInput_.candidateChosenByUser = false;
     MirrorApproxSourcesToSelection();
     RefreshApproxAll();
     SetStatus(QStringLiteral("近似: 対象を空にしました。"));
@@ -454,6 +490,12 @@ void V2MainWindow::ConfirmApprox()
     }
     const auto definition = approxDefinitions_[chosen];
     const auto evaluation = *approxEvaluations_[chosen];
+    if (evaluation.sheet && definition.masterPercent!=0 && fabricationDock_->AutomaticGeneration()==2) {
+        const auto why=QStringLiteral("近似面も生成するには「展開して下見」をオンにしてください。折った状態では近似モデルまたはワイヤーを選べます。");
+        fabricationDock_->SetMessage(why);
+        SetStatus(why);
+        return;
+    }
     // 帯へ近似し直す方式で面が 2 枚以上なら、面ごとに近似モデルを 1 つずつ作る(曲げ状態・
     // 部材の編集は近似モデル 1 つ = 帯メッシュ 1 つで動くため)。1 回の取り消しで全部戻る。
     std::vector<std::pair<kachakacha::v2::domain::CreateFabricationModelDefinition,

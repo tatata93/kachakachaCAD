@@ -24,7 +24,7 @@
 
 namespace {
 using namespace kachakacha::v2;
-constexpr int kPreparedDocumentVersion = 6;
+constexpr int kPreparedDocumentVersion = 7;
 template<class T> struct IsVector:std::false_type {};
 template<class T> struct IsVector<std::vector<T>>:std::true_type {};
 template<class T> struct IsOptional:std::false_type {};
@@ -105,13 +105,32 @@ void Fields(Archive& a,fabrication::GptApproxPanel& v) {
 void Fields(Archive& a,app::FabricationEvaluation::MaterialPanel& v) {
     a.Values(v.panelIndex,v.bandIndex,v.axis,v.low,v.high,v.longitudinal,v.loopsUv);
 }
+void Fields(Archive& a,app::SheetHinge& v) { a.Values(v.parent,v.a,v.b,v.angle); }
+void Fields(Archive& a,app::JoinedSheet& v) {
+    a.Values(v.joints,v.contours,v.owners);
+    if (!a.read) return;
+    if (v.joints.size()<2 || v.contours.empty() || v.contours.size()!=v.owners.size())
+        throw std::runtime_error("Invalid sheet layout");
+    for (std::size_t i=1; i<v.joints.size(); ++i)
+        if (v.joints[i].parent>=i) throw std::runtime_error("Invalid sheet hinge");
+    for (std::size_t i=0; i<v.contours.size(); ++i) {
+        if (v.contours[i].empty() || v.contours[i].size()!=v.owners[i].size())
+            throw std::runtime_error("Incomplete sheet path");
+        for (auto owner:v.owners[i])
+            if (owner>=v.joints.size()) throw std::runtime_error("Invalid sheet face");
+    }
+}
 void Fields(Archive& a,app::FabricationEvaluation& v) {
     std::vector<int> materialFlags;
     if (!a.read) for (bool flag : v.materialBands) materialFlags.push_back(flag ? 1 : 0);
     a.Values(v.method,v.panels,v.panelOrigins,v.bands,v.bandMesh,v.bandFaces,v.materialPanels,
         materialFlags,v.bandPanels,v.bandPanelCount,v.maximumDeviationMm,
-        v.reachedTolerance,v.rmsDeviationMm,v.maximumSeamGapMm,v.gptPanels,v.summaryJa);
+        v.reachedTolerance,v.rmsDeviationMm,v.maximumSeamGapMm,v.gptPanels,v.summaryJa,v.sheet);
     if (a.read) {
+        if ((v.method==app::FabricationMethod::JoinedSheet)!=v.sheet.has_value()
+            || (v.sheet && (v.panels.size()!=1 || !v.panels[0].assemblyFrame ||
+                v.sheet->contours.size()!=v.panels[0].openings.size()+1)))
+            throw std::runtime_error("Invalid sheet panel");
         v.materialBands.clear();
         for (int flag : materialFlags) {
             if (flag != 0 && flag != 1) throw std::runtime_error("Invalid material band flag");

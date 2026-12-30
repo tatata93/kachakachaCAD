@@ -16,6 +16,48 @@ bool V2MainWindow::FreezePlanarPanels(const domain::CreateFabricationModelDefini
     const app::FabricationEvaluation& evaluated,int& wires,int& surfaces,int& parts)
 {
     using fabrication::FreezeOutput;
+    if (evaluated.sheet) {
+        const auto selected=SelectedPartNumbers();
+        if (!selected.empty() && std::find(selected.begin(),selected.end(),0)==selected.end()) return false;
+        const auto paths=app::SheetPaths(evaluated,definition.masterPercent/100.);
+        const auto& panel=evaluated.panels.front();
+        const auto cuts=1+panel.openings.size();
+        if (paths.size()!=cuts+panel.folds.size()) return false;
+        std::vector<base::EntityId> boundaries;
+        for (std::size_t i=0; i<paths.size(); ++i) {
+            const auto label=panel.panelId+(i==0?" 外周":i<cuts?" 窓":" 折り線");
+            const auto wire=AddPlainWire(paths[i],label.c_str(),false);
+            if (wire.IsNil()) return false;
+            ++wires;
+            if (i<cuts) boundaries.push_back(wire);
+        }
+        if (freezeOutput_==FreezeOutput::WiresOnly) return true;
+        if (definition.masterPercent!=0) return false;
+        AdoptCurrentDocument();
+        modeling::GuideTable table;
+        table.method=modeling::GuideSurfaceMethod::PlanarBoundary;
+        for (std::size_t i=0; i<cuts; ++i) {
+            const auto input=app::GuideSelectionOf(session_->GetDocument(),session_->Scene(),boundaries[i]);
+            if (!input) return false;
+            const auto role=i?modeling::ChainRole::HoleBoundary:modeling::ChainRole::OuterBoundary;
+            const auto added=modeling::AddSelectionAsNewRow(table,role,*input);
+            if (!added.HasValue()) return false;
+            table=added.Value();
+        }
+        auto built=BuildSurfaceFromTable(table,true);
+        if (!built) return false;
+        const auto guide=AdoptGuideSurface(table,*built,boundaries,panel.panelId+" 展開面");
+        if (guide.IsNil()) return false;
+        ++surfaces;
+        if (freezeOutput_==FreezeOutput::PartsOnly || freezeOutput_==FreezeOutput::Both) {
+            viewport_->SetSelection(app::SelectionSet{{guide}});
+            const auto before=partShapes_.size();
+            RunThickenSurface(definition.materialThickness.value);
+            if (partShapes_.size()<=before) return false;
+            ++parts;
+        }
+        return true;
+    }
     const auto sources=FabricationSourcesFor(definition.parts,definition.splitSolidFaces);
     const auto selected=SelectedPartNumbers();
     const auto markings=FabricationMarkingsFor(definition);

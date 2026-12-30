@@ -37,6 +37,7 @@
 #include <QDataStream>
 #include <QIODevice>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -746,6 +747,54 @@ public:
 }
 
 
+[[nodiscard]] bool CaseJoinedSheet(V2MainWindow& window)
+{
+    window.RunCommand("file.new");
+    using geometry::Vector3;
+    for (const Vector3 end : {Vector3{-8,0,0},Vector3{6,0,3}}) {
+        const Vector3 corners[]={{0,0,0},end,end+Vector3{0,10,0},{0,10,0}};
+        std::vector<geometry::CurveSegment> boundary;
+        for (int i=0; i<4; ++i)
+            boundary.push_back(geometry::CurveSegment::MakeLine(corners[i],corners[(i+1)%4]).Value());
+        const auto wire=window.AddPlainWire(boundary,"折り曲げ試験の外周",false);
+        if (!Explain("add joined test wire",!wire.IsNil())) return false;
+        window.Viewport().SetSelection(app::SelectionSet{{wire}});
+        window.RunCommand("surface.from_lines");
+        if (!Explain("build adjacent surface",window.HandleToolKey(Qt::Key_Return,nullptr))) return false;
+        window.RunCommand("selection.activate");
+    }
+    const auto guides=app::SelectAllOfKind(window.Session().GetDocument().Snapshot(),EntityKind::GuideSurface);
+    if (!Explain("two adjacent planar guides",guides.entityIds.size()==2)) return false;
+    window.Viewport().SetSelection(guides);
+    window.RunCommand("fabrication.create");
+    auto& dock=window.FabricationDock();
+    auto* joined=window.findChild<QCheckBox*>("approxJoinSheet");
+    auto* flat=window.findChild<QCheckBox*>("approxSheetFlat");
+    if (!Explain("separate by default",joined && flat && !joined->isChecked() && window.ApproxOutcomes().size()==3)) return false;
+    const auto revision=window.Session().GetDocument().Revision();
+    joined->click();
+    Note(dock.MessageText().toUtf8().constData());
+    const auto posed=window.Viewport().ToolPreview();
+    if (!Explain("one cut perimeter and one full-length crease",posed.size()==2
+        && posed.front().size()>=5 && posed.back().size()>=2
+        && geometry::Distance(posed.front().front(),posed.front().back())<1e-7
+        && std::abs(geometry::Distance(posed.back().front(),posed.back().back())-10.)<1e-7)) return false;
+    flat->click();
+    const auto& paths=window.Viewport().ToolPreview();
+    if (paths==posed || paths.size()!=2 || window.Session().GetDocument().Revision()!=revision) return false;
+    for (const auto& path:paths) for (const auto& point:path) if (std::abs(point.z)>1e-7) return false;
+    joined->click();
+    if (!Explain("individual candidates still available",window.ApproxOutcomes().size()==3 && !flat->isChecked())) return false;
+    joined->click();
+    if (window.Viewport().ToolPreview()!=posed || !window.HandleToolKey(Qt::Key_Return,nullptr)) return false;
+    if (window.FabricationModelCount()!=1 || window.FabricationPanelCount()!=1) return false;
+    window.RunCommand("edit.undo");
+    if (window.FabricationModelCount()!=0) return false;
+    window.RunCommand("edit.redo");
+    return window.SaveAndReopen("joined-sheet.kcd2") && window.RebuildProblems().isEmpty()
+        && window.FabricationModelCount()==1 && window.FabricationPanelCount()==1;
+}
+
 [[nodiscard]] bool CasePreparedMaterialRoundTrip(V2MainWindow&)
 {
     QTemporaryDir folder;
@@ -809,6 +858,7 @@ public:
 std::vector<SelfTestCase> HumanPathApproxCases()
 {
     return {
+        {"HP-AP-SHEET shared edge assembly flatten confirm undo redo and reopen", CaseJoinedSheet},
         {"HP-AP-REUSE identical batch candidates keep independent controls results and persistence", CaseIdenticalApproxCandidates},
         {"HP-AP-AUDIT worker round trip retains all material fields", CasePreparedMaterialRoundTrip},
         {"HP-AP-AUDIT legacy auto one-piece all poses and output formats", CaseLegacyOnePieceAllOutputs},

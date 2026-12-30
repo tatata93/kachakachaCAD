@@ -78,6 +78,31 @@ std::vector<geometry::CurveSegment> PoseCurves(const std::vector<geometry::Curve
     }
     return result;
 }
+base::Result<std::vector<exporters::PatternCurve>> PlaceSheet(
+    const app::FabricationEvaluation& evaluation,const fabrication::PatternPlacement& placement)
+{
+    using Out=base::Result<std::vector<exporters::PatternCurve>>;
+    using exporters::PatternLine;
+    const auto& panel=evaluation.panels.front();
+    const auto paths=app::SheetPaths(evaluation,0);
+    const auto cuts=panel.openings.size()+1;
+    if (paths.size()!=cuts+panel.folds.size())
+        return Out::Failure(base::MakeError("FAB-P003","展開した1枚板の輪郭を取得できません。",{}));
+    std::vector<exporters::PatternCurve> result;
+    for (std::size_t i=0; i<paths.size(); ++i) {
+        const auto* fold=i<cuts?nullptr:&panel.folds[i-cuts];
+        const auto layer=fold?PatternLine::Fold:(i?PatternLine::Opening:PatternLine::Outline);
+        for (const auto& curve:paths[i]) {
+            const auto rotated=geometry::RotateCurve(curve,{},{0,0,1},placement.rotationRad);
+            if (!rotated.HasValue()) return Out::Failure(rotated.Diagnostics());
+            result.push_back({layer,geometry::TranslateCurve(rotated.Value(),
+                {placement.translationMm.u,placement.translationMm.v,0}),
+                fold && fold->sense==fabrication::FoldSense::Mountain,fold?fold->foldId:panel.panelId});
+        }
+    }
+    return Out::Success(std::move(result));
+}
+
 bool SameLoop(const std::vector<geometry::CurveSegment>& curves,const std::vector<geometry::Point2>& loop,
     const geometry::PlanarFrame& frame,double tolerance)
 {

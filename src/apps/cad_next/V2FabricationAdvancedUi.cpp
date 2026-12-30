@@ -5,6 +5,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
+#include <QString>
 #include <QObject>
 #include <QWidget>
 #include <QPushButton>
@@ -62,4 +63,41 @@ void V2FabricationDock::QuickOptionsChanged()
     loading_=false;
     if(candidateHandler_)candidateHandler_(1);
     RefreshMethodRows();Emit();
+}
+
+void V2FabricationDock::ShowPolicy(int policy)
+{
+    for (std::size_t index = 0; index < policies_.size(); ++index) {
+        policies_[index]->setChecked(static_cast<int>(index) == policy);
+    }
+}
+
+bool V2FabricationDock::ClickPolicy(int policy)
+{
+    if(compareToggle_)compareToggle_->setChecked(true);
+    if (policy < 0 || policy >= static_cast<int>(policies_.size())
+        || !policies_[static_cast<std::size_t>(policy)]->isVisible()) {
+        return false;
+    }
+    policies_[static_cast<std::size_t>(policy)]->click();
+    return true;
+}
+
+int V2FabricationDock::SelectedPolicyShown() const
+{
+    for (std::size_t index = 0; index < policies_.size(); ++index) {
+        if (policies_[index]->isChecked()) {
+            return static_cast<int>(index);
+        }
+    }
+    return -1;
+}
+
+std::vector<QString> V2FabricationDock::PolicyLabels() const
+{
+    std::vector<QString> labels;
+    for (QPushButton* button : policies_) {
+        labels.push_back(button->text());
+    }
+    return labels;
 }

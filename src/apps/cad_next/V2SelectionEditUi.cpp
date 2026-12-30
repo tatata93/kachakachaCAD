@@ -52,7 +52,7 @@ void V2DimensionTool::BuildEditPanel(QVBoxLayout* root)
     auto* import=new QPushButton(QStringLiteral("選択順で取り込む"),editPanel_);row->addWidget(import);
     connect(import,&QPushButton::clicked,this,[this]{ClearEdit();ImportEdit();});
     auto* clear=new QPushButton(QStringLiteral("選び直す"),editPanel_);row->addWidget(clear);
-    connect(clear,&QPushButton::clicked,this,[this]{ClearEdit();});
+    connect(clear,&QPushButton::clicked,this,[this]{if(automatic_->isChecked())Reset();else ClearEdit();});
     measured_=new QLabel(editPanel_);measured_->setObjectName(QStringLiteral("editCurrent"));
     measured_->setWordWrap(true);layout->addWidget(measured_);
     requested_=new V2NumericSpinBox(editPanel_);requested_->setDecimals(6);requested_->setKeyboardTracking(false);

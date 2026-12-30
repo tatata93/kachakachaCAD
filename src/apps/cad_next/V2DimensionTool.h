@@ -1,5 +1,6 @@
 #pragma once
 #include <QWidget>
+#include <QPointer>
 #include "kachakacha/document/Dimension.h"
 #include "kachakacha/app/SelectionEdit.h"
 class V2MainWindow;
@@ -11,6 +12,8 @@ class QLabel;
 class QLineEdit;
 class QCheckBox;
 class QPushButton;
+class QFrame;
+class QMouseEvent;
 class V2DimensionTool final : public QWidget {
 public:
     static V2DimensionTool* Open(V2MainWindow&);
@@ -20,10 +23,29 @@ public:
     void Reset();
     void RefreshPreview();
     void Load(kachakacha::v2::base::DimensionId);
+    static bool EditAt(V2MainWindow&,QMouseEvent*);
+    QString GuideText() const;
 protected:
     bool eventFilter(QObject*,QEvent*) override;
     void closeEvent(QCloseEvent*) override;
+    void hideEvent(QHideEvent*) override;
 private:
+    bool PickCanvas(kachakacha::v2::app::SelectionRef);
+    bool PickSecond(kachakacha::v2::app::SelectionRef);
+    bool CanvasEvent(QMouseEvent*);
+    void PlaceAt(const QPointF&);
+    void ChooseKind(int);
+    void BeginInput(const QPointF&);
+    void CloseInput();
+    void ApplyInput();
+    void EditLabel(kachakacha::v2::base::DimensionId,const QPointF&);
+    void ToggleAutomatic(bool);
+    void DetectProjection(const QPointF&);
+    QCheckBox* automatic_=nullptr;
+    QPointer<QFrame> editor_;
+    QLineEdit* field_=nullptr;
+    std::vector<kachakacha::v2::app::SelectionRef> picked_;
+    bool canProject_=false;
     void BuildUi();
     void BuildEditPanel(QVBoxLayout*);
     bool Direct() const;

@@ -20,15 +20,24 @@
 using namespace kachakacha::v2;
 V2DimensionTool* V2DimensionTool::Open(V2MainWindow& window)
 {
-    if(auto* existing=dynamic_cast<V2DimensionTool*>(window.operationHost_->TemporaryPage()))return existing;
+    if(auto* existing=dynamic_cast<V2DimensionTool*>(window.operationHost_->TemporaryPage())){
+        if(!existing->field_){existing->automatic_->setChecked(true);existing->Reset();}
+        return existing;
+    }
     const auto selection=window.viewport_->Selection();
     window.EndArmedTools();window.ClearPendingCommand();window.SelectTool(modeling::DrawingTool::Select);
     window.operationHost_->SetShelves({});window.viewport_->SetSelection(selection);
     auto* tool=new V2DimensionTool(window);
     window.operationHost_->ShowTemporaryPage(tool,QStringLiteral("寸法"));
-    if(selection.ordered.size()==2 || (selection.ordered.empty() && selection.entityIds.size()==2))
-        tool->kind_->setCurrentIndex(9);
-    else tool->TakeSelection();
+    if(!selection.ordered.empty() && selection.ordered.size()<=2) {
+        for(const auto& ref:selection.ordered)if(!tool->PickCanvas(ref))break;
+    } else if(selection.ordered.empty() && selection.entityIds.size()<=2) {
+        for(const auto id:selection.entityIds) {
+            app::SelectionRef ref;ref.entityId=id;
+            if(!tool->PickCanvas(ref))break;
+        }
+    }
+    window.RefreshStatusLine();
     return tool;
 }
 V2DimensionTool::V2DimensionTool(V2MainWindow& window):QWidget(&window),window_(window),
@@ -36,10 +45,12 @@ V2DimensionTool::V2DimensionTool(V2MainWindow& window):QWidget(&window),window_(
 {
     setObjectName(QStringLiteral("dimensionTool"));BuildUi();Reset();RefreshList();qApp->installEventFilter(this);
     connect(window_.EntityTree(),&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem* item,int){
-        if(!isVisible()||(!Direct() && activeInput_<0)||!item||V2ToolSelection::Active(*window_.viewport_))return;
+        if(!isVisible()||field_||!item||V2ToolSelection::Active(*window_.viewport_))return;
+        if(!automatic_->isChecked()&&!Direct()&&activeInput_<0)return;
         const auto key=V2EntityTree::KeyOf(item);
         if(!key.startsWith("entity:"))return;
         const auto id=base::EntityId::Parse(key.mid(7).toStdString());if(!id)return;
+        if(automatic_->isChecked()){app::SelectionRef ref;ref.entityId=*id;PickCanvas(ref);return;}
         if(Direct()){app::SelectionRef ref;ref.entityId=*id;PickEdit(ref);return;}
         if(kind_->currentIndex()>=6) {
             status_->setText(QStringLiteral("端点は3Dビューで指定してください。一覧の線全体から端点を推測しません。"));return;
@@ -53,13 +64,22 @@ V2DimensionTool::V2DimensionTool(V2MainWindow& window):QWidget(&window),window_(
 }
 void V2DimensionTool::Reset()
 {
+    CloseInput();picked_.clear();canProject_=false;
+    if(automatic_->isChecked()) {
+        const QSignalBlocker kindBlock(kind_), savedBlock(saved_), drivingBlock(driving_);
+        kind_->setCurrentIndex(0);saved_->setCurrentIndex(0);
+        driving_->setChecked(true);value_->setEnabled(true);name_->clear();
+    }
     dimension_={};fresh_=true;placing_=false;activeInput_=-1;
     dimension_.dimensionU=window_.viewport_->WorkPlane().uAxis;
     dimension_.dimensionV=window_.viewport_->WorkPlane().vAxis;
     window_.viewport_->SetDimensionPreview({});
     SwitchPage();
     if(Direct()){ClearEdit();return;}
-    UpdateKind();status_->setText(QStringLiteral("作図線を選んでください。角度・2点間は2本選びます。"));
+    UpdateKind();status_->setText(automatic_->isChecked()
+        ?QStringLiteral("線・円・点を選び、空白をクリックして数値を入力。2本なら間隔か角度、2点なら距離です。")
+        :QStringLiteral("作図線を選んでください。角度・2点間は2本選びます。"));
+    if(isVisible())window_.RefreshStatusLine();
 }
 void V2DimensionTool::UpdateKind()
 {
@@ -127,7 +147,9 @@ void V2DimensionTool::RefreshPreview()
     window_.viewport_->SetDimensionPreview(V2Viewport::KeptDimensionView{dimension_.anchors,text,dimension_.labelPosition,dimension_.id,
         dimension_.kind=="dim_horizontal" ? std::optional<geometry::Vector3>{dimension_.dimensionU}
         : dimension_.kind=="dim_vertical" ? std::optional<geometry::Vector3>{dimension_.dimensionV} : std::nullopt});
-    status_->setText(QStringLiteral("値と配置位置を指定し、Enterで確定。空白のクリックでも配置・確定できます。Escは今回の入力だけ取消。"));
+    status_->setText(automatic_->isChecked()
+        ?QStringLiteral("空白に寸法を置き、数値を入力して Enter。Esc で今回の入力を取り消します。")
+        :QStringLiteral("値と配置位置を指定し、Enterで確定。空白のクリックでも配置・確定できます。Escは今回の入力だけ取消。"));
 }
 bool V2DimensionTool::Commit()
 {
@@ -162,12 +184,14 @@ void V2DimensionTool::RefreshList()
 void V2DimensionTool::Load(base::DimensionId id)
 {
     for(const auto& dim:window_.session_->GetDocument().Snapshot().referenceDimensions)if(dim.id==id && !dim.segments.empty()) {
+        CloseInput();picked_.clear();canProject_=false;activeInput_=-1;
         loading_=true;dimension_=dim;fresh_=false;
         const int kind=dim.kind=="dim_horizontal" ? (dim.segments.size()==2 ? 7 : 1) : dim.kind=="dim_vertical" ? (dim.segments.size()==2 ? 8 : 2) : dim.kind=="dim_radius" ? 3
             : dim.kind=="dim_diameter" ? 4 : dim.kind=="dim_angle" ? 5 : dim.segments.size()==2 ? 6 : 0;
         kind_->setCurrentIndex(kind);driving_->setChecked(dim.driving);name_->setText(QString::fromStdString(dim.label));
+        SwitchPage();UpdateKind();
         const auto evaluated=document::EvaluateDimension(window_.session_->GetDocument().Snapshot(),dim);
         value_->setValue((evaluated.HasValue() ? evaluated.Value().value : dim.recordedValue)*(dim.unit=="rad" ? 180/3.141592653589793 : 1));
-        loading_=false;placing_=true;SwitchPage();UpdateKind();return;
+        loading_=false;placing_=true;RefreshPreview();return;
     }
 }

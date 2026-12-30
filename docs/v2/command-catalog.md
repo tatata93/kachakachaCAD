@@ -41,7 +41,7 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 | `sketch.text` | 文字をワイヤーに | 作業面、任意で連続ワイヤー | システムフォントから独立した外周・内周を作る | AT-UIX-001 |
 | `sketch.gear` | 平歯車 | 作業面 | 無転位・圧力角20度の外歯平歯車の輪郭と軸穴を作り、任意で押し出しへ進む | AT-UIX-001 |
 | `measure.open` | 測定 | 常時 | 非モーダル測定窓 | AT-MEA-001から005 |
-| `dimension.open` | 寸法 | 常時 | 駆動寸法と参照寸法の作成・編集 | HP-DIM-01/02 |
+| `dimension.open` | 寸法 | D | 駆動寸法と参照寸法の作成・編集 | HP-DIM-01～07 |
 | `view.fit_all` | 全体表示 | 可視幾何あり | cameraだけ変更 | AT-UIX-008 |
 | `view.align_selection` | 選択に正対 | 作業平面/立体の面/面/線のどれか。複数可 | camera(向き・注視点・倍率)だけ変更。**向きは、向きを持つ相手のうち最初の1つが決める。収まりは選んだもの全部が決める。** 向きの違うものが混じっていたら帯でそう言う | AT-UIX-008 |
 | `view.align_selection_back` | 反対側から正対 | 同上 | camera だけ変更(裏側から) | AT-UIX-008 |
@@ -66,7 +66,7 @@ parameterSchema / controllerFactory / operationGuide / acceptanceIds
 
 | ID | 表示名 | 入力/主要パラメータ | 出力 | 試験 |
 | --- | --- | --- | --- | --- |
-| `draw.point` | 作図点 | 3D位置または平面UV | Point | AT-WIR-001, AT-MEA-005 |
+| `draw.point` | 作図点 | Shift+D、3D位置または平面UV | Point | AT-WIR-001, AT-MEA-005 |
 | `draw.line` | 直線 | 始点、終点/長さ/方向 | Wire(Line) | AT-WIR-001, AT-UIX-003 |
 | `draw.polyline` | ポリライン | 2点以上、Backspace対応 | 1 Wire(複数Line) | AT-WIR-002 |
 | `draw.rectangle` | 矩形 | 2隅または幅/高さ | closed Wire | AT-EXT-001 |
@@ -318,7 +318,7 @@ WP-08は `AT-UIX-011` としてregistryの全IDについて次を自動検査す
 新規命令は追加しない。平面輪郭のT/X接続は実3D交点で区画を検出。区画の内側クリックは隣接区画から独立。面のおまかせは、役割分類が成立しない閉じた空間線網を全入力が使える場合のみ区画別生成へ切り替える（曲面は近似、24辺上限）。
 
 ### dimension.open — 寸法
-作図→注記→寸法（メニュー: 寸法）。線を選択→寸法種別・駆動/参照・数値→3D配置→Enter。作図線の長さ・水平/垂直・半径/直径・2直線角度・2端点間距離。連続作成、既存寸法の文字/一覧から編集、Undo/Redo、kcd2保存に対応。詳細と対応範囲はui-redesign/DIMENSION_TOOL.md。
+作図→注記→寸法、または選択状態の3DビューでD。自動判定では対象を選択→空白に配置→数値→Enter。数値をダブルクリックして再編集。右欄で種類を手動指定する操作も維持。作図線の長さ・水平/垂直・半径/直径・2直線角度・2端点間距離。連続作成、既存寸法の文字/一覧から編集、Undo/Redo、kcd2保存に対応。詳細と対応範囲はui-redesign/DIMENSION_TOOL.md。
 
 2026-10-11: 製作のGPT近似の新規入口を廃止（既存method=2の読込・生成は保持）。面作製のGPT版は継続する。近似の通常欄は枚数・許容誤差・方向・自動間隔、方式と候補比較は折り畳む。元曲面を直接評価し、生成帯は下見と同じレール対応を保持する。ADR 0030、HP-AP-QUICK / HP-AP-OUTLINE-115。
 

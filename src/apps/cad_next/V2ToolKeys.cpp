@@ -1,4 +1,5 @@
 #include "V2OperationPanelHost.h"
+#include "V2DimensionTool.h"
 #include "V2ToolSelection.h"
 #include "V2OffsetTool.h"
 //! 道具の Enter / Esc を、窓のところで受ける(オーナー指示 2026-09-15 §14)。
@@ -44,6 +45,7 @@
 #include <QToolTip>
 #include <QApplication>
 #include <QEvent>
+#include <QMouseEvent>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QMainWindow>
@@ -371,6 +373,8 @@ bool V2MainWindow::eventFilter(QObject* target, QEvent* event)
     if(auto* widget=qobject_cast<QWidget*>(target);widget&&widget->window()!=this)
         return QMainWindow::eventFilter(target,event);
     if(QApplication::activeModalWidget())return QMainWindow::eventFilter(target,event);
+    if (target==viewport_ && event && event->type()==QEvent::MouseButtonDblClick
+        && V2DimensionTool::EditAt(*this,static_cast<QMouseEvent*>(event)))return true;
     // Inline tree labels own Enter/Esc even while a modeling tool is armed.
     if(entityTree_) {
         const auto inTree=[this](QWidget* field){return field&&IsTypingField(field)&&entityTree_->isAncestorOf(field);};
@@ -379,6 +383,14 @@ bool V2MainWindow::eventFilter(QObject* target, QEvent* event)
     }
     if (event != nullptr && event->type() == QEvent::KeyPress) {
         auto* key = static_cast<QKeyEvent*>(event);
+        // A viewport can receive the first key before the menu shortcuts become active.
+        if(target==viewport_ && viewport_ && session_ && operationHost_ && !key->isAutoRepeat()
+            && key->key()==Qt::Key_D && (key->modifiers()==Qt::NoModifier || key->modifiers()==Qt::ShiftModifier)
+            && session_->CurrentTool()==kachakacha::v2::modeling::DrawingTool::Select
+            && !operationHost_->HasTemporaryPage() && !ToolWantsConfirmKeys() && !V2ToolSelection::Active(*viewport_)) {
+            RunCommand(key->modifiers()==Qt::ShiftModifier?"draw.point":"dimension.open");
+            return true;
+        }
         if (HandleToolKey(key->key(), target)) {
             return true;   // ここで受け止めた。欄や画面へは渡さない。
         }

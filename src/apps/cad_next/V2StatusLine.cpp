@@ -5,6 +5,7 @@
 //!   HUD:    3D の左上に「モード › 道具」と案内。測定を重ねていれば戻り先も。
 
 #include "V2MainWindow.h"
+#include "V2DimensionTool.h"
 #include "V2EdgeFinishTool.h"
 #include "V2ShellSplitTool.h"
 #include "V2HoverEditTool.h"
@@ -91,6 +92,12 @@ StatusLineParts V2MainWindow::BuildStatusLineParts() const
         ? RunningOperationNameJa()
         : std::string(kachakacha::v2::modeling::DrawingToolNameJa(tool));
     parts.hintJa = statusLabel_ == nullptr ? std::string() : statusLabel_->text().toStdString();
+    if(operationHost_ && tool==DrawingTool::Select) {
+        if(auto* dim=dynamic_cast<V2DimensionTool*>(operationHost_->TemporaryPage())) {
+            parts.toolJa="寸法";
+            parts.hintJa=dim->GuideText().toStdString();
+        }
+    }
     if (viewport_ != nullptr) {
         if (const auto at = viewport_->HoverPosition(); at.has_value()) {
             parts.cursorU = viewport_->WorkPlane().CoordinateU(*at);

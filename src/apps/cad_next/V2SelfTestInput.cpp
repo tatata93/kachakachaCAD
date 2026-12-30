@@ -328,7 +328,7 @@ namespace {
         const char* key;
         const char* id;
     } expected[] = {
-        {"V", "selection.activate"}, {"D", "draw.point"}, {"L", "draw.line"},
+        {"V", "selection.activate"}, {"D", "dimension.open"}, {"Shift+D", "draw.point"}, {"L", "draw.line"},
         {"P", "draw.polyline"}, {"R", "draw.rectangle"}, {"C", "draw.circle"},
         {"A", "draw.arc"}, {"B", "draw.bezier"},
         {"I", "wire.coincident"}, {"T", "wire.tangent"}, {"Shift+T", "wire.curvature"},

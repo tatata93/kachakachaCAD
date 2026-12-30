@@ -1483,6 +1483,8 @@ if(KACHACAD_BUILD_QT_APP AND TARGET Qt6::Widgets)
         src/apps/cad_next/V2ParameterDock.cpp
         src/apps/cad_next/V2ParameterDock.h
         src/apps/cad_next/V2DimensionTool.cpp
+        src/apps/cad_next/V2DimensionCanvas.cpp
+        src/apps/cad_next/V2DimensionInput.cpp
         src/apps/cad_next/V2SelectionEditUi.cpp
         src/apps/cad_next/V2SketchText.cpp
         src/apps/cad_next/V2SpurGear.cpp

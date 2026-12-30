@@ -374,7 +374,7 @@ KACHA_V2_TEST(manual, 手順書がショートカットを台帳どおりに書�
         {"edit.redo", "Ctrl+Y"}, {"draw.line", "L"}, {"draw.circle", "C"},
         {"draw.arc", "A"}, {"view.fit_all", "F"}, {"part.extrude", "Shift+E"},
         // 主要な作図キー。ここがずれると、そのとおりに押しても動かない。
-        {"selection.activate", "V"}, {"draw.point", "D"}, {"draw.bezier", "B"},
+        {"selection.activate", "V"}, {"dimension.open", "D"}, {"draw.point", "Shift+D"}, {"draw.bezier", "B"},
         {"wire.coincident", "I"}, {"wire.tangent", "T"},
         {"wire.curvature", "Shift+T"}, {"wire.trim", "X"}, {"wire.extend", "E"},
         {"measure.open", "M"}, {"draw.polyline", "P"}, {"draw.rectangle", "R"},
